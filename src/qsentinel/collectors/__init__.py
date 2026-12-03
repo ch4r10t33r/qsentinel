@@ -1,0 +1,35 @@
+"""Collector plugin contract and registry.
+
+A collector turns one target into Observations plus a list of its own limitations.
+Third-party collectors register through the ``qsentinel.collectors`` entry-point group.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from importlib.metadata import entry_points
+from typing import ClassVar
+
+from ..models import Observation
+
+REGISTRY: dict[str, type["Collector"]] = {}
+
+
+class Collector(ABC):
+    name: ClassVar[str]
+    kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
+
+    @abstractmethod
+    def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
+        """Return (observations, limitations). Must be read-only."""
+
+
+def register(cls: type[Collector]) -> type[Collector]:
+    REGISTRY[cls.name] = cls
+    return cls
+
+
+from . import source_code, tls_endpoint  # noqa: E402,F401  (built-in collectors)
+
+for _ep in entry_points(group="qsentinel.collectors"):
+    register(_ep.load())

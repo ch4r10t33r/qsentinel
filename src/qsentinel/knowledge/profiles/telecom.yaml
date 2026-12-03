@@ -1,0 +1,12 @@
+name: telecom
+description: Operators and utilities. Long-lived network equipment makes migration slow and vendor-bound.
+
+crqc_horizon_year: 2035
+migration_years: {default: 5, vendor_managed: 8}
+confidentiality_years: {public: 0, internal: 3, confidential: 7, restricted: 15}
+weights: {base: 0.4, criticality: 0.35, urgency: 0.25}
+
+milestones:
+  - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
+  - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}
+  - {year: "2035", source: UK NCSC, target: Complete migration to post-quantum cryptography}

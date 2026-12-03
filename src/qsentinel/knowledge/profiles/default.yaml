@@ -1,0 +1,19 @@
+name: default
+description: Sector-neutral starting point. Every number here is a planning assumption to calibrate.
+
+# Year by which a cryptographically relevant quantum computer is assumed for planning.
+crqc_horizon_year: 2035
+
+# Years needed to migrate a system once work starts.
+migration_years: {default: 3, vendor_managed: 5}
+
+# Years data must stay confidential, by classification, unless a system overrides it.
+confidentiality_years: {public: 0, internal: 3, confidential: 7, restricted: 15}
+
+# Risk score = exposure x (base + criticality x criticality/5 + urgency x urgency). Must sum to 1.
+weights: {base: 0.4, criticality: 0.3, urgency: 0.3}
+
+milestones:
+  - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
+  - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}
+  - {year: "2035", source: UK NCSC, target: Complete migration to post-quantum cryptography}

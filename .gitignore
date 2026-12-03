@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+uv.lock
+
+# Client data never belongs in this repository.
+/runs/
+/engagements/
+/intel/

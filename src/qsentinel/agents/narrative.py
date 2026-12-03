@@ -1,0 +1,36 @@
+"""Narrative agent: drafts the executive summary from computed facts only."""
+
+from __future__ import annotations
+
+import json
+
+from . import LLM, AgentLog
+
+SYSTEM = """You write the executive summary of a post-quantum readiness assessment for a board audience.
+Use only the facts in the JSON you are given. Do not add numbers, systems, dates or claims
+that are not in it. Three short paragraphs: where the organisation stands, what matters most,
+what to do next. Plain prose, no headings or bullet points."""
+
+
+def draft_summary(facts: dict, llm: LLM | None, log: AgentLog) -> tuple[str, bool]:
+    """Return (summary, ai_drafted)."""
+    if llm is not None:
+        prompt = json.dumps(facts)
+        try:
+            text = llm.complete(SYSTEM, prompt).strip()
+        except Exception:
+            text = ""
+        if text:
+            log.record("narrative", llm.model, prompt, text)
+            return text, True
+
+    p = facts["by_priority"]
+    return (
+        f"{facts['assets']} cryptographic assets were identified across {facts['systems']} system(s). "
+        f"{facts['vulnerable']} use public-key algorithms that a quantum computer would break, and "
+        f"{facts['hndl_exposed']} of those protect data that must stay confidential beyond the planning "
+        f"horizon, so traffic recorded today is already at risk. "
+        f"{p.get('critical', 0)} finding(s) are critical priority and {p.get('high', 0)} high. "
+        f"{facts['needs_review']} finding(s) need manual review and {facts['coverage_gaps']} target(s) "
+        f"could not be scanned; see coverage before relying on the readiness score."
+    ), False

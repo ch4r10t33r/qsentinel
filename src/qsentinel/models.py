@@ -1,0 +1,116 @@
+"""The shared data contract. Every module talks to the others only through these types."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel
+
+
+class Usage(str, Enum):
+    KEY_EXCHANGE = "key_exchange"
+    SIGNATURE = "signature"
+    ENCRYPTION = "encryption"
+    HASH = "hash"
+    UNKNOWN = "unknown"
+
+
+class Confidence(str, Enum):
+    HIGH = "high"  # observed in use (e.g. a live handshake)
+    MEDIUM = "medium"  # static evidence that it could be used
+    LOW = "low"  # weak evidence, e.g. a mention in a comment
+
+
+class Exposure(str, Enum):
+    VULNERABLE = "vulnerable"  # broken by Shor's algorithm
+    REDUCED_MARGIN = "reduced_margin"  # Grover: security margin reduced, not broken
+    CLASSICALLY_WEAK = "classically_weak"  # already weak without a quantum computer
+    RESISTANT = "resistant"
+    POST_QUANTUM = "post_quantum"
+    UNKNOWN = "unknown"
+
+
+class Readiness(str, Enum):
+    """Readiness ladder. The skeleton can evidence the first three rungs only."""
+
+    VULNERABLE = "vulnerable"
+    CAPABLE = "pqc_capable"  # PQ algorithm present in code or libraries
+    ENABLED = "pqc_enabled"  # PQ algorithm observed in use
+    INTEROPERABLE = "pqc_interoperable"
+    VALIDATED = "pqc_validated"
+
+
+class Review(str, Enum):
+    NONE = "none"
+    NEEDS_HUMAN = "needs_human"
+    CONFIRMED = "confirmed"
+    FALSE_POSITIVE = "false_positive"
+
+
+class Priority(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class Observation(BaseModel):
+    """One raw finding from one collector. Metadata only: never key material or source text."""
+
+    collector: str
+    system: str = ""  # filled in by the pipeline from the manifest
+    target: str
+    location: str
+    algorithm_raw: str
+    usage: Usage = Usage.UNKNOWN
+    key_bits: int | None = None
+    protocol: str | None = None
+    confidence: Confidence = Confidence.MEDIUM
+    evidence: str = ""
+
+
+class Coverage(BaseModel):
+    """What a collector attempted, so the report can state its blind spots."""
+
+    collector: str
+    system: str
+    target: str
+    ok: bool
+    observations: int = 0
+    limitations: list[str] = []
+    error: str | None = None
+
+
+class CryptoAsset(BaseModel):
+    """A normalised, classified and scored inventory entry."""
+
+    id: str
+    system: str
+    algorithm: str
+    family: str = "unknown"
+    usage: Usage
+    key_bits: int | None = None
+    protocol: str | None = None
+    exposure: Exposure = Exposure.UNKNOWN
+    readiness: Readiness | None = None
+    confidence: Confidence
+    discovery_methods: list[str]
+    locations: list[str]
+    evidence: list[str]
+    observation_count: int
+    review: Review = Review.NONE
+    review_note: str = ""
+    hndl_exposed: bool = False
+    risk_score: float = 0.0
+    priority: Priority = Priority.LOW
+    recommendation: str = ""
+
+
+class IntelItem(BaseModel):
+    """A published guidance or research item relevant to PQ migration."""
+
+    source: str
+    title: str
+    url: str
+    published: str = ""
+    summary: str = ""

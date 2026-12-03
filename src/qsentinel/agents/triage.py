@@ -1,0 +1,63 @@
+"""Triage agent: resolves findings the deterministic engine could not settle.
+
+Guardrails: it can attach a review verdict and map an unrecognised name onto an algorithm
+that already exists in the knowledge base. It can never set an exposure itself, change a
+score, or remove a finding. A "false positive" verdict is a flag for a human to confirm.
+"""
+
+from __future__ import annotations
+
+import json
+
+from ..engine.inventory import classify
+from ..knowledge import KnowledgeBase
+from ..models import Confidence, CryptoAsset, Exposure, Review
+from . import LLM, AgentLog, parse_json_list
+
+SYSTEM = """You triage findings from a cryptographic discovery scan.
+For each finding decide whether it is a real use of cryptography in the system.
+Reply with only a JSON list, one object per finding:
+{"id": "...", "verdict": "confirmed" | "false_positive" | "needs_human",
+ "algorithm": "<a name from allowed_algorithms, or null>", "note": "<one sentence>"}
+Set "algorithm" only when the finding's algorithm is unrecognised and you are sure which
+allowed algorithm it denotes. If the evidence is insufficient, answer "needs_human"."""
+
+
+def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: AgentLog) -> None:
+    queue = [a for a in assets if a.exposure is Exposure.UNKNOWN or a.confidence is Confidence.LOW]
+    if not queue:
+        return
+
+    verdicts: dict[str, dict] = {}
+    fallback_note = "No LLM configured; manual triage required."
+    if llm is not None:
+        prompt = json.dumps({
+            "allowed_algorithms": [a.name for a in kb.algorithms],
+            "findings": [
+                a.model_dump(mode="json", include={
+                    "id", "system", "algorithm", "usage", "protocol", "confidence",
+                    "discovery_methods", "locations", "evidence",
+                })
+                for a in queue
+            ],
+        })
+        try:
+            raw = llm.complete(SYSTEM, prompt)
+        except Exception as exc:  # an LLM outage must not sink the assessment
+            fallback_note = f"LLM triage failed ({exc}); manual triage required."
+        else:
+            log.record("triage", llm.model, prompt, raw)
+            verdicts = {v.get("id"): v for v in parse_json_list(raw)}
+            fallback_note = "LLM gave no usable verdict; manual triage required."
+
+    allowed = {r.value for r in Review} - {Review.NONE.value}
+    for asset in queue:
+        verdict = verdicts.get(asset.id)
+        if not verdict or verdict.get("verdict") not in allowed:
+            asset.review, asset.review_note = Review.NEEDS_HUMAN, fallback_note
+            continue
+        asset.review = Review(verdict["verdict"])
+        asset.review_note = f"[AI] {verdict.get('note', '')}".strip()
+        algo = kb.lookup(verdict.get("algorithm") or "")
+        if algo and asset.exposure is Exposure.UNKNOWN:
+            classify(asset, algo)  # exposure still comes from the knowledge base, not the model

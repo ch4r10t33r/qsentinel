@@ -1,0 +1,157 @@
+# Architecture
+
+## Shape
+
+```
+                 engagement manifest (per client)          intel pack (central)
+                          |                                       |
+  client network          v                                       v
+  +---------------------------+     evidence bundle     +-----------------------------------+
+  | collect                   | ----------------------> | assess                            |
+  |  scope guard              |  observations.jsonl     |  normalise + classify  (rules)    |
+  |  collectors (plugins)     |  coverage.json          |  triage agent          (LLM)      |
+  |   tls_endpoint            |  manifest.yaml          |  score                 (rules)    |
+  |   source_code             |                         |  narrative agent       (LLM)      |
+  |   ... yours               |                         |  report: md, CBOM, inventory      |
+  +---------------------------+                         +-----------------------------------+
+                                                              ^
+                                    knowledge base + vertical profile (versioned data)
+```
+
+| Module | Responsibility |
+|---|---|
+| `manifest.py` | Per-engagement config: authorised scope, systems, business context |
+| `models.py` | The data contract every module shares |
+| `collectors/` | Plugins that turn a target into observations plus their own limitations |
+| `knowledge/` | Algorithm classifications and vertical scoring profiles, as versioned YAML |
+| `engine/` | Deterministic normalisation, classification and scoring |
+| `agents/` | Bounded LLM steps: triage, narrative, intel analyst; LLM port and audit log |
+| `intel/` | Ingests guidance and research feeds into a dated intel pack |
+| `report/` | Markdown report and CycloneDX CBOM |
+| `pipeline.py` | The two stages, `collect` and `assess` |
+
+## Decisions and why
+
+**1. Collection and assessment are separate stages joined by a file bundle.**
+Client estates are often segmented or air-gapped, and the analysis does not need to be where the
+scan is. A file contract means several collectors in different network zones can feed one
+assessment, the bundle can be carried out by hand, and an old bundle can be re-assessed against a
+newer knowledge base without rescanning. It also keeps the component that runs inside a client's
+network small and easy for their security team to review.
+
+**2. One manifest per engagement is the only thing that varies between clients.**
+Repeatability means a new client costs a YAML file, not a code branch. The manifest carries what
+no scanner can discover: who authorised the work, what is in scope, how critical each system is
+and how long its data must stay secret. Those inputs drive the risk score, so they are explicit
+and are copied into the run directory for audit.
+
+**3. Scope is an allow-list enforced in one place, before any collector runs.**
+Scanning something the client did not authorise is the fastest way to lose a client. Collectors
+cannot bypass the check because the pipeline, not the collector, decides whether a target is
+attempted. Out-of-scope targets appear in the report as not scanned rather than disappearing.
+
+**4. Collectors are plugins behind a two-method contract.**
+Discovery techniques will multiply (cloud KMS, PKI, SBOM, binaries, runtime, HSMs) and the best
+tool for each already exists (testssl.sh, Semgrep, CodeQL, Syft). A collector is an adapter that
+emits `Observation`s; adding one touches nothing else. Third parties register through the
+`qsentinel.collectors` entry-point group, so client-specific collectors can live outside this
+repository.
+
+**5. Collectors emit metadata only.**
+An observation records the algorithm, location and rule that matched, never key material or
+source lines. This is a hard requirement for selling into banks and it is tested.
+
+**6. Every collector reports its limitations, and the report prints them.**
+No technique finds all cryptography. A readiness score without a coverage statement invites false
+assurance, so coverage and blind spots are first-class output and failed or skipped targets are
+listed, not hidden.
+
+**7. Classification and scoring are deterministic rules; the LLM never sets a risk level.**
+An assessment that goes to a board or a regulator must be reproducible and explainable. The same
+bundle, manifest, profile and knowledge-base version always produce the same scores.
+
+**8. The knowledge base and vertical profiles are versioned data, not code.**
+Guidance changes faster than code should. Algorithm status, replacement advice, the planning
+horizon, data lifetimes and score weights live in YAML, and every report records the knowledge
+version that produced it. A new vertical is a new profile file. A client with unusual needs gets
+its own profile by path.
+
+**9. "Agentic" means bounded agents inside a deterministic pipeline, not an autonomous scanner.**
+An LLM that decides what to probe inside a client network is unpredictable, hard to authorise and
+impossible to audit. Agents are used only where judgment is needed and rules run out:
+
+| Agent | Judgment it makes | What it cannot do |
+|---|---|---|
+| Triage | Is this weak or unrecognised finding real? Which known algorithm is it? | Set exposure, change a score, delete a finding |
+| Narrative | Draft the executive summary from computed facts | Introduce figures; output is marked AI-drafted |
+| Intel analyst | Does new guidance warrant a knowledge-base change? | Change the knowledge base; it writes proposals that must cite an ingested item |
+
+Each agent takes typed input, its output is validated before use, every call is logged to
+`agent_log.jsonl`, and with no LLM configured it degrades to "needs human review".
+
+**10. The LLM sits behind a small port and is off by default.**
+Some clients will forbid any data leaving their environment; others will require a specific
+provider or a private deployment. The product must work fully without a model, and swapping the
+provider must be a one-class change.
+
+**11. Guidance intelligence runs centrally and reaches the knowledge base only through review.**
+The scanner should know what NCSC, NSA, NIST, the IETF/IRTF and researchers published last week.
+But feed content is untrusted internet text, and the knowledge base moves every client's scores.
+So `intel sync` ingests feeds into a dated intel pack, the analyst agent drafts proposals, a person
+approves them as a knowledge-base release, and the pack ships to assessments (including
+air-gapped ones) as a file. Reports list the latest guidance per source so the reader can see
+how current the assessment's context was.
+
+**12. Standard output format: CycloneDX CBOM.**
+Clients will feed the inventory into CMDB and GRC tools and may switch vendors. A standard format
+removes lock-in objections and lets other tools' CBOMs be ingested later.
+
+**13. Files now, databases later.**
+JSONL and JSON on disk are enough for time-boxed engagements, trivially auditable and need no
+infrastructure in the client's network. The continuous-monitoring product needs a store
+(Postgres for inventory history, a graph store for dependencies); the bundle format is the seam
+where that goes in.
+
+**14. Python.**
+The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
+can read and extend it. If a client needs a tiny static collector binary, only the collector has
+to be rewritten, because the bundle is the contract.
+
+## Risk model
+
+- Exposure comes from the knowledge base: `vulnerable` (Shor), `reduced_margin` (Grover),
+  `classically_weak`, `resistant`, `post_quantum`, `unknown`. Unknown is scored, not ignored.
+- Harvest-now-decrypt-later uses Mosca's inequality: a key-exchange or encryption finding is
+  exposed when confidentiality lifetime + migration time exceeds the time to the planning horizon.
+  Signatures are vulnerable but cannot be harvested, so only migration lead time drives them.
+- Score = exposure weight x (base + criticality + urgency), with weights from the profile.
+- Readiness ladder: vulnerable, PQC-capable (seen in code), PQC-enabled (seen in a live
+  handshake), then interoperable and validated, which need testing the skeleton does not do.
+
+All profile numbers are planning assumptions to calibrate with real engagements.
+
+## Known gaps in the skeleton
+
+- Two collectors only. The TLS collector cannot see the TLS 1.3 key-exchange group on current
+  Python, which is the most HNDL-relevant fact about an endpoint; it reports this as unknown.
+- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter.
+- No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
+- Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
+- The CBOM is not yet validated against the CycloneDX schema.
+- The Claude adapter is written to the documented SDK but has not been exercised against the API.
+
+## How to proceed
+
+1. **Make discovery credible (weeks 1-4).** testssl.sh/sslscan collector for full TLS and SSH
+   enumeration, Semgrep collector, certificate-store and SBOM (Syft) collectors. Validate CBOM.
+2. **Pilot on one friendly estate.** Calibrate profile weights and lifetimes against a
+   consultant's manual assessment. Start an evaluation set of triage decisions.
+3. **Dependency graph.** Model system -> library -> protocol -> HSM/vendor edges so the report
+   can order migrations and name blockers. This is the main differentiator.
+4. **Enterprise collectors.** Cloud KMS and certificate managers (read-only roles), PKI, HSM
+   inventory, vendor attestation intake.
+5. **Supplier assessment mode.** The same manifest and report, pointed at a client's suppliers.
+6. **Continuous mode.** Scheduled collection, a persistent store, diffs between runs, progress
+   tracking against the 2028 / 2031 / 2035 milestones, CMDB and GRC integrations.
+7. **Packaging.** Signed container image for the collector, signed evidence bundles, PDF/DOCX
+   report templates per vertical.

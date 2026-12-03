@@ -1,0 +1,57 @@
+"""The engagement manifest: the only thing that changes between clients."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class Target(BaseModel):
+    collector: str
+    target: str
+    options: dict = {}
+
+
+class System(BaseModel):
+    """A business system and the context needed to score what is found in it."""
+
+    name: str
+    criticality: int = Field(3, ge=1, le=5)
+    data_classification: str = "internal"
+    confidentiality_years: int | None = None  # overrides the profile default
+    vendor_managed: bool = False
+    targets: list[Target] = []
+
+
+class Scope(BaseModel):
+    """Allow-list of what the client has authorised. Nothing outside it is touched."""
+
+    hosts: list[str] = []
+    paths: list[str] = []
+
+    def allows(self, kind: str, target: str) -> bool:
+        if kind == "host":
+            return target.rsplit(":", 1)[0] in self.hosts
+        path = Path(target).resolve()
+        roots = [Path(p).resolve() for p in self.paths]
+        return any(path == root or root in path.parents for root in roots)
+
+
+class LLMConfig(BaseModel):
+    enabled: bool = False
+    model: str = "claude-opus-5-5"
+
+
+class Manifest(BaseModel):
+    client_id: str
+    profile: str = "default"
+    authorized_by: str
+    scope: Scope
+    systems: list[System]
+    llm: LLMConfig = LLMConfig()
+
+
+def load_manifest(path: Path) -> Manifest:
+    return Manifest.model_validate(yaml.safe_load(Path(path).read_text()))

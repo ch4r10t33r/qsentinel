@@ -1,0 +1,30 @@
+# One file per engagement. Run from the repository root:
+#   qsentinel run examples/engagement.yaml -o runs/example
+client_id: example-bank
+profile: financial_services        # built-in name, or a path to a client-specific profile YAML
+authorized_by: "Jane Doe, CISO (statement of work SOW-001)"
+
+# Allow-list. A target outside it is reported as not scanned and is never touched.
+scope:
+  hosts: [example.com]
+  paths: [examples/sample_repo]
+
+systems:
+  - name: payments-gateway
+    criticality: 5                 # 1 (low) to 5 (business-critical)
+    data_classification: restricted
+    confidentiality_years: 15      # optional; otherwise taken from the profile
+    targets:
+      - {collector: source_code, target: examples/sample_repo}
+  - name: customer-portal
+    criticality: 3
+    data_classification: confidential
+    vendor_managed: true
+    targets:
+      - {collector: tls_endpoint, target: "example.com:443"}
+      - {collector: tls_endpoint, target: "not-in-scope.example.org:443"}
+
+# Off by default: nothing leaves the environment. When on, finding metadata (algorithm names,
+# file paths, hostnames) is sent to the model provider for triage and the summary.
+llm:
+  enabled: false
