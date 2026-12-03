@@ -37,11 +37,30 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `tls_endpoint` | `host:port` | Certificate and negotiated suite from one live handshake | Yes: needs network reach |
 | `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, including the key-exchange group, weighted by connections | No: reads the client's existing sensor logs |
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used, weighted by connections | No |
+| `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | Same, plus the key-exchange group where it is logged | No |
+| `cloudtrail_kms` | Directory of AWS CloudTrail log files | Which KMS keys sign, encrypt or agree keys, with which algorithms, weighted by calls | No |
 | `source_code` | Directory | Cryptographic API calls, by pattern | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
 
-Log collectors read `.log` and `.log.gz`. They never copy client addresses, URLs or user agents
-into the evidence.
+Log collectors read plain and gzipped files. They never copy client addresses, caller identities,
+URLs or user agents into the evidence.
+
+`tls_access_logs` reads JSON lines using common field names (nginx-style `ssl_protocol`,
+`ssl_cipher`, `ssl_curve`, `host`; Envoy-style `downstream_tls_version`, `downstream_tls_cipher`;
+Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`). Rename fields with
+`options.fields`, or give `options.pattern` (a regular expression with named groups `protocol`,
+`cipher`, and optionally `host` and `group`) for text formats:
+
+```yaml
+targets:
+  - collector: tls_access_logs
+    target: /logs/haproxy
+    options: {pattern: '(?P<protocol>TLSv[\d.]+) (?P<cipher>\S+) (?P<host>\S+)$'}
+```
+
+Log formats that produce these fields: nginx `$ssl_protocol $ssl_cipher $ssl_curve $host`;
+HAProxy `%sslv %sslc`; Envoy `%DOWNSTREAM_TLS_VERSION% %DOWNSTREAM_TLS_CIPHER%`. Only nginx's
+`$ssl_curve` records the key-exchange group.
 
 ## Deployment
 
@@ -63,6 +82,32 @@ helm install acme deploy/helm/qsentinel --set-file manifest=engagement.yaml --se
 
 The pod runs unprivileged with a read-only root filesystem and no Kubernetes API access. Mount log
 volumes with `extraVolumes` / `extraVolumeMounts`, and list the mounted paths under `scope.paths`.
+
+### Getting evidence out of the client network
+
+The collector makes one outbound HTTPS upload; nothing is opened inbound.
+
+```bash
+export QSENTINEL_BUNDLE_KEY=...   # shared secret; authenticates the bundle
+export QSENTINEL_SHIP_URL=...     # e.g. a pre-signed object-store PUT URL
+qsentinel collect engagement.yaml -o out --ship
+
+# where the assessment runs:
+qsentinel unpack bundle.tar.gz -o engagements/acme && qsentinel assess engagements/acme
+```
+
+`unpack` refuses a bundle whose signature or file hashes do not match. `qsentinel bundle` packs
+without uploading, for carrying a bundle out of an air-gapped network by hand.
+
+### Passive sensor
+
+For clients with no network monitoring, [deploy/sensor](deploy/sensor) runs Zeek on a host that
+receives mirrored traffic and keeps handshake metadata only: TLS, SSH and certificate logs, with
+no payload and no client addresses. The `zeek_logs` collector reads its output.
+
+```bash
+cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d sensor
+```
 
 ## Onboarding a new client
 

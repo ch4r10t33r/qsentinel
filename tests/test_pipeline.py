@@ -1,13 +1,16 @@
 """These tests pin the properties a client relies on, not incidental output."""
 
 import json
+import tarfile
+import threading
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 import yaml
 
-from qsentinel import pipeline, review
+from qsentinel import bundle, pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.intel import parse_feed
@@ -313,6 +316,112 @@ def test_log_evidence_holds_no_client_addresses_urls_or_user_agents(tmp_path):
     assert "203.0.113.9" not in bundle and "account?id=42" not in bundle and "Mozilla" not in bundle
     _, _, out = log_run(tmp_path / "z", "zeek_logs", {"ssl.log": ZEEK_SSL, "ssh.log": ZEEK_SSH})
     assert "10.9.8." not in (out / "observations.jsonl").read_text()
+
+
+NGINX_JSON = "\n".join(json.dumps(r) for r in [
+    {"remote_addr": "198.51.100.7", "host": "api.example.com", "ssl_protocol": "TLSv1.3",
+     "ssl_cipher": "TLS_AES_256_GCM_SHA384", "ssl_curve": "X25519MLKEM768", "request": "GET /v1/users/42"},
+    {"remote_addr": "198.51.100.8", "host": "api.example.com", "ssl_protocol": "TLSv1.2",
+     "ssl_cipher": "ECDHE-RSA-AES256-GCM-SHA384", "ssl_curve": "prime256v1", "request": "GET /"},
+    {"remote_addr": "198.51.100.9", "host": "api.example.com", "ssl_protocol": "", "ssl_cipher": "", "request": "GET /"},
+]) + "\n"
+HAPROXY_TEXT = "haproxy[1]: 198.51.100.7:5123 [30/Nov/2026] fe~ be/s1 TLSv1.3 TLS_AES_128_GCM_SHA256 shop.example.com\n"
+
+
+def test_operator_defined_access_logs_are_read_by_field_name_or_pattern(tmp_path):
+    """nginx, HAProxy, Envoy and CDNs have no fixed format, so the mapping is configuration, not code."""
+    assets, _, out = log_run(tmp_path / "json", "tls_access_logs", {"access.log": NGINX_JSON})
+    assert assets[("X25519MLKEM768", "key_exchange")]["readiness"] == "pqc_enabled"
+    assert assets[("ECDH", "key_exchange")]["hndl_exposed"]
+    assert "198.51.100" not in (out / "observations.jsonl").read_text()
+
+    logs = tmp_path / "text"
+    logs.mkdir()
+    (logs / "haproxy.log").write_text(HAPROXY_TEXT)
+    pattern = r"(?P<protocol>TLSv[\d.]+) (?P<cipher>\S+) (?P<host>\S+)$"
+    target = {"collector": "tls_access_logs", "target": str(logs), "options": {"pattern": pattern}}
+    assets, coverage, _ = run(tmp_path / "t", [system(targets=[target])], scope_paths=[logs])
+    assert assets[("AES-128", "encryption")]["locations"] == ["shop.example.com"]
+    assert any("$ssl_curve" in limitation for limitation in coverage[0].limitations)
+
+
+CLOUDTRAIL = json.dumps({"Records": [
+    {"eventSource": "kms.amazonaws.com", "eventName": "Sign", "userIdentity": {"arn": "arn:aws:iam::1:user/alice"},
+     "sourceIPAddress": "192.0.2.44", "requestParameters": {"keyId": "alias/tokens", "signingAlgorithm": "RSASSA_PSS_SHA_256"}},
+    {"eventSource": "kms.amazonaws.com", "eventName": "Sign", "userIdentity": {"arn": "arn:aws:iam::1:user/alice"},
+     "sourceIPAddress": "192.0.2.44", "requestParameters": {"keyId": "alias/tokens", "signingAlgorithm": "RSASSA_PSS_SHA_256"}},
+    {"eventSource": "kms.amazonaws.com", "eventName": "Decrypt", "requestParameters": {"encryptionAlgorithm": "RSAES_OAEP_SHA_256"},
+     "resources": [{"ARN": "arn:aws:kms:eu-west-2:1:key/legacy"}]},
+    {"eventSource": "kms.amazonaws.com", "eventName": "GenerateDataKey", "requestParameters": {"keyId": "alias/data"}},
+    {"eventSource": "kms.amazonaws.com", "eventName": "Decrypt", "errorCode": "AccessDenied",
+     "requestParameters": {"keyId": "alias/denied", "encryptionAlgorithm": "RSAES_OAEP_SHA_1"}},
+    {"eventSource": "s3.amazonaws.com", "eventName": "GetObject"},
+]})
+
+
+def test_audit_logs_show_which_kms_keys_do_quantum_vulnerable_work(tmp_path):
+    """RSA decryption under a KMS key is harvestable; the symmetric default is not a migration item."""
+    assets, _, out = log_run(tmp_path, "cloudtrail_kms", {"trail.json": CLOUDTRAIL})
+    rsa_decrypt = assets[("RSA", "encryption")]
+    assert rsa_decrypt["hndl_exposed"] and rsa_decrypt["locations"] == ["kms:arn:aws:kms:eu-west-2:1:key/legacy"]
+    assert assets[("RSA", "signature")]["observation_count"] == 2
+    assert assets[("AES-256", "encryption")]["risk_score"] == 0
+    bundle_text = (out / "observations.jsonl").read_text()
+    assert "alice" not in bundle_text and "192.0.2.44" not in bundle_text  # who called is not our business
+    assert "alias/denied" not in bundle_text  # a refused call used no cryptography
+
+
+# --- Shipping evidence out of the client network ---
+
+def test_bundle_round_trip_and_tampering_is_refused(tmp_path):
+    """The assessment must be able to trust that the evidence is what the collector wrote."""
+    _, _, out = run(tmp_path, [system()])
+    packed = bundle.pack(out, tmp_path / "b.tar.gz", key="shared-secret")
+    assert bundle.unpack(packed, tmp_path / "arrived", key="shared-secret") == [
+        "coverage.json", "manifest.yaml", "observations.jsonl"]
+    assert (tmp_path / "arrived" / "observations.jsonl").read_bytes() == (out / "observations.jsonl").read_bytes()
+
+    with pytest.raises(ValueError, match="signature"):
+        bundle.unpack(packed, tmp_path / "x", key="wrong-key")
+
+    # Rewrite the evidence inside the archive, leaving the index alone.
+    forged = tmp_path / "forged.tar.gz"
+    with tarfile.open(packed) as src, tarfile.open(forged, "w:gz") as dst:
+        for member in src:
+            data = src.extractfile(member).read()
+            if member.name == "observations.jsonl":
+                data = b""
+                member.size = 0
+            dst.addfile(member, __import__("io").BytesIO(data))
+    with pytest.raises(ValueError, match="altered"):
+        bundle.unpack(forged, tmp_path / "y", key="shared-secret")
+    assert not (tmp_path / "y").exists()  # nothing is written from a bundle that fails verification
+
+
+def test_evidence_is_never_shipped_unencrypted(tmp_path):
+    (tmp_path / "b").write_bytes(b"x")
+    with pytest.raises(ValueError, match="unencrypted"):
+        bundle.ship(tmp_path / "b", "http://collector.example.com/upload")
+
+
+def test_ship_puts_the_bundle_to_the_given_url(tmp_path):
+    received = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            received["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    (tmp_path / "b").write_bytes(b"evidence")
+    bundle.ship(tmp_path / "b", f"http://127.0.0.1:{server.server_port}/upload")
+    server.server_close()
+    assert received["body"] == b"evidence"
 
 
 FEED = """<rss><channel>

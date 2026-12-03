@@ -33,7 +33,9 @@ def register(cls: type[Collector]) -> type[Collector]:
     return cls
 
 
-from . import alb_logs, code_analyst, source_code, tls_endpoint, zeek_logs  # noqa: E402,F401  (built-in collectors)
+from . import (  # noqa: E402,F401  (built-in collectors)
+    alb_logs, cloudtrail_kms, code_analyst, source_code, tls_access_logs, tls_endpoint, zeek_logs,
+)
 
 for _ep in entry_points(group="qsentinel.collectors"):
     register(_ep.load())

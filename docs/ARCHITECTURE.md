@@ -172,12 +172,16 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 
 - The active TLS collector cannot see the TLS 1.3 key-exchange group on current Python and
   reports it as unknown; `zeek_logs` is the way to get it. Load balancer logs do not carry it either.
-- Only AWS Application Load Balancer logs are parsed so far; nginx, HAProxy, Envoy, CDN and cloud
-  audit logs (KMS usage) are not. There is no SIEM query collector.
-- No passive sensor of our own: clients without Zeek or similar get no on-the-wire view yet.
+- Log collectors are tested on hand-written samples in the documented formats, except
+  `zeek_logs`, which has also been run on real Zeek output. Azure and GCP audit logs are not parsed.
+- No collector queries a SIEM directly; exported search results can be read by `tls_access_logs`.
+- The passive sensor does not rotate or expire its logs, so it suits a time-boxed capture, not a
+  permanent install. It was tested as a container beside live traffic, not on a mirror port.
+- Bundle shipping uses a shared-secret signature and a single HTTPS PUT. Pre-signed URLs expire,
+  so a scheduled collector needs a long-lived upload endpoint, which does not exist yet.
 - Connection counts are shown in the report but do not yet change the risk score.
 - The Helm chart has not been linted or installed on a cluster (Helm was not available where this
-  was built). The evidence bundle stays on the pod's volume; nothing ships it to an assessment plane.
+  was built).
 - The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.

@@ -1,0 +1,31 @@
+# Passive sensor for clients with no network monitoring of their own.
+# Run on a host whose interface receives mirrored traffic (SPAN port, TAP, or cloud traffic mirroring).
+#
+#   CAPTURE_INTERFACE=eth1 docker compose up -d sensor        # start capturing handshake metadata
+#   docker compose run --rm collector                          # later: turn the logs into evidence
+#
+# The engagement file next to this one must list a `zeek_logs` target at /logs/zeek
+# and include /logs/zeek under scope.paths.
+services:
+  sensor:
+    image: zeek/zeek:latest          # pin to a tested version for an engagement
+    network_mode: host               # must see the capture interface
+    cap_add: [NET_RAW, NET_ADMIN]    # packet capture only
+    working_dir: /logs
+    command: ["zeek", "-i", "${CAPTURE_INTERFACE:?set CAPTURE_INTERFACE to the mirrored interface}", "/config/qsentinel.zeek"]
+    volumes:
+      - ./qsentinel.zeek:/config/qsentinel.zeek:ro
+      - zeek-logs:/logs
+    restart: unless-stopped
+
+  collector:
+    image: qsentinel:0.1.0
+    profiles: [collect]              # not started by `up`; run on demand
+    command: ["collect", "engagement.yaml", "-o", "out"]
+    volumes:
+      - zeek-logs:/logs/zeek:ro
+      - ./engagement.yaml:/work/engagement.yaml:ro
+      - ./out:/work/out
+
+volumes:
+  zeek-logs:

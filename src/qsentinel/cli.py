@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
-from . import intel, pipeline, review
+from . import bundle, intel, pipeline, review
 from .agents import AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .knowledge import load_kb
+
+
+KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 
 
 def main() -> None:
@@ -26,6 +30,16 @@ def main() -> None:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("manifest", type=Path)
         p.add_argument("-o", "--out", type=Path, required=True)
+    sub.choices["collect"].add_argument(
+        "--ship", action="store_true",
+        help="then pack the evidence and PUT it to the URL in QSENTINEL_SHIP_URL",
+    )
+    p = sub.add_parser("bundle", help="pack the evidence into one verifiable file")
+    p.add_argument("out", type=Path)
+    p.add_argument("-o", "--file", type=Path, required=True)
+    p = sub.add_parser("unpack", help="verify a bundle and extract it into an engagement directory")
+    p.add_argument("file", type=Path)
+    p.add_argument("-o", "--out", type=Path, required=True)
     p = sub.add_parser("assess", help="classify, score and report on an evidence bundle")
     p.add_argument("out", type=Path, help="engagement directory written by `collect`")
     for name in ("run", "assess"):
@@ -89,6 +103,15 @@ def _dispatch(args) -> None:
         follow_up = "collect" if d.subject_type == "target" else "assess"
         print(f"recorded: {d.subject_type} {d.subject_id} {args.verdict}d by {d.by}; re-run `{follow_up}` to apply")
 
+    elif args.command == "bundle":
+        print(f"bundle: {bundle.pack(args.out, args.file, os.environ.get(KEY_ENV))}"
+              + ("" if os.environ.get(KEY_ENV) else f" (unsigned: set {KEY_ENV} to authenticate it)"))
+
+    elif args.command == "unpack":
+        names = bundle.unpack(args.file, args.out, os.environ.get(KEY_ENV))
+        print(f"verified and extracted {', '.join(names)} into {args.out}"
+              + ("" if os.environ.get(KEY_ENV) else f" (hashes only: set {KEY_ENV} to check the signature)"))
+
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
         print(f"report issued: {args.out / 'report.md'}")
@@ -98,6 +121,13 @@ def _dispatch(args) -> None:
             for c in pipeline.collect(args.manifest, args.out):
                 print(f"{c.system} / {c.collector} / {c.target}: "
                       + (f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED ({c.error})"))
+        if getattr(args, "ship", False):
+            url = os.environ.get("QSENTINEL_SHIP_URL")
+            if not url:
+                raise ValueError("--ship needs the upload URL in QSENTINEL_SHIP_URL")
+            packed = bundle.pack(args.out, args.out / "bundle.tar.gz", os.environ.get(KEY_ENV))
+            bundle.ship(packed, url)
+            print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
             print(f"report: {pipeline.assess(args.out, args.intel)}")
 
