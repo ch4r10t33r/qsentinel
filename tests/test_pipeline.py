@@ -452,3 +452,66 @@ def test_analyst_proposals_must_cite_an_ingested_item(tmp_path):
 @pytest.mark.parametrize("raw,name", [("ECDHE", "ECDH"), ("x25519", "ECDH"), ("sha1", "SHA-1"), ("Kyber", "ML-KEM")])
 def test_scanner_spellings_normalise_to_one_algorithm(raw, name):
     assert load_kb().lookup(raw).name == name
+
+
+def rubric(out):
+    return {r["id"]: r for r in json.loads((out / "run.json").read_text())["rubric"]}
+
+
+def test_unrated_activity_is_never_credited_towards_a_milestone(tmp_path):
+    # A client must not read progress into work that nobody has evidenced.
+    _, _, out = run(tmp_path, [system()])
+    assert rubric(out)["plan"]["level"] is None
+    assert "Complete discovery and build a migration plan | Not evidenced" in (out / "report.md").read_text()
+
+
+def test_milestone_is_held_back_by_its_weakest_activity(tmp_path):
+    # Full discovery and an approved plan do not meet 2028 while suppliers lag.
+    _, _, out = run(tmp_path, [system()])
+    review.rate(out, "plan", 4, "alice", "Board-approved plan v1")
+    review.rate(out, "suppliers", 1, "alice", "Supplier list only")
+    pipeline.assess(out, today=TODAY)
+    assert rubric(out)["discovery"]["level"] == 4
+    assert "Level 1 of 4, held back by Supplier and infrastructure dependencies" in (out / "report.md").read_text()
+
+
+def test_reviewer_rating_is_attributed_and_survives_reassessment(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    review.rate(out, "plan", 3, "alice", "Plan v1 reviewed")
+    pipeline.assess(out, today=TODAY)
+    pipeline.assess(out, today=TODAY)
+    row = rubric(out)["plan"]
+    assert row["level"] == 3 and "alice" in row["evidence"] and "Plan v1 reviewed" in row["evidence"]
+
+
+def test_a_rating_needs_evidence_and_cannot_override_what_the_scan_measured(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    with pytest.raises(ValueError, match="computed from the evidence"):
+        review.rate(out, "discovery", 4, "alice", "trust me")
+    with pytest.raises(ValueError, match="reason"):
+        review.rate(out, "plan", 4, "alice", " ")
+    with pytest.raises(ValueError, match="level"):
+        review.rate(out, "plan", 5, "alice", "off the scale")
+
+
+def test_discovery_level_counts_only_systems_actually_scanned(tmp_path):
+    # Listing a system in the manifest is not discovering it.
+    unscanned = system(name="ledger", targets=[{"collector": "source_code", "target": "/not/in/scope"}])
+    _, _, out = run(tmp_path, [system(), unscanned])
+    assert rubric(out)["discovery"]["level"] == 2
+
+
+def test_priority_migration_is_judged_by_harvest_exposure(tmp_path):
+    # The 2031 target protects critical data from recording now, so short-lived data does not hold it back.
+    _, _, long_lived = run(tmp_path / "a", [system()])
+    _, _, short_lived = run(tmp_path / "b", [system(confidentiality_years=0)])
+    assert rubric(long_lived)["priority_migration"]["level"] == 0
+    assert rubric(short_lived)["priority_migration"]["level"] == 4
+
+
+def test_report_states_the_method_behind_its_scores(tmp_path):
+    # A score a reader cannot reproduce is not an assessment.
+    _, _, out = run(tmp_path, [system()])
+    report = (out / "report.md").read_text()
+    assert "(0.4 + 0.3 x system criticality / 5 + 0.3 x urgency)" in report
+    assert "critical from 80" in report

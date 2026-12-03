@@ -1,0 +1,81 @@
+# Readiness rubric. Each dimension is an activity the NCSC timeline names, attached to the
+# date NCSC sets for it, and scored 0-4.
+#
+# scored_by: evidence  -> computed from the scan. `metric` names the calculation in
+#                         engine/rubric.py; `thresholds` are the shares needed for levels 1-4.
+# scored_by: reviewer  -> rated by a named person with `qsentinel rate`, against `levels`.
+version: "2026.12.1"
+source: "UK NCSC, Timelines for migration to post-quantum cryptography (March 2025)"
+url: https://www.ncsc.gov.uk/guidance/pqc-migration-timelines
+
+dimensions:
+  - id: discovery
+    name: Discovery and assessment
+    milestone: "2028"
+    scored_by: evidence
+    metric: systems_scanned
+    measure: systems in the manifest were scanned with no failed target
+    thresholds: [0.25, 0.5, 0.75, 1.0]
+    caveat: Whether the manifest lists the whole estate is not measured.
+
+  - id: plan
+    name: Initial migration plan
+    milestone: "2028"
+    scored_by: reviewer
+    levels:
+      - No migration goals or plan.
+      - Migration goals are agreed and have a named owner.
+      - A draft plan exists that names the highest-priority, earliest migrations.
+      - The plan also covers the investment needed and any long-lived hardware roots of trust.
+      - The plan is approved and funded, with a timeline for each step.
+
+  - id: suppliers
+    name: Supplier and infrastructure dependencies
+    milestone: "2028"
+    scored_by: reviewer
+    levels:
+      - Dependencies on suppliers and physical infrastructure are not identified.
+      - Suppliers of the critical systems are identified.
+      - All supplier and physical infrastructure dependencies are recorded in the plan.
+      - Post-quantum needs have been communicated to the suppliers of critical systems.
+      - Every supplier has been told what is needed and has committed to dates.
+
+  - id: priority_migration
+    name: Highest-priority migrations
+    milestone: "2031"
+    scored_by: evidence
+    metric: priority_systems_protected
+    measure: scanned systems of criticality 4-5 have no harvest-exposed cryptography
+    thresholds: [0.25, 0.5, 0.75, 1.0]
+    caveat: Only as complete as the coverage listed below.
+
+  - id: infrastructure
+    name: Infrastructure ready for post-quantum cryptography
+    milestone: "2031"
+    scored_by: reviewer
+    levels:
+      - Not assessed.
+      - Components that cannot support post-quantum algorithms are identified.
+      - Upgrades or replacements for those components are planned and funded.
+      - Core infrastructure supports post-quantum algorithms alongside the traditional ones.
+      - Interoperability is tested, including that post-quantum is negotiated and not fallen back from.
+
+  - id: roadmap
+    name: Route to full migration
+    milestone: "2031"
+    scored_by: reviewer
+    levels:
+      - No plan beyond the initial priorities.
+      - Every system has a chosen strategy (migrate, re-platform, retire, run to end of life or tolerate).
+      - Every system also has a target date.
+      - The roadmap includes business continuity and rollback plans.
+      - The roadmap is approved and progress against it is reported.
+
+  - id: full_migration
+    name: Migration of all systems
+    milestone: "2035"
+    scored_by: evidence
+    metric: public_key_migrated
+    measure: public-key findings are post-quantum
+    thresholds: [0.25, 0.5, 0.75, 1.0]
+    caveat: Only as complete as the coverage listed below.

@@ -13,9 +13,10 @@ from pydantic import BaseModel
 
 
 class Decision(BaseModel):
-    subject_type: Literal["target", "finding", "report"]
+    subject_type: Literal["target", "finding", "report", "rubric"]
     subject_id: str
     approved: bool
+    level: int | None = None  # rubric ratings only
     by: str
     reason: str = ""
     at: str
@@ -25,9 +26,11 @@ class DecisionStore:
     def __init__(self, directory: Path):
         self.path = Path(directory) / "decisions.jsonl"
 
-    def add(self, subject_type: str, subject_id: str, approved: bool, by: str, reason: str = "") -> Decision:
+    def add(
+        self, subject_type: str, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
+    ) -> Decision:
         decision = Decision(
-            subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason,
+            subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
             at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         with self.path.open("a") as f:

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import Counter
 
-from ..knowledge import Profile
-from ..engine.scoring import dismissed
+from ..knowledge import Profile, Rubric
+from ..engine.rubric import MAX_LEVEL, milestone_status
+from ..engine.scoring import BANDS, EXPOSURE_WEIGHT, dismissed
 from ..models import Coverage, CryptoAsset, IntelItem
 from ..review import DRAFT
 
@@ -19,11 +20,13 @@ def _table(header: list[str], rows: list[list]) -> str:
 def render(
     *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
+    rubric: Rubric, rubric_rows: list[dict],
 ) -> str:
     ranked = sorted(assets, key=lambda a: -a.risk_score)
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
     exposure = Counter(a.exposure.value for a in assets if not dismissed(a))
+    w = profile.weights
     parts = [
         # First line is the status banner; `qsentinel signoff` replaces it.
         f"{DRAFT} Not signed off. {len(waiting)} finding(s) await review.",
@@ -34,6 +37,15 @@ def render(
         summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
         f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
         "coverage listed below.",
+        "## Readiness against the NCSC milestones",
+        "A milestone is only as far along as its weakest activity, and an activity with no score is not credited.",
+        _table(["Year", "Source", "Target", "Status"],
+               [[m["year"], m["source"], m["target"], milestone_status(rubric_rows, m["year"])]
+                for m in profile.milestones]),
+        f"Each activity is scored 0-{MAX_LEVEL} against rubric {rubric.version}, based on [{rubric.source}]({rubric.url}).",
+        _table(["For", "Activity", "Level", "Scored by", "Evidence", "To reach the next level"],
+               [[r["milestone"], r["name"], "not scored" if r["level"] is None else f"{r['level']}/{MAX_LEVEL}",
+                 r["scored_by"], r["evidence"], r["next"]] for r in rubric_rows]),
         "## Exposure overview",
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
         "## Prioritised findings",
@@ -74,8 +86,17 @@ def render(
         f"- Migration takes {profile.migration_years['default']} years, or "
         f"{profile.migration_years['vendor_managed']} for vendor-managed systems.\n"
         "- HNDL exposure uses Mosca's inequality: confidentiality lifetime + migration time > time to that horizon.",
-        "## Regulatory milestones",
-        _table(["Year", "Source", "Target"], [[m["year"], m["source"], m["target"]] for m in profile.milestones]),
+        "## Scoring method",
+        f"- Finding score = 100 x exposure weight x ({w['base']} + {w['criticality']} x system criticality / 5 "
+        f"+ {w['urgency']} x urgency). The three weights come from profile `{profile.name}`.\n"
+        f"- Exposure weights: {', '.join(f'{e.value} {v}' for e, v in EXPOSURE_WEIGHT.items())}.\n"
+        "- Urgency = (years the data must stay confidential + migration years) / years to the assumed quantum "
+        "computer, capped at 1. Signatures cannot be harvested, so for them only migration years count.\n"
+        f"- Priority: {', '.join(f'{p.value} from {floor}' for floor, p in BANDS)}, otherwise low.\n"
+        "- Readiness score = 100 minus the average finding score. It is an average, so read it with the findings "
+        "table: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
+        "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
+        "reviewer, who must give the evidence. Thresholds and level definitions are in the rubric file.",
     ]
     if intel:
         parts += [

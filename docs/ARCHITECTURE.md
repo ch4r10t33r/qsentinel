@@ -150,6 +150,18 @@ The same image serves a consultant's jump host and a client's cluster, so there 
 build, scan and sign. The pod is unprivileged, has a read-only root filesystem and no Kubernetes
 API access, which is what a client's platform team will ask about first.
 
+**13c. The readiness rubric is data, tied to the NCSC timeline, and scored without a model.**
+A risk score per finding says what is wrong with the cryptography, not how far the organisation
+is through its migration. The rubric takes the activities NCSC names for 2028, 2031 and 2035 and
+scores each 0-4. What a scan can measure (discovery coverage, harvest exposure of critical
+systems, share of public-key cryptography migrated) is computed, so two consultants get the same
+level. What it cannot (plan, suppliers, infrastructure, roadmap) is rated by a named reviewer who
+must state the evidence, through the same decision log as every other human ruling. A milestone
+takes the level of its weakest activity and an unrated activity is never credited, because the
+failure to avoid is a report that reads as progress nobody evidenced. The report does not say
+"on track": that depends on the client's pace, which one scan cannot show. The rubric file is
+versioned like the algorithm table and the report names the version and prints the scoring method.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -179,6 +191,10 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   permanent install. It was tested as a container beside live traffic, not on a mirror port.
 - Bundle shipping uses a shared-secret signature and a single HTTPS PUT. Pre-signed URLs expire,
   so a scheduled collector needs a long-lived upload endpoint, which does not exist yet.
+- The rubric's discovery level measures the systems listed in the manifest; it cannot tell whether
+  the manifest lists the whole estate. Its level thresholds (25/50/75/100%) and level wording are a
+  first draft to calibrate with clients, and profiles cannot yet override them per vertical.
+- Unrated rubric activities do not block sign-off, and the readiness score is still a plain average.
 - Connection counts are shown in the report but do not yet change the risk score.
 - The Helm chart has not been linted or installed on a cluster (Helm was not available where this
   was built).

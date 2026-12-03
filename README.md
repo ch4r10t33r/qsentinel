@@ -27,6 +27,7 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `qsentinel run <manifest> -o <dir>` | Either | Collect, then assess |
 | `qsentinel review <dir>` | Anywhere | Lists proposed targets and findings waiting for a person |
 | `qsentinel decide <dir> <id> approve\|reject --by <name>` | Anywhere | Records a reviewer's ruling |
+| `qsentinel rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Anywhere | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `qsentinel signoff <dir> --by <name>` | Anywhere | Issues the report once nothing awaits review |
 | `qsentinel intel sync -o <dir> [--propose]` | Centrally, with internet | Pulls new guidance and research; optionally drafts knowledge-base change proposals |
 
@@ -134,6 +135,32 @@ qsentinel signoff runs/example --by "A. Reviewer"
 - A finding made only by an LLM is held until a person confirms or rejects it.
 - Only a person's rejection removes a finding from the score; an agent's opinion never does.
 - Sign-off is refused while anything awaits review, and re-running `assess` returns the report to draft.
+
+## Readiness rubric
+
+Every report scores seven activities from the NCSC migration timeline from 0 to 4 and gives a
+status for each NCSC date (2028, 2031, 2035). The rubric is data: `src/qsentinel/knowledge/rubric.yaml`.
+
+| Activity | For | Scored by |
+|---|---|---|
+| Discovery and assessment | 2028 | Evidence: share of manifest systems scanned with no failed target |
+| Initial migration plan | 2028 | Reviewer |
+| Supplier and infrastructure dependencies | 2028 | Reviewer |
+| Highest-priority migrations | 2031 | Evidence: share of critical systems with no harvest-exposed cryptography |
+| Infrastructure ready for post-quantum cryptography | 2031 | Reviewer |
+| Route to full migration | 2031 | Reviewer |
+| Migration of all systems | 2035 | Evidence: share of public-key findings that are post-quantum |
+
+```bash
+qsentinel rate runs/example plan 2 --by "A. Reviewer" --reason "Draft plan v0.3, dated 2026-11-20"
+qsentinel assess runs/example
+```
+
+- A milestone's status is its weakest activity. An activity nobody has rated shows as "not
+  evidenced" and is never credited.
+- A rating needs a reason, and evidence-scored activities cannot be set by hand.
+- Unrated activities do not block sign-off; the issued report says they were not rated.
+- The report also prints the scoring method: the formula, the profile's weights and the priority bands.
 
 ## LLM use
 

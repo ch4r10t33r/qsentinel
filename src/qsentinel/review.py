@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from .decisions import Decision, DecisionStore
+from .knowledge import load_rubric
 
 DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
 
@@ -44,6 +45,27 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
     if inventory.exists() and any(a["id"] == subject_id for a in json.loads(inventory.read_text())):
         return DecisionStore(out).add("finding", subject_id, approved, by, reason)
     raise ValueError(f"no proposed target or finding with id {subject_id}")
+
+
+def unrated(out: Path) -> list[str]:
+    """Reviewer-rated rubric dimensions nobody has rated yet."""
+    rated = DecisionStore(out).latest("rubric")
+    return [d.id for d in load_rubric().dimensions if d.scored_by == "reviewer" and d.id not in rated]
+
+
+def rate(out: Path, dimension_id: str, level: int, by: str, reason: str) -> Decision:
+    """Record a reviewer's level for a rubric dimension that the scan cannot score."""
+    rateable = {d.id: d for d in load_rubric().dimensions if d.scored_by == "reviewer"}
+    if dimension_id not in rateable:
+        raise ValueError(
+            f"{dimension_id} is not a reviewer-rated dimension (those are: {', '.join(rateable)}). "
+            "The others are computed from the evidence and cannot be set by hand."
+        )
+    if not 0 <= level < len(rateable[dimension_id].levels):
+        raise ValueError(f"level must be 0 to {len(rateable[dimension_id].levels) - 1}")
+    if not reason.strip():
+        raise ValueError("a rating needs a reason: say what evidence supports it")
+    return DecisionStore(out).add("rubric", dimension_id, True, by, reason, level)
 
 
 def signoff(out: Path, by: str) -> None:

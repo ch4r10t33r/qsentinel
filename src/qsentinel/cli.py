@@ -53,6 +53,12 @@ def main() -> None:
     p.add_argument("verdict", choices=["approve", "reject"])
     p.add_argument("--by", required=True, help="who is deciding")
     p.add_argument("--reason", default="")
+    p = sub.add_parser("rate", help="record a reviewer's level (0-4) for a rubric dimension")
+    p.add_argument("out", type=Path)
+    p.add_argument("dimension")
+    p.add_argument("level", type=int)
+    p.add_argument("--by", required=True, help="who is rating")
+    p.add_argument("--reason", required=True, help="the evidence that supports this level")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -97,11 +103,17 @@ def _dispatch(args) -> None:
         for a in findings:
             print(f"  {a['id']}  {a['system']} / {a['algorithm']} ({a['usage']}) at {a['locations'][0]}"
                   f"\n      found by {', '.join(a['discovery_methods'])}. {a['review_note']}")
+        unrated = review.unrated(args.out)
+        print(f"Rubric dimensions not yet rated: {', '.join(unrated) or 'none'}")
 
     elif args.command == "decide":
         d = review.decide(args.out, args.id, args.verdict == "approve", args.by, args.reason)
         follow_up = "collect" if d.subject_type == "target" else "assess"
         print(f"recorded: {d.subject_type} {d.subject_id} {args.verdict}d by {d.by}; re-run `{follow_up}` to apply")
+
+    elif args.command == "rate":
+        d = review.rate(args.out, args.dimension, args.level, args.by, args.reason)
+        print(f"recorded: {d.subject_id} rated level {d.level} by {d.by}; re-run `assess` to apply")
 
     elif args.command == "bundle":
         print(f"bundle: {bundle.pack(args.out, args.file, os.environ.get(KEY_ENV))}"

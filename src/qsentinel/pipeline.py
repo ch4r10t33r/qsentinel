@@ -21,8 +21,9 @@ from .agents.triage import triage
 from .collectors import REGISTRY
 from .engine.inventory import build_inventory
 from .decisions import DecisionStore
+from .engine.rubric import assess_rubric
 from .engine.scoring import dismissed, readiness_score, score
-from .knowledge import load_kb, load_profile
+from .knowledge import load_kb, load_profile, load_rubric
 from .manifest import Manifest, Target, load_manifest
 from .models import Coverage, Exposure, Observation, Review
 from .report.cbom import to_cbom
@@ -122,6 +123,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
 
     score(assets, manifest, profile, today or date.today())
     readiness = readiness_score(assets)
+    rubric = load_rubric()
+    rubric_rows = assess_rubric(rubric, assets, coverage, manifest, DecisionStore(out).latest("rubric"))
 
     facts = {
         "client": manifest.client_id,
@@ -148,6 +151,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "tool_version": __version__,
         "kb_version": kb.version,
         "profile": profile.name,
+        "rubric_version": rubric.version,
+        "rubric": rubric_rows,
         "llm_model": llm.model if llm else None,
         "intel_items": len(items),
         "pending_reviews": waiting,
@@ -161,6 +166,6 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
-        proposals=review.pending(out)[0],
+        proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows,
     ))
     return report

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from importlib import resources
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel
@@ -47,6 +48,29 @@ class Profile(BaseModel):
     confidentiality_years: dict[str, int]
     weights: dict[str, float]
     milestones: list[dict[str, str]] = []
+
+
+class Dimension(BaseModel):
+    id: str
+    name: str
+    milestone: str  # the year of the milestone this activity belongs to
+    scored_by: Literal["evidence", "reviewer"]
+    metric: str = ""
+    measure: str = ""
+    thresholds: list[float] = []  # evidence: share needed for levels 1-4
+    levels: list[str] = []  # reviewer: what each of levels 0-4 means
+    caveat: str = ""
+
+
+class Rubric(BaseModel):
+    version: str
+    source: str
+    url: str
+    dimensions: list[Dimension]
+
+
+def load_rubric() -> Rubric:
+    return Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
 
 
 def load_kb() -> KnowledgeBase:
