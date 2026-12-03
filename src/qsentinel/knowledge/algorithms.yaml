@@ -1,6 +1,6 @@
 # Algorithm knowledge base. Changes here change every client's scores, so they go through
 # review and bump the version. Proposed changes come from `qsentinel intel sync --propose`.
-version: "2026.12.0"
+version: "2026.12.1"
 
 algorithms:
   # --- Public-key algorithms broken by Shor's algorithm ---
@@ -47,6 +47,10 @@ algorithms:
     exposure: reduced_margin
     note: Key size not determined; treated as AES-128 until confirmed.
     replacement: {default: "Confirm key size; prefer AES-256"}
+  - name: AES-192
+    family: AES
+    exposure: resistant
+    aliases: [AES192]
   - name: AES-256
     family: AES
     exposure: resistant
@@ -98,6 +102,10 @@ algorithms:
     exposure: post_quantum
     aliases: [SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519Kyber768Draft00]
     note: Hybrid key exchange.
+  - name: sntrup761x25519
+    family: NTRU Prime
+    exposure: post_quantum
+    note: OpenSSH hybrid key exchange. Post-quantum, but not a NIST-standardised algorithm.
   - name: ML-DSA
     family: ML-DSA
     exposure: post_quantum

@@ -38,11 +38,11 @@ def render(
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
         "## Prioritised findings",
         _table(
-            ["Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "HNDL", "Confidence", "Seen at", "Recommendation"],
+            ["Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "HNDL", "Confidence", "Observed", "Seen at", "Recommendation"],
             [[
                 a.priority.value, a.risk_score, a.system,
                 a.algorithm + (f"-{a.key_bits}" if a.key_bits else ""), a.usage.value, a.exposure.value,
-                "yes" if a.hndl_exposed else "", a.confidence.value,
+                "yes" if a.hndl_exposed else "", a.confidence.value, f"{a.observation_count:,}x",
                 a.locations[0] + (f" (+{len(a.locations) - 1})" if len(a.locations) > 1 else ""),
                 a.recommendation,
             ] for a in ranked if a.risk_score > 0],

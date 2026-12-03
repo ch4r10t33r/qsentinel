@@ -1,0 +1,92 @@
+{{- $name := printf "%s-qsentinel" .Release.Name -}}
+{{- $claim := .Values.persistence.existingClaim | default $name -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  engagement.yaml: |
+{{ required "manifest is required: pass the engagement manifest with --set-file manifest=engagement.yaml" .Values.manifest | indent 4 }}
+{{- if not .Values.persistence.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}
+---
+{{- define "qsentinel.jobSpec" -}}
+backoffLimit: 0
+template:
+  spec:
+    restartPolicy: Never
+    # The collector never talks to the Kubernetes API.
+    automountServiceAccountToken: false
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 10001
+      fsGroup: 10001
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: qsentinel
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args: {{ toJson .Values.args }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        {{- with .Values.envFromSecret }}
+        envFrom:
+          - secretRef: {name: {{ . }}}
+        {{- end }}
+        resources: {{ toJson .Values.resources }}
+        volumeMounts:
+          - {name: config, mountPath: /config, readOnly: true}
+          - {name: work, mountPath: /work/out}
+          {{- with .Values.extraVolumeMounts }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+    volumes:
+      - name: config
+        configMap: {name: {{ .name }}}
+      - name: work
+        persistentVolumeClaim: {claimName: {{ .claim }}}
+      {{- with .Values.extraVolumes }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+    {{- with .Values.nodeSelector }}
+    nodeSelector: {{ toJson . }}
+    {{- end }}
+    {{- with .Values.tolerations }}
+    tolerations: {{ toJson . }}
+    {{- end }}
+{{- end -}}
+{{- $ctx := dict "Values" .Values "name" $name "claim" $claim -}}
+{{- if .Values.schedule }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      {{- include "qsentinel.jobSpec" $ctx | nindent 6 }}
+{{- else }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+spec:
+  {{- include "qsentinel.jobSpec" $ctx | nindent 2 }}
+{{- end }}

@@ -1,0 +1,38 @@
+image:
+  repository: qsentinel   # push the image to a registry the cluster can pull from
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+# Empty: run once as a Job. A cron expression (e.g. "0 2 * * 0"): run on that schedule.
+schedule: ""
+
+# What the container runs. The manifest is mounted at /config and the engagement directory
+# at /work/out. Use ["run", ...] to assess in-cluster as well as collect.
+args: ["collect", "/config/engagement.yaml", "-o", "/work/out"]
+
+# The engagement manifest, exactly as you would write engagement.yaml. Required.
+manifest: ""
+
+# Where the evidence bundle and decisions are kept between runs.
+persistence:
+  size: 1Gi
+  storageClass: ""
+  existingClaim: ""
+
+# Read-only inputs for the log collectors, e.g. a volume of Zeek or load balancer logs.
+# The paths you mount must also be listed under scope.paths in the manifest.
+extraVolumes: []
+#  - name: zeek
+#    persistentVolumeClaim: {claimName: zeek-logs}
+extraVolumeMounts: []
+#  - {name: zeek, mountPath: /logs/zeek, readOnly: true}
+
+# Name of a Secret whose keys become environment variables (model or cloud credentials).
+envFromSecret: ""
+
+resources:
+  requests: {cpu: 100m, memory: 256Mi}
+  limits: {memory: 1Gi}
+
+nodeSelector: {}
+tolerations: []

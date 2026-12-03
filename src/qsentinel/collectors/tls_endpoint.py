@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import socket
 import ssl
 
@@ -11,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from ..models import Confidence, Observation, Usage
 from . import Collector, register
+from .common import suite_findings
 
 
 @register
@@ -56,20 +56,16 @@ class TLSEndpointCollector(Collector):
         issuer_algo = "RSA" if "rsa" in sig.lower() else "ECDSA" if "ecdsa" in sig.lower() else sig
         out.append(obs(issuer_algo, Usage.SIGNATURE, "issuer signature", evidence=sig))
 
-        if group:
-            out.append(obs(group, Usage.KEY_EXCHANGE, "key exchange", evidence=group))
-        elif version == "TLSv1.3":
-            # TLS 1.3 suite names omit the key-exchange group and this Python cannot report it.
-            out.append(obs("unknown", Usage.KEY_EXCHANGE, "key exchange", confidence=Confidence.LOW))
-            limitations.append("TLS 1.3 key-exchange group not observable here; use a testssl.sh-based collector.")
-        else:
-            kex = "ECDH" if cipher.startswith("ECDHE") else "DH" if cipher.startswith("DHE") else "RSA"
-            out.append(obs(kex, Usage.KEY_EXCHANGE, "key exchange"))
-
-        if m := re.search(r"AES_?(128|256)", cipher):
-            out.append(obs(f"AES-{m.group(1)}", Usage.ENCRYPTION, "bulk cipher"))
-        elif "CHACHA20" in cipher:
-            out.append(obs("ChaCha20", Usage.ENCRYPTION, "bulk cipher"))
-        else:
-            out.append(obs(cipher, Usage.ENCRYPTION, "bulk cipher"))
+        # Server authentication is already covered, with key size, by the certificate above.
+        for algorithm, usage, confidence in suite_findings(cipher, version, group):
+            if usage is Usage.KEY_EXCHANGE:
+                out.append(obs(algorithm, usage, "key exchange", confidence=confidence))
+                if confidence is Confidence.LOW:
+                    # TLS 1.3 suite names omit the key-exchange group and this Python cannot report it.
+                    limitations.append(
+                        "TLS 1.3 key-exchange group not observable here; use network sensor logs "
+                        "or a testssl.sh-based collector."
+                    )
+            elif usage is Usage.ENCRYPTION:
+                out.append(obs(algorithm, usage, "bulk cipher"))
         return out, limitations

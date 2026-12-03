@@ -30,6 +30,40 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `qsentinel signoff <dir> --by <name>` | Anywhere | Issues the report once nothing awaits review |
 | `qsentinel intel sync -o <dir> [--propose]` | Centrally, with internet | Pulls new guidance and research; optionally drafts knowledge-base change proposals |
 
+## Collectors
+
+| Collector | Target | What it finds | Deployed in client network? |
+|---|---|---|---|
+| `tls_endpoint` | `host:port` | Certificate and negotiated suite from one live handshake | Yes: needs network reach |
+| `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, including the key-exchange group, weighted by connections | No: reads the client's existing sensor logs |
+| `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used, weighted by connections | No |
+| `source_code` | Directory | Cryptographic API calls, by pattern | No |
+| `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
+
+Log collectors read `.log` and `.log.gz`. They never copy client addresses, URLs or user agents
+into the evidence.
+
+## Deployment
+
+One container image runs every command.
+
+```bash
+docker build -t qsentinel:0.1.0 .
+docker run --rm -v "$PWD/engagement:/work/engagement:ro" -v "$PWD/out:/work/out" \
+  qsentinel:0.1.0 run engagement/engagement.yaml -o out
+```
+
+On Kubernetes, the Helm chart in [deploy/helm/qsentinel](deploy/helm/qsentinel) runs the collector
+as a one-off Job, or as a CronJob when `schedule` is set. The engagement directory lives on a
+persistent volume so decisions survive between runs.
+
+```bash
+helm install acme deploy/helm/qsentinel --set-file manifest=engagement.yaml --set schedule="0 2 * * 0"
+```
+
+The pod runs unprivileged with a read-only root filesystem and no Kubernetes API access. Mount log
+volumes with `extraVolumes` / `extraVolumeMounts`, and list the mounted paths under `scope.paths`.
+
 ## Onboarding a new client
 
 1. Copy [examples/engagement.yaml](examples/engagement.yaml). Fill in the authorised scope, the

@@ -68,6 +68,7 @@ class Observation(BaseModel):
     protocol: str | None = None
     confidence: Confidence = Confidence.MEDIUM
     evidence: str = ""
+    count: int = 1  # connections or occurrences this observation stands for
 
 
 class Coverage(BaseModel):

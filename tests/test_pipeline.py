@@ -239,6 +239,82 @@ def test_planner_proposals_are_scanned_only_after_approval_and_never_outside_sco
     assert scanned() == {str(REPO), str(extra)}
 
 
+# --- Passive discovery from logs ---
+
+ZEEK_SSL = "\t".join(["#fields", "ts", "id.orig_h", "id.resp_h", "id.resp_p", "version", "cipher", "curve",
+                      "server_name", "established"]) + "\n" + "\n".join("\t".join(r) for r in [
+    ["1", "10.9.8.7", "10.0.0.5", "443", "TLSv13", "TLS_AES_256_GCM_SHA384", "x25519", "pay.internal", "T"],
+    ["2", "10.9.8.7", "10.0.0.5", "443", "TLSv13", "TLS_AES_256_GCM_SHA384", "x25519", "pay.internal", "T"],
+    ["3", "10.9.8.8", "10.0.0.6", "443", "TLSv13", "TLS_AES_256_GCM_SHA384", "X25519MLKEM768", "new.internal", "T"],
+    ["4", "10.9.8.8", "10.0.0.7", "443", "TLSv12", "TLS_RSA_WITH_AES_128_CBC_SHA", "-", "old.internal", "F"],
+]) + "\n"
+ZEEK_SSH = "\n".join(json.dumps(r) for r in [
+    {"id.orig_h": "10.9.8.7", "id.resp_h": "10.0.0.9", "id.resp_p": 22, "kex_alg": "diffie-hellman-group14-sha256",
+     "host_key_alg": "rsa-sha2-512", "cipher_alg": "aes256-ctr"},
+    {"id.orig_h": "10.9.8.7", "id.resp_h": "10.0.0.10", "id.resp_p": 22,
+     "kex_alg": "sntrup761x25519-sha512@openssh.com", "host_key_alg": "ssh-ed25519",
+     "cipher_alg": "chacha20-poly1305@openssh.com"},
+]) + "\nnot a log line\n"
+
+
+def log_run(tmp_path, collector, files):
+    logs = tmp_path / "logs"
+    logs.mkdir(parents=True)
+    for name, text in files.items():
+        (logs / name).write_text(text)
+    return run(tmp_path, [system(targets=[{"collector": collector, "target": str(logs)}])], scope_paths=[logs])
+
+
+def test_sensor_logs_reveal_the_key_exchange_actually_used_and_how_often(tmp_path):
+    """The fact that decides harvest-now-decrypt-later exposure, which active probing cannot see."""
+    assets, _, _ = log_run(tmp_path, "zeek_logs", {"ssl.log": ZEEK_SSL})
+    classical = assets[("ECDH", "key_exchange")]
+    assert classical["hndl_exposed"] and classical["confidence"] == "high"
+    assert classical["observation_count"] == 2  # weighted by real connections
+    hybrid = assets[("X25519MLKEM768", "key_exchange")]
+    assert hybrid["risk_score"] == 0
+    assert hybrid["readiness"] == "pqc_enabled"  # seen on the wire, not merely present in code
+    assert ("RSA", "key_exchange") not in assets  # the handshake that never completed is not counted
+
+
+def test_ssh_key_exchange_is_classified_including_openssh_hybrid(tmp_path):
+    assets, coverage, _ = log_run(tmp_path, "zeek_logs", {"ssh.log": ZEEK_SSH})
+    assert assets[("DH", "key_exchange")]["exposure"] == "vulnerable"
+    assert assets[("sntrup761x25519", "key_exchange")]["exposure"] == "post_quantum"
+    assert assets[("Ed25519", "signature")]["exposure"] == "vulnerable"
+    assert any("unreadable" in limitation for limitation in coverage[0].limitations)
+
+
+ALB = "\n".join([
+    'https 2026-11-30T10:00:00Z app/prod/abc 203.0.113.9:4431 10.0.1.5:80 0.001 0.002 0.000 200 200 100 200 '
+    '"GET https://shop.example.com:443/account?id=42 HTTP/1.1" "Mozilla/5.0" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 '
+    'arn:tg "Root=1" "shop.example.com" "arn:cert"',
+    'h2 2026-11-30T10:00:01Z app/prod/abc 203.0.113.9:4432 10.0.1.5:80 0.001 0.002 0.000 200 200 100 200 '
+    '"GET https://shop.example.com:443/ HTTP/2.0" "Mozilla/5.0" TLS_AES_128_GCM_SHA256 TLSv1.3 '
+    'arn:tg "Root=2" "shop.example.com" "arn:cert"',
+    'http 2026-11-30T10:00:02Z app/prod/abc 203.0.113.9:4433 10.0.1.5:80 0.001 0.002 0.000 200 200 100 200 '
+    '"GET http://shop.example.com:80/ HTTP/1.1" "curl" - - arn:tg "Root=3" "-" "-"',
+]) + "\n"
+
+
+def test_load_balancer_logs_show_negotiated_suites_and_admit_what_they_cannot_see(tmp_path):
+    assets, coverage, _ = log_run(tmp_path, "alb_logs", {"access.log": ALB})
+    assert assets[("ECDH", "key_exchange")]["protocol"] == "TLSv1.2"
+    assert assets[("RSA", "signature")]["exposure"] == "vulnerable"
+    unknown = assets[("unknown", "key_exchange")]  # TLS 1.3: the log has no group, so we do not guess
+    assert unknown["awaiting_review"] and unknown["risk_score"] > 0
+    assert any("key-exchange group" in limitation for limitation in coverage[0].limitations)
+
+
+def test_log_evidence_holds_no_client_addresses_urls_or_user_agents(tmp_path):
+    """Logs are full of personal data. None of it may enter the evidence bundle."""
+    _, _, out = log_run(tmp_path / "a", "alb_logs", {"access.log": ALB})
+    bundle = (out / "observations.jsonl").read_text()
+    assert "203.0.113.9" not in bundle and "account?id=42" not in bundle and "Mozilla" not in bundle
+    _, _, out = log_run(tmp_path / "z", "zeek_logs", {"ssl.log": ZEEK_SSL, "ssh.log": ZEEK_SSH})
+    assert "10.9.8." not in (out / "observations.jsonl").read_text()
+
+
 FEED = """<rss><channel>
 <item><title>Timelines for migration to post-quantum cryptography</title>
 <link>https://example.org/pqc</link><description>&lt;p&gt;New guidance&lt;/p&gt;</description></item>

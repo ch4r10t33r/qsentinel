@@ -138,6 +138,18 @@ infrastructure in the client's network. The continuous-monitoring product needs 
 (Postgres for inventory history, a graph store for dependencies); the bundle format is the seam
 where that goes in.
 
+**13a. Prefer the client's existing telemetry to new sensors.**
+Sniffing traffic gives the truest picture of what is negotiated, but a new tap is the hardest thing
+to get approved. Many large clients already run Zeek or keep load balancer logs, so log collectors
+read those: nothing extra runs in the network, the data covers weeks rather than one probe, and
+findings carry connection counts. Log collectors aggregate before emitting and drop client
+addresses, URLs and user agents, because logs are full of personal data.
+
+**13b. One container image, run as Docker, a Kubernetes Job or a CronJob.**
+The same image serves a consultant's jump host and a client's cluster, so there is one thing to
+build, scan and sign. The pod is unprivileged, has a read-only root filesystem and no Kubernetes
+API access, which is what a client's platform team will ask about first.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -158,8 +170,14 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 
 ## Known gaps in the skeleton
 
-- Two collectors only. The TLS collector cannot see the TLS 1.3 key-exchange group on current
-  Python, which is the most HNDL-relevant fact about an endpoint; it reports this as unknown.
+- The active TLS collector cannot see the TLS 1.3 key-exchange group on current Python and
+  reports it as unknown; `zeek_logs` is the way to get it. Load balancer logs do not carry it either.
+- Only AWS Application Load Balancer logs are parsed so far; nginx, HAProxy, Envoy, CDN and cloud
+  audit logs (KMS usage) are not. There is no SIEM query collector.
+- No passive sensor of our own: clients without Zeek or similar get no on-the-wire view yet.
+- Connection counts are shown in the report but do not yet change the risk score.
+- The Helm chart has not been linted or installed on a cluster (Helm was not available where this
+  was built). The evidence bundle stays on the pod's volume; nothing ships it to an assessment plane.
 - The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
