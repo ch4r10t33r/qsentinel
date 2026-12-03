@@ -6,7 +6,7 @@ from datetime import date
 
 from ..knowledge import Profile
 from ..manifest import Manifest
-from ..models import CryptoAsset, Exposure, Priority, Usage
+from ..models import CryptoAsset, Exposure, Priority, Review, Usage
 
 EXPOSURE_WEIGHT = {
     Exposure.VULNERABLE: 1.0,
@@ -25,6 +25,9 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
     systems = {s.name: s for s in manifest.systems}
     horizon = max(1, profile.crqc_horizon_year - today.year)
     for asset in assets:
+        if dismissed(asset):
+            asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
+            continue
         system = systems[asset.system]
         shelf_life = system.confidentiality_years
         if shelf_life is None:
@@ -49,8 +52,14 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         asset.priority = next((p for floor, p in BANDS if asset.risk_score >= floor), Priority.LOW)
 
 
+def dismissed(asset: CryptoAsset) -> bool:
+    """Only a person can clear a finding; an agent's false-positive verdict is advice."""
+    return asset.review is Review.FALSE_POSITIVE and bool(asset.decided_by)
+
+
 def readiness_score(assets: list[CryptoAsset]) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it."""
+    assets = [a for a in assets if not dismissed(a)]
     if not assets:
         return None
     return round(100 - sum(a.risk_score for a in assets) / len(assets))

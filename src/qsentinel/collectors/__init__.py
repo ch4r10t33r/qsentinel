@@ -18,6 +18,10 @@ REGISTRY: dict[str, type["Collector"]] = {}
 class Collector(ABC):
     name: ClassVar[str]
     kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
+    needs_llm: ClassVar[bool] = False
+
+    def __init__(self, llm=None):
+        self.llm = llm  # only LLM-based collectors use it
 
     @abstractmethod
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
@@ -29,7 +33,7 @@ def register(cls: type[Collector]) -> type[Collector]:
     return cls
 
 
-from . import source_code, tls_endpoint  # noqa: E402,F401  (built-in collectors)
+from . import code_analyst, source_code, tls_endpoint  # noqa: E402,F401  (built-in collectors)
 
 for _ep in entry_points(group="qsentinel.collectors"):
     register(_ep.load())

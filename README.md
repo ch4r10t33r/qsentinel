@@ -21,9 +21,13 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 
 | Command | Where it runs | What it does |
 |---|---|---|
-| `qsentinel collect <manifest> -o <dir>` | Inside the client network | Read-only scan of the authorised targets; writes an evidence bundle |
-| `qsentinel assess <dir> [--intel <dir>]` | Anywhere | Classifies, triages, scores and reports on a bundle |
-| `qsentinel run <manifest> -o <dir>` | Either | Both steps |
+| `qsentinel plan <manifest> -o <dir> --docs <files>` | Anywhere | Planner agent reads client documents and proposes extra targets |
+| `qsentinel collect <manifest> -o <dir>` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals |
+| `qsentinel assess <dir> [--intel <dir>]` | Anywhere | Classifies, triages, scores and writes a draft report |
+| `qsentinel run <manifest> -o <dir>` | Either | Collect, then assess |
+| `qsentinel review <dir>` | Anywhere | Lists proposed targets and findings waiting for a person |
+| `qsentinel decide <dir> <id> approve\|reject --by <name>` | Anywhere | Records a reviewer's ruling |
+| `qsentinel signoff <dir> --by <name>` | Anywhere | Issues the report once nothing awaits review |
 | `qsentinel intel sync -o <dir> [--propose]` | Centrally, with internet | Pulls new guidance and research; optionally drafts knowledge-base change proposals |
 
 ## Onboarding a new client
@@ -35,13 +39,36 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 
 No code changes per client. Client output directories (`runs/`, `engagements/`, `intel/`) are git-ignored.
 
+## Human review
+
+Every report starts as a draft. `<dir>` is the engagement directory and is reused across runs, so
+rulings in its `decisions.jsonl` carry over to every later scan.
+
+```bash
+qsentinel review runs/example
+qsentinel decide runs/example <id> reject --by "A. Reviewer" --reason "test fixture"
+qsentinel assess runs/example
+qsentinel signoff runs/example --by "A. Reviewer"
+```
+
+- A proposed target is scanned only after approval, and never if it is outside the manifest scope.
+- A finding made only by an LLM is held until a person confirms or rejects it.
+- Only a person's rejection removes a finding from the score; an agent's opinion never does.
+- Sign-off is refused while anything awaits review, and re-running `assess` returns the report to draft.
+
 ## LLM use
 
 Off by default, and the tool is fully functional without it. Set `llm.enabled: true` in the manifest
-and install the extra (`uv sync --extra llm`) to have Claude triage ambiguous findings and draft the
-executive summary. Finding metadata (algorithm names, file paths, hostnames) is then sent to the
-model provider, so get the client's agreement first. Calls use Claude Opus 5.5 with server-side
-refusal fallback enabled.
+and install the extra (`uv sync --extra llm`). The LLM then:
+
+- proposes targets from client documents (`plan`);
+- reads source code for cryptography that patterns miss, when a system lists a `code_analyst` target;
+- triages ambiguous findings and drafts the executive summary.
+
+`code_analyst` sends source code to the model; the other agents send finding metadata (algorithm
+names, file paths, hostnames). Get the client's agreement first. Set `llm.provider` to `bedrock` or
+`vertex` (with `region`, and `project_id` for Vertex) to keep everything inside the client's own
+cloud tenant. On the Anthropic API, calls use Claude Opus 5.5 with server-side refusal fallback.
 
 ## Tests
 

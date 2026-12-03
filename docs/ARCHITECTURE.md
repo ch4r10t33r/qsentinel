@@ -10,12 +10,16 @@
   | collect                   | ----------------------> | assess                            |
   |  scope guard              |  observations.jsonl     |  normalise + classify  (rules)    |
   |  collectors (plugins)     |  coverage.json          |  triage agent          (LLM)      |
-  |   tls_endpoint            |  manifest.yaml          |  score                 (rules)    |
-  |   source_code             |                         |  narrative agent       (LLM)      |
-  |   ... yours               |                         |  report: md, CBOM, inventory      |
+  |   tls_endpoint            |  manifest.yaml          |  human rulings applied            |
+  |   source_code             |                         |  score                 (rules)    |
+  |   code_analyst   (LLM)    |                         |  narrative agent       (LLM)      |
+  |   ... yours               |                         |  DRAFT report, CBOM, inventory    |
   +---------------------------+                         +-----------------------------------+
-                                                              ^
-                                    knowledge base + vertical profile (versioned data)
+        ^                                                     ^                  |
+        | approved targets              knowledge base + vertical profile        v
+  +---------------------------+                         +-----------------------------------+
+  | plan: planner agent (LLM) | --- proposals --------> | review / decide / signoff (human) |
+  +---------------------------+                         +-----------------------------------+
 ```
 
 | Module | Responsibility |
@@ -25,7 +29,8 @@
 | `collectors/` | Plugins that turn a target into observations plus their own limitations |
 | `knowledge/` | Algorithm classifications and vertical scoring profiles, as versioned YAML |
 | `engine/` | Deterministic normalisation, classification and scoring |
-| `agents/` | Bounded LLM steps: triage, narrative, intel analyst; LLM port and audit log |
+| `agents/` | Bounded LLM steps: planner, triage, narrative, intel analyst; LLM port and audit log |
+| `decisions.py`, `review.py` | Human-in-the-loop: append-only decision store and the approval gates |
 | `intel/` | Ingests guidance and research feeds into a dated intel pack |
 | `report/` | Markdown report and CycloneDX CBOM |
 | `pipeline.py` | The two stages, `collect` and `assess` |
@@ -76,12 +81,16 @@ horizon, data lifetimes and score weights live in YAML, and every report records
 version that produced it. A new vertical is a new profile file. A client with unusual needs gets
 its own profile by path.
 
-**9. "Agentic" means bounded agents inside a deterministic pipeline, not an autonomous scanner.**
-An LLM that decides what to probe inside a client network is unpredictable, hard to authorise and
-impossible to audit. Agents are used only where judgment is needed and rules run out:
+**9. LLM agents do discovery and judgment, inside gates they cannot open themselves.**
+Rules only find cryptography that looks like a known pattern. The hard part of discovery is the
+rest: algorithm names in config strings, in-house wrappers, and knowing where to look at all. So
+agents now work on both sides of the pipeline. What stays fixed is that an agent proposes and
+never disposes: scope, scoring and anything that reaches the client pass through rules or a person.
 
 | Agent | Judgment it makes | What it cannot do |
 |---|---|---|
+| Planner | Which hosts and repositories named in client documents should be scanned? | Scan anything: needs human approval and must be in scope; targets not named in the documents are discarded |
+| Code analyst | Where does this source file use cryptography, and for what? | Assert a finding unchecked: each claim must quote its line or it is dropped, and what survives is held for a person |
 | Triage | Is this weak or unrecognised finding real? Which known algorithm is it? | Set exposure, change a score, delete a finding |
 | Narrative | Draft the executive summary from computed facts | Introduce figures; output is marked AI-drafted |
 | Intel analyst | Does new guidance warrant a knowledge-base change? | Change the knowledge base; it writes proposals that must cite an ingested item |
@@ -93,6 +102,23 @@ Each agent takes typed input, its output is validated before use, every call is 
 Some clients will forbid any data leaving their environment; others will require a specific
 provider or a private deployment. The product must work fully without a model, and swapping the
 provider must be a one-class change.
+
+**10a. Human-in-the-loop is enforced by the pipeline, not left to process.**
+A flag in a report that nobody has to act on is not a control. There are three gates, each backed
+by an append-only `decisions.jsonl` recording who decided, when and why:
+
+| Gate | Rule |
+|---|---|
+| Target approval | An agent-proposed target is scanned only after a person approves it. Approval is refused if the target is outside the manifest scope, because scope is a contractual matter. |
+| Finding review | LLM-only findings and weak or unrecognised findings wait for a ruling. Only a person's rejection removes a finding from the score; an LLM cannot vouch for an LLM. |
+| Sign-off | Every report is a draft. Sign-off is refused while anything awaits review, is recorded against a hash of the report, and any re-assessment returns the report to draft. |
+
+Rulings are keyed on stable finding ids, so they survive re-scans and the same question is not
+asked twice.
+
+**10b. The model can run inside the client's cloud tenant.**
+LLM discovery sends source code to a model, which regulated clients will not allow to leave their
+estate. The provider is a manifest setting (`anthropic`, `bedrock`, `vertex`).
 
 **11. Guidance intelligence runs centrally and reaches the knowledge base only through review.**
 The scanner should know what NCSC, NSA, NIST, the IETF/IRTF and researchers published last week.
@@ -138,7 +164,15 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
 - The CBOM is not yet validated against the CycloneDX schema.
-- The Claude adapter is written to the documented SDK but has not been exercised against the API.
+- The Claude adapter is written to the documented SDK but has not been exercised against the API
+  on any of the three providers; agent behaviour is tested with a stand-in model only.
+- The code analyst sends one file per call with no cross-file context, so it will miss algorithm
+  choices that are only clear from another file.
+- Review is a CLI over files. A team needs a web queue with evidence beside each item, roles
+  (who may approve scope vs. findings vs. sign-off) and authenticated identities; today `--by` is
+  whatever the operator types.
+- Each `assess` re-runs the triage and narrative agents; their output is not cached.
+- Knowledge-base proposals from the intel analyst are still reviewed outside the tool (as a pull request).
 
 ## How to proceed
 

@@ -44,6 +44,7 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
             locations=sorted({o.location for o in obs}),
             evidence=sorted({o.evidence for o in obs}),
             observation_count=len(obs),
+            llm_derived=all(o.origin == "llm" for o in obs),
         )
         classify(asset, kb.lookup(name))
         assets.append(asset)

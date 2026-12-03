@@ -13,29 +13,63 @@ from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import __version__, intel
-from .agents import LLM, AgentLog, AnthropicLLM
+from . import __version__, intel, review
+from .agents import LLM, AgentLog, AnthropicLLM, Logged
 from .agents.narrative import draft_summary
+from .agents.planner import propose_targets
 from .agents.triage import triage
 from .collectors import REGISTRY
 from .engine.inventory import build_inventory
-from .engine.scoring import readiness_score, score
+from .decisions import DecisionStore
+from .engine.scoring import dismissed, readiness_score, score
 from .knowledge import load_kb, load_profile
-from .manifest import load_manifest
+from .manifest import Manifest, Target, load_manifest
 from .models import Coverage, Exposure, Observation, Review
 from .report.cbom import to_cbom
 from .report.markdown import render
 
 
-def collect(manifest_path: Path, out: Path) -> list[Coverage]:
+def make_llm(manifest: Manifest) -> LLM | None:
+    c = manifest.llm
+    return AnthropicLLM(c.model, c.provider, c.region, c.project_id) if c.enabled else None
+
+
+def plan(manifest_path: Path, out: Path, documents: list[Path], llm: LLM | None = None) -> list[dict]:
+    """Have the planner agent propose extra targets from client documents, for human approval."""
+    manifest = load_manifest(manifest_path)
+    llm = llm or make_llm(manifest)
+    if llm is None:
+        raise ValueError("planning needs the LLM enabled in the manifest")
+    out.mkdir(parents=True, exist_ok=True)
+    found = propose_targets(
+        manifest, {p.name: p.read_text(errors="ignore") for p in documents}, llm, AgentLog(out / "agent_log.jsonl")
+    )
+    merged = {p["id"]: p for p in review.load_proposals(out) + found}
+    (out / "proposals.json").write_text(json.dumps(list(merged.values()), indent=2))
+    return found
+
+
+def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Coverage]:
     manifest = load_manifest(manifest_path)
     out.mkdir(parents=True, exist_ok=True)
-    shutil.copy(manifest_path, out / "manifest.yaml")
+    if Path(manifest_path).resolve() != (out / "manifest.yaml").resolve():
+        shutil.copy(manifest_path, out / "manifest.yaml")
+    # Agent-proposed targets join the plan only once a person has approved them.
+    # The scope check below still applies to them.
+    targets = {s.name: list(s.targets) for s in manifest.systems}
+    for p in review.approved_proposals(out):
+        targets[p["system"]].append(Target(collector=p["collector"], target=p["target"]))
+
+    # Build the model client only if an LLM-based collector is actually planned.
+    if any(getattr(REGISTRY.get(t.collector), "needs_llm", False) for ts in targets.values() for t in ts):
+        llm = llm or make_llm(manifest)
+        if llm is not None:
+            llm = Logged(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst")
 
     observations: list[Observation] = []
     coverage: list[Coverage] = []
     for system in manifest.systems:
-        for t in system.targets:
+        for t in targets[system.name]:
             record = Coverage(collector=t.collector, system=system.name, target=t.target, ok=False)
             coverage.append(record)
             collector = REGISTRY.get(t.collector)
@@ -45,7 +79,7 @@ def collect(manifest_path: Path, out: Path) -> list[Coverage]:
                 record.error = "outside the authorised scope"
             else:
                 try:
-                    found, record.limitations = collector().collect(t.target, t.options)
+                    found, record.limitations = collector(llm).collect(t.target, t.options)
                 except Exception as exc:  # unreachable hosts are expected; record and move on
                     record.error = f"{type(exc).__name__}: {exc}"
                     continue
@@ -65,24 +99,39 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
     coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text())]
     kb, profile = load_kb(), load_profile(manifest.profile)
-    if llm is None and manifest.llm.enabled:
-        llm = AnthropicLLM(manifest.llm.model)
+    llm = llm or make_llm(manifest)
     log = AgentLog(out / "agent_log.jsonl")
 
     assets = build_inventory(observations, kb)
     triage(assets, kb, llm, log)
+
+    # Human gate. An LLM cannot vouch for an LLM-only finding, and a person's ruling
+    # overrides whatever any agent said.
+    rulings = DecisionStore(out).latest("finding")
+    for a in assets:
+        if a.llm_derived:
+            a.review, a.review_note = Review.NEEDS_HUMAN, "Found by LLM analysis only; a reviewer must confirm it."
+        if ruling := rulings.get(a.id):
+            a.review = Review.CONFIRMED if ruling.approved else Review.FALSE_POSITIVE
+            a.decided_by = ruling.by
+            a.review_note = f"{ruling.by}, {ruling.at[:10]}: {ruling.reason}".rstrip(": ")
+        a.awaiting_review = a.review is Review.NEEDS_HUMAN or (
+            a.review is Review.FALSE_POSITIVE and not a.decided_by
+        )
+    waiting = sum(a.awaiting_review for a in assets)
+
     score(assets, manifest, profile, today or date.today())
     readiness = readiness_score(assets)
 
     facts = {
         "client": manifest.client_id,
         "systems": len(manifest.systems),
-        "assets": len(assets),
+        "assets": sum(not dismissed(a) for a in assets),
         "readiness_score": readiness,
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in assets),
         "hndl_exposed": sum(a.hndl_exposed for a in assets),
         "by_priority": dict(Counter(a.priority.value for a in assets)),
-        "needs_review": sum(a.review is Review.NEEDS_HUMAN for a in assets),
+        "needs_review": waiting,
         "coverage_gaps": sum(not c.ok for c in coverage),
         "top_findings": [
             {"system": a.system, "algorithm": a.algorithm, "usage": a.usage.value, "priority": a.priority.value}
@@ -101,6 +150,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "profile": profile.name,
         "llm_model": llm.model if llm else None,
         "intel_items": len(items),
+        "pending_reviews": waiting,
         "observations_sha256": hashlib.sha256(bundle.encode()).hexdigest(),
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
     }
@@ -111,5 +161,6 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
+        proposals=review.pending(out)[0],
     ))
     return report

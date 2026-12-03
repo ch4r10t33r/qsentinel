@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from qsentinel import pipeline
+from qsentinel import pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.intel import parse_feed
@@ -25,10 +25,10 @@ class FakeLLM:
         self.reply = reply
 
     def complete(self, system, prompt):
-        return self.reply(json.loads(prompt)) if callable(self.reply) else self.reply
+        return self.reply(system, prompt) if callable(self.reply) else self.reply
 
 
-def run(tmp_path, systems, scope_paths=(REPO,), llm=None):
+def write_manifest(tmp_path, systems, scope_paths=(REPO,)):
     tmp_path.mkdir(exist_ok=True)
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(yaml.safe_dump({
@@ -36,11 +36,19 @@ def run(tmp_path, systems, scope_paths=(REPO,), llm=None):
         "scope": {"paths": [str(p) for p in scope_paths]},
         "systems": systems,
     }))
-    out = tmp_path / "out"
-    coverage = pipeline.collect(manifest, out)
-    pipeline.assess(out, llm=llm, today=TODAY)
+    return manifest
+
+
+def inventory(out):
     assets = json.loads((out / "inventory.json").read_text())
-    return {(a["algorithm"], a["usage"]): a for a in assets}, coverage, out
+    return {(a["algorithm"], a["usage"]): a for a in assets}
+
+
+def run(tmp_path, systems, scope_paths=(REPO,), llm=None):
+    out = tmp_path / "out"
+    coverage = pipeline.collect(write_manifest(tmp_path, systems, scope_paths), out, llm=llm)
+    pipeline.assess(out, llm=llm, today=TODAY)
+    return inventory(out), coverage, out
 
 
 def system(**overrides):
@@ -109,8 +117,8 @@ def test_weak_evidence_is_kept_and_routed_to_a_human_not_dropped(tmp_path):
 def test_agent_verdict_is_recorded_but_cannot_lower_a_score(tmp_path):
     """An LLM calling something a false positive is advice; only a human can clear a finding."""
     baseline, _, _ = run(tmp_path / "a", [system()])
-    llm = FakeLLM(lambda p: json.dumps(
-        [{"id": f["id"], "verdict": "false_positive", "note": "comment"} for f in p["findings"]]
+    llm = FakeLLM(lambda system, prompt: json.dumps(
+        [{"id": f["id"], "verdict": "false_positive", "note": "comment"} for f in json.loads(prompt)["findings"]]
     ))
     assets, _, out = run(tmp_path / "b", [system()], llm=llm)
     ecdh = assets[("ECDH", "key_exchange")]
@@ -129,6 +137,106 @@ def test_evidence_never_contains_source_text(tmp_path):
     _, _, out = run(tmp_path, [system()])
     bundle = (out / "observations.jsonl").read_text()
     assert "key_size=2048" not in bundle and "public_exponent" not in bundle
+
+
+# --- LLM discovery and the human gates ---
+
+def jwt_repo(tmp_path):
+    """Cryptography chosen by a config string: invisible to the pattern scanner."""
+    repo = tmp_path / "jwt_repo"
+    repo.mkdir(parents=True)
+    (repo / "auth.py").write_text('TOKEN_ALGORITHM = "RS256"  # jwt signing key\n')
+    return repo
+
+
+def analyst(system, prompt):
+    if "source code" not in system:
+        return ""  # other agents get nothing usable and fall back
+    return json.dumps([
+        {"line": 1, "quote": "RS256", "algorithm": "RSA", "usage": "signature", "purpose": "signs API tokens"},
+        {"line": 1, "quote": "DiffieHellman(2048)", "algorithm": "DH", "usage": "key_exchange"},
+    ])
+
+
+def analyst_run(tmp_path):
+    repo = jwt_repo(tmp_path)
+    targets = [{"collector": "source_code", "target": str(repo)}, {"collector": "code_analyst", "target": str(repo)}]
+    return run(tmp_path, [system(targets=targets)], scope_paths=[repo], llm=FakeLLM(analyst))
+
+
+def test_llm_finds_what_patterns_miss_and_it_is_held_for_a_person(tmp_path):
+    """LLM discovery widens coverage, but an unverified model claim never passes as fact."""
+    assets, _, out = analyst_run(tmp_path)
+    rsa = assets[("RSA", "signature")]
+    assert rsa["llm_derived"] and rsa["awaiting_review"]
+    assert rsa["exposure"] == "vulnerable"
+    assert "DRAFT" in (out / "report.md").read_text().splitlines()[0]
+
+
+def test_llm_claim_that_misquotes_the_code_is_dropped(tmp_path):
+    """The model said line 1 contains DiffieHellman(2048). It does not, so the claim is a hallucination."""
+    assets, coverage, _ = analyst_run(tmp_path)
+    assert not any(algorithm == "DH" for algorithm, _ in assets)
+    assert any("dropped" in limitation for limitation in coverage[1].limitations)
+
+
+def test_only_a_named_person_can_clear_a_finding_and_the_ruling_survives_reruns(tmp_path):
+    assets, _, out = analyst_run(tmp_path)
+    rsa = assets[("RSA", "signature")]
+    assert rsa["risk_score"] > 0
+
+    review.decide(out, rsa["id"], approved=False, by="Asha Rao", reason="test fixture, not deployed")
+    pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)
+    cleared = inventory(out)[("RSA", "signature")]
+    assert cleared["risk_score"] == 0 and not cleared["awaiting_review"]
+    assert "Asha Rao" in cleared["review_note"]
+
+    pipeline.collect(out / "manifest.yaml", out, llm=FakeLLM(analyst))  # a fresh scan
+    pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)
+    assert inventory(out)[("RSA", "signature")]["risk_score"] == 0
+
+
+def test_report_cannot_be_issued_while_findings_await_review(tmp_path):
+    """Sign-off is the last gate: nothing unreviewed reaches a client under an 'issued' banner."""
+    assets, _, out = analyst_run(tmp_path)
+    with pytest.raises(ValueError, match="await review"):
+        review.signoff(out, "Asha Rao")
+
+    review.decide(out, assets[("RSA", "signature")]["id"], approved=True, by="Asha Rao")
+    pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)
+    review.signoff(out, "Asha Rao")
+    assert (out / "report.md").read_text().startswith("> **ISSUED** Signed off by Asha Rao")
+
+    pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)  # anything regenerated is a draft again
+    assert (out / "report.md").read_text().startswith("> **DRAFT**")
+
+
+def test_planner_proposals_are_scanned_only_after_approval_and_never_outside_scope(tmp_path):
+    """The agent can suggest where to look. A person and the contract decide where we do look."""
+    extra, outside = tmp_path / "billing", tmp_path / "hr"
+    for d in (extra, outside):
+        d.mkdir()
+        (d / "a.py").write_text("hashlib.md5(x)")
+    doc = tmp_path / "architecture.md"
+    doc.write_text(f"Billing code lives in {extra}. HR code lives in {outside}.")
+    manifest = write_manifest(tmp_path, [system()], scope_paths=[REPO, extra])
+    out = tmp_path / "out"
+    llm = FakeLLM(json.dumps([
+        {"system": "payments", "collector": "source_code", "target": str(extra), "rationale": "billing"},
+        {"system": "payments", "collector": "source_code", "target": str(outside), "rationale": "hr"},
+        {"system": "payments", "collector": "source_code", "target": "/srv/invented", "rationale": "guess"},
+    ]))
+
+    proposals = {p["target"]: p for p in pipeline.plan(manifest, out, [doc], llm=llm)}
+    assert set(proposals) == {str(extra), str(outside)}  # the path not in the document was discarded
+
+    scanned = lambda: {c.target for c in pipeline.collect(manifest, out) if c.ok}
+    assert str(extra) not in scanned()  # proposed is not approved
+
+    with pytest.raises(ValueError, match="outside the authorised scope"):
+        review.decide(out, proposals[str(outside)]["id"], approved=True, by="Asha Rao")
+    review.decide(out, proposals[str(extra)]["id"], approved=True, by="Asha Rao")
+    assert scanned() == {str(REPO), str(extra)}
 
 
 FEED = """<rss><channel>

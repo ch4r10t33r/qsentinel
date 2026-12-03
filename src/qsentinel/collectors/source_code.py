@@ -34,6 +34,17 @@ RULES = [
 COMPILED = [(rid, algo, usage, re.compile(pattern)) for rid, algo, usage, pattern in RULES]
 
 
+def iter_source_files(root: Path):
+    if not root.is_dir():
+        raise FileNotFoundError(f"{root} is not a directory")
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for filename in sorted(filenames):
+            path = Path(dirpath) / filename
+            if path.suffix in EXTENSIONS:
+                yield path
+
+
 @register
 class SourceCodeCollector(Collector):
     name = "source_code"
@@ -41,29 +52,22 @@ class SourceCodeCollector(Collector):
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         root = Path(target)
-        if not root.is_dir():
-            raise FileNotFoundError(f"{target} is not a directory")
         out, skipped = [], 0
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-            for filename in filenames:
-                path = Path(dirpath) / filename
-                if path.suffix not in EXTENSIONS:
-                    continue
-                if path.stat().st_size > MAX_BYTES:
-                    skipped += 1
-                    continue
-                for lineno, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
-                    for rule_id, algo, usage, pattern in COMPILED:
-                        if match := pattern.search(line):
-                            out.append(Observation(
-                                collector=self.name, target=target,
-                                location=f"{path.relative_to(root)}:{lineno}",
-                                algorithm_raw=algo, usage=usage,
-                                confidence=Confidence.LOW if COMMENT.match(line) else Confidence.MEDIUM,
-                                # Rule id and matched token only: the source line itself may hold secrets.
-                                evidence=f"rule:{rule_id} match:{match.group(0)[:40]}",
-                            ))
+        for path in iter_source_files(root):
+            if path.stat().st_size > MAX_BYTES:
+                skipped += 1
+                continue
+            for lineno, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+                for rule_id, algo, usage, pattern in COMPILED:
+                    if match := pattern.search(line):
+                        out.append(Observation(
+                            collector=self.name, target=target,
+                            location=f"{path.relative_to(root)}:{lineno}",
+                            algorithm_raw=algo, usage=usage,
+                            confidence=Confidence.LOW if COMMENT.match(line) else Confidence.MEDIUM,
+                            # Rule id and matched token only: the source line itself may hold secrets.
+                            evidence=f"rule:{rule_id} match:{match.group(0)[:40]}",
+                        ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",
             "Shows what code could use, not what runs in production.",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -42,6 +43,10 @@ class Scope(BaseModel):
 class LLMConfig(BaseModel):
     enabled: bool = False
     model: str = "claude-opus-5-5"
+    # Where the model runs. bedrock and vertex keep data inside the client's own cloud tenant.
+    provider: Literal["anthropic", "bedrock", "vertex"] = "anthropic"
+    region: str | None = None
+    project_id: str | None = None  # vertex only
 
 
 class Manifest(BaseModel):

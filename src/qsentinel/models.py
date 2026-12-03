@@ -58,6 +58,7 @@ class Observation(BaseModel):
     """One raw finding from one collector. Metadata only: never key material or source text."""
 
     collector: str
+    origin: str = "rule"  # "rule" or "llm"
     system: str = ""  # filled in by the pipeline from the manifest
     target: str
     location: str
@@ -98,8 +99,11 @@ class CryptoAsset(BaseModel):
     locations: list[str]
     evidence: list[str]
     observation_count: int
+    llm_derived: bool = False  # no rule-based collector corroborates it
     review: Review = Review.NONE
     review_note: str = ""
+    decided_by: str = ""  # set when a person, not an agent, ruled on it
+    awaiting_review: bool = False
     hndl_exposed: bool = False
     risk_score: float = 0.0
     priority: Priority = Priority.LOW

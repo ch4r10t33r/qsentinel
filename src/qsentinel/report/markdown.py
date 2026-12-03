@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import Counter
 
 from ..knowledge import Profile
-from ..models import Coverage, CryptoAsset, IntelItem, Review
+from ..engine.scoring import dismissed
+from ..models import Coverage, CryptoAsset, IntelItem
+from ..review import DRAFT
 
 
 def _table(header: list[str], rows: list[list]) -> str:
@@ -16,12 +18,15 @@ def _table(header: list[str], rows: list[list]) -> str:
 
 def render(
     *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
-    coverage: list[Coverage], profile: Profile, intel: list[IntelItem],
+    coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
 ) -> str:
     ranked = sorted(assets, key=lambda a: -a.risk_score)
-    review = [a for a in assets if a.review in (Review.NEEDS_HUMAN, Review.FALSE_POSITIVE)]
-    exposure = Counter(a.exposure.value for a in assets)
+    waiting = [a for a in assets if a.awaiting_review]
+    cleared = [a for a in assets if dismissed(a)]
+    exposure = Counter(a.exposure.value for a in assets if not dismissed(a))
     parts = [
+        # First line is the status banner; `qsentinel signoff` replaces it.
+        f"{DRAFT} Not signed off. {len(waiting)} finding(s) await review.",
         f"# Post-Quantum Readiness Assessment: {run['client_id']}",
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
@@ -42,9 +47,14 @@ def render(
                 a.recommendation,
             ] for a in ranked if a.risk_score > 0],
         ),
-        "## Findings needing human review",
-        _table(["System", "Algorithm", "Status", "Note"],
-               [[a.system, a.algorithm, a.review.value, a.review_note] for a in review]) if review else "None.",
+        "## Findings awaiting human review",
+        "Rule on each with `qsentinel decide <dir> <id> approve|reject --by <name> --reason <why>`.",
+        _table(["ID", "System", "Algorithm", "Usage", "Found by", "Seen at", "Note"],
+               [[a.id, a.system, a.algorithm, a.usage.value, ", ".join(a.discovery_methods), a.locations[0],
+                 a.review_note] for a in waiting]) if waiting else "None.",
+        "## Dismissed by a reviewer",
+        _table(["System", "Algorithm", "Seen at", "Ruling"],
+               [[a.system, a.algorithm, a.locations[0], a.review_note] for a in cleared]) if cleared else "None.",
         "## Coverage and blind spots",
         "Absence of a finding is not evidence of absence. This assessment covered only the targets below.",
         _table(
@@ -53,6 +63,12 @@ def render(
               f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED: {c.error}",
               " ".join(c.limitations)] for c in coverage],
         ),
+        *([
+            "Targets proposed by the planning agent and not yet approved (not scanned):",
+            _table(["ID", "System", "Collector", "Target", "In scope", "Why"],
+                   [[p["id"], p["system"], p["collector"], p["target"], "yes" if p["in_scope"] else "NO",
+                     p["rationale"]] for p in proposals]),
+        ] if proposals else []),
         "## Assumptions",
         f"- A cryptographically relevant quantum computer is assumed by {profile.crqc_horizon_year} for planning.\n"
         f"- Migration takes {profile.migration_years['default']} years, or "
