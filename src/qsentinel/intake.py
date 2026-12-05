@@ -414,14 +414,32 @@ def certificate_key(cert: Path) -> str:
         if isinstance(public, ec.EllipticCurvePublicKey):
             return f"ECDSA {public.curve.name}"
         if isinstance(public, rsa.RSAPublicKey):
-            return f"RSA-{public.key_size}"
+            return f"{'RSA-PSS' if oid.dotted_string == '1.2.840.113549.1.1.10' else 'RSA'}-{public.key_size}"
     return oid._name if oid._name != "Unknown OID" else oid.dotted_string
 
 
-def accepts_classical(context: ssl.SSLContext, timeout: float = 5.0) -> bool:
-    """Whether ``context`` would agree a classical key exchange. Python cannot read the groups OpenSSL was
-    configured with, so this tests the behaviour: a ClientHello offering only classical groups is sent to
-    it over loopback. Anything but a refusal counts as accepted."""
+def key_exchange(context: ssl.SSLContext, timeout: float = 5.0) -> str:
+    """Which key exchanges ``context`` agrees: "hybrid-only", "classical" or "inconclusive".
+
+    Python cannot read the groups OpenSSL was configured with, so this tests the behaviour, over loopback,
+    and differentially: a refusal of classical groups proves nothing unless the same probe is answered when
+    it offers hybrid groups. A server can refuse a probe for other reasons, such as a certificate whose
+    signature scheme the probe does not offer, and would then look hybrid-only whatever its groups.
+    So a classical probe answered with a group means "classical"; a classical probe refused with an alert
+    means "hybrid-only" only if the hybrid probe was answered with a group; anything else, including an
+    answer that cannot be read, is "inconclusive".
+    """
+    classical = _probe_self(context, tls_probe.CLASSICAL, timeout)
+    if classical is not None and classical.selected is not None:
+        return "classical"
+    hybrid = _probe_self(context, tls_probe.POST_QUANTUM, timeout)
+    if classical is not None and classical.alert is not None and hybrid is not None and hybrid.selected is not None:
+        return "hybrid-only"
+    return "inconclusive"
+
+
+def _probe_self(context: ssl.SSLContext, groups: list[int], timeout: float) -> tls_probe.ProbeResult | None:
+    """Send ``context`` one ClientHello offering ``groups``; None if no TLS answer could be read."""
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(timeout)
 
@@ -435,12 +453,11 @@ def accepts_classical(context: ssl.SSLContext, timeout: float = 5.0) -> bool:
         thread = threading.Thread(target=answer, daemon=True)
         thread.start()
         try:
-            result = tls_probe.probe("127.0.0.1", listener.getsockname()[1], tls_probe.CLASSICAL, timeout)
+            return tls_probe.probe("127.0.0.1", listener.getsockname()[1], groups, timeout)
         except (OSError, tls_probe.ProbeError):
-            return True
+            return None
         finally:
             thread.join(timeout)
-    return result.alert is None
 
 
 def _warn(message: str) -> None:
@@ -468,7 +485,16 @@ def check_tls(context: ssl.SSLContext, cert: Path, allow_classical: bool = False
         except OSError as exc:  # OpenSSL then quietly falls back to defaults that allow classical groups
             raise ValueError(f"OPENSSL_CONF={configured} cannot be read ({exc.strerror}): fix it, unset it to use "
                              "the bundled hybrid-only configuration, or pass --allow-classical-tls") from None
-    classical = accepts_classical(context)
+    verdict = key_exchange(context)
+    if verdict == "inconclusive":
+        source = f"OPENSSL_CONF={configured}" if configured and not ours else "the OpenSSL configuration"
+        raise ValueError(
+            f"the startup check could not complete a hybrid ML-KEM handshake with this intake, so it cannot tell "
+            f"whether classical key exchange is refused. Either {source} allows no hybrid ML-KEM group, or the "
+            f"certificate ({algorithm}) needs a signature scheme the check does not offer, or a SignatureAlgorithms "
+            "setting excludes them. Use an ML-DSA, ECDSA (P-256, P-384, P-521 or brainpool), Ed25519, Ed448 or RSA "
+            "certificate, or pass --allow-classical-tls")
+    classical = verdict == "classical"
     if configured and not ours:
         if classical:
             raise ValueError(f"OPENSSL_CONF={configured} lets the intake accept a classical key exchange: allow only "

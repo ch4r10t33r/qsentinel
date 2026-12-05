@@ -31,9 +31,13 @@ X25519MLKEM768 = 0x11EC
 
 _HRR_RANDOM = bytes.fromhex("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
 _SUITES = [0x1301, 0x1302, 0x1303]
-# ML-DSA (0x0904-0x0906) too: a server with only an ML-DSA certificate refuses a hello that lacks it.
+# Every scheme a TLS 1.3 server certificate can need: a server refuses a hello that offers none its
+# certificate can sign with, whatever groups it allows. So, besides the common ones: ML-DSA (0x0904-0x0906),
+# RSA-PSS keys (rsa_pss_pss, 0x0809-0x080B) and brainpool ECDSA (0x081A-0x081C).
 _SIGNATURE_ALGORITHMS = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807, 0x0808, 0x0401, 0x0501, 0x0601,
-                         0x0904, 0x0905, 0x0906]
+                         0x0904, 0x0905, 0x0906,
+                         0x0809, 0x080A, 0x080B,
+                         0x081A, 0x081B, 0x081C]
 _EXT_SERVER_NAME, _EXT_GROUPS, _EXT_SIG_ALGS, _EXT_VERSIONS, _EXT_KEY_SHARE = 0x0000, 0x000A, 0x000D, 0x002B, 0x0033
 _HANDSHAKE, _ALERT = 0x16, 0x15
 _MAX_RECORD = 16_384 + 2048

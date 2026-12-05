@@ -512,7 +512,8 @@ cannot be decrypted later, and a client that offers only classical groups is ref
 OpenSSL 3.5 or later in the intake's Python; the container image has it, and its build fails without it.
 Python cannot restrict a server's groups, so the intake restarts itself with `OPENSSL_CONF` pointing at
 the bundled [openssl-pq.cnf](src/qsentinel/knowledge/openssl-pq.cnf). At startup it checks that a
-classical-only handshake is refused, and logs the result with the certificate's key algorithm:
+classical-only handshake is refused and a hybrid one is answered. It refuses to start if either check
+fails or the result is unclear, and logs the result with the certificate's key algorithm:
 
 ```
 intake TLS: TLS 1.3 only; OpenSSL 3.5.9 29 Sep 2026; certificate key ML-DSA-65

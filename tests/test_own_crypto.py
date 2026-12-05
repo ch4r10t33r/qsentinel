@@ -272,7 +272,7 @@ def test_the_startup_check_catches_a_context_that_accepts_classical_key_exchange
     monkeypatch.delenv("OPENSSL_CONF", raising=False)
     cert, key = mldsa_cert(tmp_path)
     context = intake.tls_context(cert, key)
-    assert intake.accepts_classical(context)
+    assert intake.key_exchange(context) == "classical"
     with pytest.raises(ValueError, match="would accept a classical key exchange"):
         intake.check_tls(context, cert)
 
@@ -286,10 +286,65 @@ def test_the_startup_check_fails_closed_when_its_probe_cannot_tell(tmp_path, mon
         raise tls_probe.ProbeError("first reply is not a ServerHello")
 
     monkeypatch.setattr(intake.tls_probe, "probe", broken)
-    assert intake.accepts_classical(context)
+    assert intake.key_exchange(context) == "inconclusive"
     monkeypatch.delenv("OPENSSL_CONF", raising=False)
-    with pytest.raises(ValueError, match="would accept a classical key exchange"):
+    with pytest.raises(ValueError, match="could not complete a hybrid ML-KEM handshake"):
         intake.check_tls(context, cert)
+
+
+def test_a_refused_classical_probe_counts_only_if_the_hybrid_probe_is_answered(tmp_path, monkeypatch):
+    """A server refuses a probe whose signature schemes its certificate cannot use, whatever its groups.
+    A refusal of classical groups is evidence only when the same probe, offering hybrid groups, is answered."""
+    cert, key = ecdsa_cert(tmp_path)
+    context = intake.tls_context(cert, key, allow_classical=True)
+    refused = tls_probe.ProbeResult(tls13=False, alert=40)  # handshake_failure
+    answered = tls_probe.ProbeResult(tls13=True, selected=0x11EC)
+    replies: dict[str, tls_probe.ProbeResult] = {}
+    monkeypatch.setattr(intake, "_probe_self", lambda c, groups, t: replies[
+        "hybrid" if groups == tls_probe.POST_QUANTUM else "classical"])
+
+    replies.update(classical=refused, hybrid=refused)  # e.g. an RSA-PSS certificate the probe cannot use
+    assert intake.key_exchange(context) == "inconclusive"
+    monkeypatch.delenv("OPENSSL_CONF", raising=False)
+    with pytest.raises(ValueError, match="signature scheme"):
+        intake.check_tls(context, cert)
+    replies.update(classical=refused, hybrid=answered)
+    assert intake.key_exchange(context) == "hybrid-only"
+    replies.update(classical=tls_probe.ProbeResult(tls13=True, selected=0x001D), hybrid=answered)
+    assert intake.key_exchange(context) == "classical"
+
+
+def rsa_pss_cert(tmp_path: Path) -> tuple[Path, Path]:
+    """An RSA-PSS key (id-RSASSA-PSS): `cryptography` cannot make one, so the openssl command does."""
+    where = tmp_path / "rsa-pss"
+    where.mkdir(parents=True, exist_ok=True)
+    openssl = shutil.which("openssl")
+    made = openssl and subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "rsa-pss", "-pkeyopt", "rsa_keygen_bits:2048", "-nodes", "-days", "1",
+         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+         "-keyout", str(where / "key.pem"), "-out", str(where / "cert.pem")], capture_output=True, timeout=60)
+    if not made or made.returncode != 0:
+        pytest.skip("no openssl command that can make an RSA-PSS certificate")
+    return where / "cert.pem", where / "key.pem"
+
+
+@PQ
+def test_a_weak_openssl_conf_is_caught_with_an_rsa_pss_certificate(tmp_path):
+    """The reviewer's case: a probe without the rsa_pss_pss schemes was refused for its signature schemes,
+    so `Groups = X25519:P-256` passed as hybrid-only and the intake served classical key exchange."""
+    cert, key = rsa_pss_cert(tmp_path)
+    weak = _openssl_conf(tmp_path, "weak.cnf", "X25519:P-256")
+    error = _refused(tmp_path, cert, key, env=_environment(OPENSSL_CONF=str(weak)))
+    assert "lets the intake accept a classical key exchange" in error
+
+
+@PQ
+def test_an_rsa_pss_certificate_is_served_hybrid_only_under_the_bundled_configuration(tmp_path, started):
+    started.append(server := Intake(tmp_path, *rsa_pss_cert(tmp_path)))
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.POST_QUANTUM).group == "X25519MLKEM768"
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).alert is not None
+    log = server.stop()
+    assert "certificate key RSA-PSS-2048" in log and "hybrid post-quantum key exchange only" in log
 
 
 def test_the_certificate_key_is_named(tmp_path):

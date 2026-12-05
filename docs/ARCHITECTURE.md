@@ -293,17 +293,21 @@ PyInstaller binary itself) with `OPENSSL_CONF` set to the bundled `knowledge/ope
 keeps the working directory off `sys.path`: `-m` alone would put it there, and a module planted in a
 writable `/work` would run as the intake. A ctypes call into
 libssl would avoid the restart but depend on how each Python build links OpenSSL. Python cannot report
-the groups in effect either, so at startup the intake sends its own context a ClientHello offering only
-classical groups, using the TLS probe, and refuses to start unless that is refused. A probe error counts
-as accepted. An operator's own `OPENSSL_CONF` is used only if the same check passes and the file can be
+the groups in effect either, so at startup the intake tests its own context with the TLS probe,
+differentially. A ClientHello offering only classical groups must be refused, and one offering hybrid
+groups must be answered. A server also refuses a probe whose signature schemes its certificate cannot
+use, whatever its groups, so a classical refusal counts only when the hybrid probe succeeds. Anything
+else, a probe error included, is inconclusive, and the intake refuses to start. An operator's own `OPENSSL_CONF` is used only if the same check passes and the file can be
 read. An environment variable that a base image or a typo can set must not become a second, silent
 escape hatch; an empty one counts as unset. TLS 1.3 is also set in code, so a replaced
 configuration cannot bring back TLS 1.2. OpenSSL older than 3.5 is refused. `--allow-classical-tls` allows
 classical groups and older OpenSSL, with a warning on every start, for estates whose collectors cannot
 negotiate ML-KEM yet. The certificate key is the operator's choice; the intake names it and warns
-unless it is ML-DSA. The probe offers the ML-DSA signature schemes, because a server holding only an
-ML-DSA certificate refuses a ClientHello without them: without them, the startup check and the
-`tls_endpoint` collector would read a post-quantum server as one that refuses every group. Bundle keys
+unless it is ML-DSA. The probe offers the ML-DSA, rsa_pss_pss and brainpool signature schemes besides
+the common ones. A server holding only such a certificate refuses a ClientHello without them, so the
+`tls_endpoint` collector would otherwise read it as a server that refuses every group. With
+`--allow-classical-tls`, the group of each delivery is not logged: Python's `SSLSocket` does not expose
+the negotiated group before 3.15. Bundle keys
 must be 256 bits, so that HMAC-SHA256 keeps 128-bit security against Grover's search. Older bundles
 with shorter keys still verify, with a warning, so that earlier evidence stays readable.
 
