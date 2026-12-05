@@ -1,3 +1,4 @@
+# qsentinel: describes-crypto-file detection rules: patterns and tables of algorithm names, not their use
 """Passive discovery: pattern scan of a source tree for cryptography in code, configuration and files.
 
 Deliberately simple. It is the reference implementation of the collector contract; a
@@ -27,7 +28,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
 from ..models import Confidence, FixRoute, Observation, Usage
-from . import Collector, register
+from . import Collector, markers, register
 from .common import certificate_findings, public_key_algorithm, ssh_host_key, ssh_kex
 
 CODE = {".py", ".java", ".kt", ".kts", ".scala", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".cs",
@@ -58,7 +59,6 @@ NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
 # A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
 PEM = re.compile(r"-----BEGIN (CERTIFICATE|PUBLIC KEY)-----(.*?)-----END \1-----", re.DOTALL)
-COMMENT = re.compile(r"^\s*(#|//|\*|/\*|;)")
 # Key size stated next to an RSA or DH call, e.g. key_size=2048, -b 4096, modulusLength: 3072.
 SIZE = re.compile(r"(?:key_?size|modulusLength|keysize|-b)\s*[=:]?\s*(\d{3,5})\b", re.IGNORECASE)
 CURVE = re.compile(r"(?:SECP|P-?|nistp|prime)(256|384|521)", re.IGNORECASE)
@@ -303,6 +303,7 @@ class SourceCodeCollector(Collector):
         out: list[Observation] = []
         skipped = unreadable = 0
         unread: Counter[str] = Counter()
+        tally = markers.Tally()
         for path in iter_source_files(root, exclude, unread):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
@@ -315,23 +316,31 @@ class SourceCodeCollector(Collector):
             out += [o.model_copy(update={"non_production": non_production}) for o in found]
             files = "code" if path.suffix in CODE else "config"
             names_edwards = EDWARDS.search(text) is not None
-            for lineno, line in enumerate(text.splitlines(), 1):
-                for rule_id, algorithm, usage, bits, token, route in scan_line(line, files):
+            lines, marks = markers.read(path, text)
+            tally.add_problems(relative, marks)
+            for lineno, line in enumerate(lines, 1):
+                if line.comment != line.code and scan_line(line.comment, files):
+                    tally.in_comments.append(f"{relative}:{lineno}")
+                reason = marks.reason(lineno)
+                for rule_id, algorithm, usage, bits, token, route in scan_line(line.code, files):
+                    tally.suppressed += reason is not None
                     guessed = rule_id == "node-eddsa" and not names_edwards
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
-                        confidence=Confidence.LOW if guessed or COMMENT.match(line) else Confidence.MEDIUM,
+                        confidence=Confidence.LOW if guessed else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
                         evidence=f"rule:{rule_id} match:{token}", non_production=non_production,
+                        suppressed=reason,
                     ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",
             "Shows what code and configuration could use, not what runs in production.",
             "Dependencies are not resolved: cryptography inside third-party libraries is not attributed.",
             "Tests, examples and scripts are recognised by path and file name; other non-production code is not.",
+            *tally.limitations(),
         ]
         if unread:
             listed = ", ".join(f"{ext} ({n})" for ext, n in sorted(unread.items(), key=lambda kv: (-kv[1], kv[0])))

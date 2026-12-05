@@ -307,15 +307,36 @@ def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list
         _table(
             ["System", "Collector", "Target", "Result", "Limitations"],
             [[c.system, c.collector, c.target,
-              f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED: {c.error}",
+              (f"{c.observations} observation(s)" + (f", {len(c.suppressed)} marked as describing cryptography"
+                                                     if c.suppressed else "")) if c.ok else f"NOT SCANNED: {c.error}",
               " ".join(c.limitations)] for c in coverage],
         ),
+        *_described(coverage),
         *([
             "Targets proposed by the planning agent and not yet approved (not scanned):",
             _table(["ID", "System", "Collector", "Target", "In scope", "Why"],
                    [[p["id"], p["system"], p["collector"], p["target"], "yes" if p["in_scope"] else "NO",
                      p["rationale"]] for p in proposals]),
         ] if proposals else []),
+    ]
+
+
+def _described(coverage: list[Coverage]) -> list[str]:
+    """Matches a `qsentinel: describes-crypto` marker covers: not findings, but never out of sight."""
+    groups: dict[tuple, list] = defaultdict(list)
+    for c in coverage:
+        for o in c.suppressed:
+            file, _, line = o.location.partition(":")
+            groups[(c.system, file, o.suppressed)].append((line.split(" ")[0], o.algorithm_raw, c.collector))
+    if not groups:
+        return []
+    rows = [[system, file, ", ".join(sorted({ln for ln, _, _ in hits}, key=lambda n: int(n) if n.isdigit() else 0)),
+             ", ".join(sorted({a for _, a, _ in hits})), ", ".join(sorted({c for _, _, c in hits})), reason]
+            for (system, file, reason), hits in sorted(groups.items(), key=lambda kv: kv[0][:2])]
+    return [
+        "Matches marked as describing cryptography rather than using it. A `qsentinel: describes-crypto` marker "
+        "in the code says why; they are not findings and do not count towards the score. Check each reason holds:",
+        _table(["System", "File", "Lines", "Algorithms named", "Found by", "Reason given"], rows),
     ]
 
 

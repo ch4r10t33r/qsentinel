@@ -209,6 +209,24 @@ unless the dependency is direct and the system's own code uses the same algorith
 records a post-quantum version only when it was read in a primary source; everything else is reported
 as not yet established, because a wrong version becomes a wrong upgrade instruction.
 
+**13j. Naming an algorithm is not using it, and saying so is a recorded claim.**
+Run on its own repository, qsentinel reported 15 of its 20 high findings from detection tables, name
+matching, key classification, comments and rule and knowledge files, and those matches made the
+`cryptography` library look used in code. Client security tools, SDKs and protocol parsers have the
+same shape. Two rules follow. Comments and docstrings are not use: `source_code` separates each line
+into code and comment by the file's comment syntax and matches the code only, counting what it left out
+in its limitations; where it cannot tell, the line stays code, so doubt reports rather than hides.
+Everything else that only describes cryptography is marked in the code by its owner, with
+`qsentinel: describes-crypto <reason>` (one line), `-begin`/`-end` (a block) or `-file` (the whole
+file, from the first 10 lines), parsed in `collectors/markers.py` and honoured by every code collector.
+A marker is a claim, so it is treated like a reviewer's ruling (10a) and the coverage statement (6):
+it needs a reason, it cannot reach outside its scope (an unclosed block, a stray end or a late file
+marker is reported and not honoured, and marker text inside a string is ignored), and what it covers
+moves from the findings into the target's coverage record, where the report lists every file, line,
+algorithm and reason. The reason is the one piece of source text copied into the evidence (5), because
+its author wrote it to be read there; it is cut at 160 characters. A real use that is not a risk, such
+as SHA-1 for an identifier, is not a description and is left to a reviewer's ruling.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has

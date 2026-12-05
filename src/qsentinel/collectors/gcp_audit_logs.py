@@ -36,6 +36,7 @@ def _entries(path) -> list[dict] | None:
         return None
 
 
+# qsentinel: describes-crypto-begin maps the algorithm names Cloud KMS logs to knowledge-base names
 def _algorithm(name: str) -> tuple[str, Usage, int | None] | None:
     """A Cloud KMS CryptoKeyVersionAlgorithm name -> (algorithm, usage, key bits)."""
     if name == "GOOGLE_SYMMETRIC_ENCRYPTION":
@@ -57,6 +58,7 @@ def _algorithm(name: str) -> tuple[str, Usage, int | None] | None:
     if "SLH_DSA" in name:
         return "SLH-DSA", Usage.SIGNATURE, None
     return None  # HMAC and external keys carry no quantum-relevant algorithm choice
+# qsentinel: describes-crypto-end
 
 
 def _logged_algorithm(payload: dict) -> str | None:

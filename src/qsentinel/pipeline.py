@@ -92,6 +92,9 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                     o.system = system.name
                     if o.fix_route is FixRoute.UNKNOWN:
                         o.fix_route = collector.fix_route
+                # A match a marker says describes cryptography is kept in coverage, never in the findings.
+                record.suppressed = [o for o in found if o.suppressed is not None]
+                found = [o for o in found if o.suppressed is None]
                 observations += found
                 record.ok, record.observations = True, len(found)
 

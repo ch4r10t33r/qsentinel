@@ -81,12 +81,16 @@ class ZeekLogsCollector(Collector):
                 else:
                     where = f"certificate {_get(row, 'certificate.subject') or 'unknown subject'}"[:120]
                     if key_type := _get(row, "certificate.key_type"):
+                        # qsentinel: describes-crypto-begin names the key type Zeek logged
                         algorithm = {"rsa": "RSA", "ecdsa": "ECDSA", "dsa": "DSA"}.get(key_type, key_type)
+                        # qsentinel: describes-crypto-end
                         bits = _get(row, "certificate.key_length")
                         bits = int(bits) if str(bits).isdigit() else None
                         seen[(where, None, algorithm, Usage.SIGNATURE, bits, Confidence.HIGH, "certificate key", _CERT_ROUTE)] += 1
                     if sig := _get(row, "certificate.sig_alg"):
+                        # qsentinel: describes-crypto-begin names the signature algorithm Zeek logged
                         algorithm = "RSA" if "rsa" in sig.lower() else "ECDSA" if "ecdsa" in sig.lower() else sig
+                        # qsentinel: describes-crypto-end
                         seen[(where, None, algorithm, Usage.SIGNATURE, None, Confidence.HIGH, sig, _CERT_ROUTE)] += 1
 
         out = [

@@ -7,7 +7,9 @@ settings are left to ``source_code``; run both on the same tree.
 
 Semgrep must be installed (``pipx install semgrep``) or named with ``options.semgrep``. If it is
 not, the target is reported as not scanned rather than as scanned with nothing found. Runs with
-metrics off, so nothing leaves the machine. Tested with Semgrep 1.188.0, the version CI pins: the
+metrics off, so nothing leaves the machine. A ``qsentinel: describes-crypto`` marker (see ``markers``)
+covers Semgrep's matches as it covers ``source_code``'s; markers not honoured are reported for the
+files Semgrep matched in. Tested with Semgrep 1.188.0, the version CI pins: the
 collector reads Semgrep's JSON output, which can change between releases.
 """
 
@@ -26,12 +28,13 @@ from pathlib import Path
 import yaml
 
 from ..models import Confidence, FixRoute, Observation, Usage
-from . import Collector, register
+from . import Collector, markers, register
 from .source_code import MAX_BYTES, SKIP_DIRS, is_non_production, iter_source_files
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
 LANGUAGES = "Python, Java, Go, JavaScript and TypeScript"
 EXTENSIONS = {".py", ".java", ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+# qsentinel: describes-crypto-begin rule descriptions, and the algorithm names and curve sizes in Semgrep's matches
 COVERS = ("Rules cover Python's cryptography, PyCryptodome and hashlib (RSA, DSA, DH, EC, Ed25519, X25519, "
           "hashes, AES); Java's JCA getInstance calls (key pairs, signatures, digests, ciphers, key agreement); "
           "Go's standard library (RSA, ECDSA, ECDH, X25519, Ed25519, ML-KEM, md5/sha1/sha256/sha512); and Node's "
@@ -67,6 +70,7 @@ def _algorithm(raw: str, parse: str | None) -> str:
     if m := _CIPHER.match(raw):
         return m[1]
     return {"EC": "ECC", "ec": "ECC"}.get(raw, raw)
+# qsentinel: describes-crypto-end
 
 
 def _bits(raw: str | None) -> int | None:
@@ -184,6 +188,8 @@ class SemgrepCode(Collector):
         sized = {(r["path"], r["start"]["offset"], r["end"]["offset"], _meta(r)["variant_of"])
                  for r in results if "variant_of" in _meta(r)}
         out = []
+        marked: dict[Path, markers.Markers] = {}
+        tally = markers.Tally()
         for r in results:
             meta = _meta(r)
             rule = meta.get("variant_of") or r["check_id"].rsplit(".", 1)[-1]
@@ -195,12 +201,17 @@ class SemgrepCode(Collector):
             if meta.get("bits"):
                 bits = _bits(_value(r))
             relative = Path(r["path"]).resolve().relative_to(root.resolve())
+            if relative not in marked:
+                _, marked[relative] = markers.read(relative, (root / relative).read_text(errors="ignore"))
+                tally.add_problems(relative, marked[relative])
+            reason = marked[relative].reason(r["start"]["line"])
+            tally.suppressed += reason is not None
             out.append(Observation(
                 collector=self.name, target=target, location=f"{relative}:{r['start']['line']}",
                 algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
                 key_bits=bits, confidence=Confidence.MEDIUM,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
-                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative),
+                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative), suppressed=reason,
             ))
 
         limitations = [
@@ -210,6 +221,7 @@ class SemgrepCode(Collector):
             "the source_code collector.",
             COVERS,
             "Shows what code could use, not what runs in production.",
+            *tally.limitations(),
         ]
         if too_big:
             limitations.append(f"NOT SCANNED: {len(too_big)} file(s) in {LANGUAGES} over {MAX_BYTES} bytes were "

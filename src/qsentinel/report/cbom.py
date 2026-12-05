@@ -37,7 +37,9 @@ def _occurrence(o: Occurrence) -> dict:
 def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
     components = []
     for a in assets:
+        # qsentinel: describes-crypto-begin reads the family name of a finding
         algorithm: dict[str, str | int] = {"primitive": "kem" if a.family == "ML-KEM" else _PRIMITIVE[a.usage]}
+        # qsentinel: describes-crypto-end
         if a.key_bits:
             algorithm["parameterSetIdentifier"] = str(a.key_bits)
         if a.exposure is Exposure.VULNERABLE:

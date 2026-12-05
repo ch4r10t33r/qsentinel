@@ -68,12 +68,13 @@ def test_out_of_scope_target_is_never_scanned_and_is_reported(tmp_path):
 
 
 def test_weak_evidence_is_kept_and_routed_to_a_human_not_dropped(tmp_path):
-    """The ECDH mention is in a comment. Without an LLM it must still appear, flagged for review."""
+    """webhooks.js signs with a null digest and never names the curve, so Ed25519 is a guess. Without an
+    LLM it must still appear, flagged for review."""
     assets, _, _ = run(tmp_path, [system()])
-    ecdh = assets[("ECDH", "key_exchange")]
-    assert ecdh["confidence"] == "low"
-    assert ecdh["review"] == "needs_human"
-    assert ecdh["risk_score"] > 0
+    guessed = assets[("Ed25519", "signature")]
+    assert guessed["confidence"] == "low"
+    assert guessed["review"] == "needs_human"
+    assert guessed["risk_score"] > 0
 
 
 def test_agent_verdict_is_recorded_but_cannot_lower_a_score(tmp_path):
@@ -83,15 +84,15 @@ def test_agent_verdict_is_recorded_but_cannot_lower_a_score(tmp_path):
         [{"id": f["id"], "verdict": "false_positive", "note": "comment"} for f in json.loads(prompt)["findings"]]
     ))
     assets, _, out = run(tmp_path / "b", [system()], llm=llm)
-    ecdh = assets[("ECDH", "key_exchange")]
-    assert ecdh["review"] == "false_positive"
-    assert ecdh["risk_score"] == baseline[("ECDH", "key_exchange")]["risk_score"]
+    guessed = assets[("Ed25519", "signature")]
+    assert guessed["review"] == "false_positive"
+    assert guessed["risk_score"] == baseline[("Ed25519", "signature")]["risk_score"]
     assert (out / "agent_log.jsonl").exists()
 
 
 def test_garbage_from_the_llm_falls_back_to_human_review(tmp_path):
     assets, _, _ = run(tmp_path, [system()], llm=FakeLLM("I cannot help with that"))
-    assert assets[("ECDH", "key_exchange")]["review"] == "needs_human"
+    assert assets[("Ed25519", "signature")]["review"] == "needs_human"
 
 
 def test_evidence_never_contains_source_text(tmp_path):

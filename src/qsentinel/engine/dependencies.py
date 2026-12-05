@@ -94,7 +94,9 @@ def expand(observations: list[Observation], libraries: Libraries) -> tuple[list[
         tls_hybrid = bool(lib.pq and at_least_on_line(p.version, lib.pq.tls_default_from))
         provided = [(x.algorithm, x.usage, x.bits) for x in lib.provides]
         if lib.ecosystem == "runtime" and tls_hybrid:
+            # qsentinel: describes-crypto-begin names what a runtime offers
             provided = [("X25519MLKEM768", Usage.KEY_EXCHANGE, None)]  # the runtime's default TLS key exchange
+            # qsentinel: describes-crypto-end
         if state == "post_quantum":  # an earlier version may offer only drafts such as Kyber
             provided += [(a, Usage.UNKNOWN, None) for a in lib.pq_native]
         route = FixRoute.CODE_CHANGE if state == "no_support" else FixRoute.DEPENDENCY_UPGRADE

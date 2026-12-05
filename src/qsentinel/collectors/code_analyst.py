@@ -33,6 +33,7 @@ DEFINITION = re.compile(
     r"(?:[\w.<>\[\]]+\s+)?([A-Za-z_]\w*)\s*(?::[^=\n]*)?=(?!=)"
 )
 
+# qsentinel: describes-crypto-begin the model's instructions name algorithms as examples
 SYSTEM = """You find uses of cryptography in source code for a post-quantum readiness inventory.
 Report each place a cryptographic algorithm is chosen or used, including through wrappers,
 in-house helpers and algorithm names in configuration strings. Skip imports and comments.
@@ -45,6 +46,7 @@ Reply with only a JSON list of objects:
  "usage": "key_exchange" | "signature" | "encryption" | "hash" | "unknown",
  "key_bits": <integer or null>, "purpose": "<at most 12 words: what it protects>"}
 Reply with [] if the file uses no cryptography."""
+# qsentinel: describes-crypto-end
 
 
 @register

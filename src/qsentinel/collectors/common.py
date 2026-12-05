@@ -1,3 +1,4 @@
+# qsentinel: describes-crypto-file classifies algorithm names and parsed keys; it neither signs, encrypts nor agrees keys
 """Helpers shared by the collectors that read TLS handshakes or log files."""
 
 from __future__ import annotations
