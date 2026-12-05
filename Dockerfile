@@ -2,6 +2,8 @@
 #   docker build -t qsentinel .
 #   docker build -t qsentinel:llm --build-arg EXTRAS="[llm]" .   # with the Claude client
 FROM python:3.12-slim
+LABEL org.opencontainers.image.source="https://github.com/ch4r10t33r/qsentinel" \
+      org.opencontainers.image.description="Post-quantum readiness assessment"
 
 ARG EXTRAS=""
 WORKDIR /src
