@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections import Counter
 
+from ..collectors import REGISTRY
 from ..knowledge import Algorithm, KnowledgeBase
 from ..models import (
     Confidence,
@@ -68,9 +69,14 @@ def _place(location: str) -> tuple:
     return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", location))
 
 
+def _reads_code(collector: str) -> bool:
+    return getattr(REGISTRY.get(collector), "reads_code", False)
+
+
 def occurrences(obs: list[Observation]) -> list[Occurrence]:
-    """Where a finding was seen. Two collectors that saw the same place corroborate one occurrence
-    (counted as the larger of their counts, evidence joined) rather than doubling it."""
+    """Where a finding was seen. Two code readers that saw the same file:line corroborate one occurrence
+    (counted as the larger of their counts, evidence joined) rather than doubling it. Other collectors'
+    counts are connections, which add up even at the same place."""
     places: dict[tuple, list[Observation]] = {}
     for o in obs:
         places.setdefault((o.target, o.location), []).append(o)
@@ -79,7 +85,7 @@ def occurrences(obs: list[Observation]) -> list[Occurrence]:
         per_collector: Counter[str] = Counter()
         for o in here:
             per_collector[o.collector] += o.count
-        if len(per_collector) == 1:
+        if len(per_collector) == 1 or not all(_reads_code(c) for c in per_collector):
             for o in here:
                 counts[(target, location, o.evidence)] += o.count
         else:

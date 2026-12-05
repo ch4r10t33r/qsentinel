@@ -167,6 +167,29 @@ def test_a_file_too_large_to_scan_is_reported_not_scanned(tmp_path):
 
 
 @needs_semgrep
+def test_files_semgrep_chooses_not_to_read_are_reported_not_scanned(tmp_path):
+    # Semgrep 1.188 does not read .mts or .cts; a file it skips must not pass for scanned and clean.
+    call = 'crypto.createHash("md5");\n'
+    found, _, limitations = _scan(tmp_path, {"a.mts": call, "b.cts": call, "c.ts": call})
+    assert any(loc == "c.ts:1" for loc, *_ in found)
+    assert any(lim.startswith("NOT SCANNED: 2 file(s) Semgrep did not read") and ".mts (1)" in lim
+               and ".cts (1)" in lim for lim in limitations)
+
+
+@needs_semgrep
+def test_files_the_manifest_excludes_are_not_reported_as_skipped(tmp_path):
+    # Excludes are globs at any depth, as Semgrep reads them; an excluded file is not a coverage gap.
+    (tmp_path / "pkg" / "gen").mkdir(parents=True)
+    (tmp_path / "pkg" / "gen" / "big.js").write_text("//" + "x" * MAX_BYTES + "\n")
+    (tmp_path / "app.bundle.js").write_text("//" + "x" * MAX_BYTES + "\n")
+    (tmp_path / "a.mts").write_text("x = 1\n")
+    (tmp_path / "ok.js").write_text("x = 1\n")
+    _, limitations = SemgrepCode().collect(str(tmp_path), {"semgrep": BINARY,
+                                                            "exclude": ["gen", "*.bundle.js", "*.mts"]})
+    assert not any(lim.startswith("NOT SCANNED") for lim in limitations)
+
+
+@needs_semgrep
 def test_one_call_seen_by_both_code_collectors_is_one_occurrence(tmp_path):
     # Both are meant to run on the same tree; corroboration must not double the count.
     code = tmp_path / "code"

@@ -19,6 +19,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
+from fnmatch import fnmatch
 from pathlib import Path
 
 import yaml
@@ -115,6 +117,16 @@ def expanded_rules() -> dict:
     return {"rules": out}
 
 
+def _expected(root: Path, exclude: list[str]) -> list[Path]:
+    """Files in the rules' languages that Semgrep should read, after excludes. Like Semgrep's --exclude,
+    a pattern matches the file or any directory above it, by name or by path, at any depth."""
+    def excluded(path: Path) -> bool:
+        relative = path.relative_to(root)
+        return any(fnmatch(p.as_posix(), pattern) or fnmatch(p.name, pattern)
+                   for p in (relative, *relative.parents[:-1]) for pattern in exclude)
+    return [p for p in iter_source_files(root) if p.suffix in EXTENSIONS and not excluded(p)]
+
+
 def _meta(result: dict) -> dict:
     return result["extra"].get("metadata", {}).get("qsentinel", {})
 
@@ -124,6 +136,7 @@ class SemgrepCode(Collector):
     name = "semgrep"
     kind = "path"
     fix_route = FixRoute.CODE_CHANGE
+    reads_code = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         binary = options.get("semgrep") or shutil.which("semgrep")
@@ -157,10 +170,13 @@ class SemgrepCode(Collector):
         if fatal:
             raise RuntimeError("semgrep could not run the rules: " + "; ".join(e.get("message", "")[:200] for e in fatal))
         scanned = report.get("paths", {}).get("scanned")
-        # Semgrep's JSON does not list the files it skipped for size, so count them here.
-        exclude = frozenset(Path(p) for p in options.get("exclude", []))
-        too_big = sum(1 for p in iter_source_files(root, exclude)
-                      if p.suffix in EXTENSIONS and p.stat().st_size > MAX_BYTES)
+        # Semgrep does not list the files it skipped (for size, extension or as a symlink), so compare
+        # the files it should have read with the ones it did.
+        expected = _expected(root, list(options.get("exclude", [])))
+        too_big = [p for p in expected if p.stat().st_size > MAX_BYTES]
+        read = {Path(p).absolute() for p in scanned or []}  # not resolved: a symlink Semgrep skipped stays unread
+        unread = Counter(p.suffix for p in expected
+                         if scanned is not None and p.stat().st_size <= MAX_BYTES and p.absolute() not in read)
 
         # A size-specific copy of a rule matched where the size is known; drop its unsized twin on that
         # span. The span, not the line, so a second call on the same line is kept.
@@ -196,7 +212,11 @@ class SemgrepCode(Collector):
             "Shows what code could use, not what runs in production.",
         ]
         if too_big:
-            limitations.append(f"NOT SCANNED: {too_big} file(s) in {LANGUAGES} over {MAX_BYTES} bytes were skipped; "
+            limitations.append(f"NOT SCANNED: {len(too_big)} file(s) in {LANGUAGES} over {MAX_BYTES} bytes were "
+                               "skipped; cryptography in them is not in this report.")
+        if unread:
+            listed = ", ".join(f"{ext} ({n})" for ext, n in sorted(unread.items(), key=lambda kv: (-kv[1], kv[0])))
+            limitations.append(f"NOT SCANNED: {sum(unread.values())} file(s) Semgrep did not read: {listed}; "
                                "cryptography in them is not in this report.")
         if unparsed := {e["path"] for e in errors if e.get("path")}:
             limitations.append(f"Semgrep could not fully parse or scan {len(unparsed)} file(s).")

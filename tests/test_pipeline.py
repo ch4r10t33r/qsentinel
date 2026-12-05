@@ -271,6 +271,24 @@ def test_load_balancer_logs_show_negotiated_suites_and_admit_what_they_cannot_se
     assert any("key-exchange group" in limitation for limitation in coverage[0].limitations)
 
 
+def test_two_log_collectors_at_one_host_add_their_connections(tmp_path):
+    """The load balancer and the server behind it each see their own handshakes: the counts add up,
+    unlike two code readers reporting one call. Undercounting would lower the prevalence in the risk."""
+    alb = ALB.splitlines()[0] + "\n"
+    nginx = json.dumps({"host": "shop.example.com", "ssl_protocol": "TLSv1.2",
+                        "ssl_cipher": "ECDHE-RSA-AES128-GCM-SHA256", "request": "GET /"}) + "\n"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "alb.log").write_text(alb * 3)
+    (logs / "nginx.log").write_text(nginx * 5)
+    assets, _, _ = run(tmp_path, [system(targets=[{"collector": "alb_logs", "target": str(logs)},
+                                                  {"collector": "tls_access_logs", "target": str(logs)}])],
+                       scope_paths=[logs])
+    rsa = assets[("RSA", "signature")]
+    assert rsa["discovery_methods"] == ["alb_logs", "tls_access_logs"]
+    assert rsa["observation_count"] == 8
+
+
 def test_log_evidence_holds_no_client_addresses_urls_or_user_agents(tmp_path):
     """Logs are full of personal data. None of it may enter the evidence bundle."""
     _, _, out = log_run(tmp_path / "a", "alb_logs", {"access.log": ALB})

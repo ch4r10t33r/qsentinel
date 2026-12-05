@@ -295,6 +295,7 @@ class SourceCodeCollector(Collector):
     name = "source_code"
     kind = "path"
     fix_route = FixRoute.CODE_CHANGE
+    reads_code = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         root = Path(target)
