@@ -1,7 +1,7 @@
 name: financial_services
 description: Banks and insurers. Long-lived customer and policy data, heavy third-party dependence.
 
-# Calibration: DRAFT 2026.12-draft1, researched 2026-12-05, awaiting practice sign-off (issue #20).
+# Calibration 2026.12.1, researched and approved 2026-12-05 (issue #20).
 # Every value below has an entry in `sources`. Fact = taken from the cited document. Judgment = a practice
 # decision informed by it. docs/CALIBRATION.md gives the evidence and how confident each citation is.
 
@@ -37,7 +37,7 @@ sources:
   confidentiality_years.internal: >-
     Judgment. FCA SYSC 9.1.2R: MiFID business records kept at least 5 years. SYSC 10A.1.14R(2): call and
     electronic-communication recordings 5 years, up to 7 where the FCA requests. Europol, PQC prioritisation
-    in financial services (2026), cites 7 years. 7 covers recordings, the longest routine case.
+    in financial services (2026), cites 7 years. 7 covers recordings, the longest routine case; kept at sign-off.
   confidentiality_years.confidential: >-
     Fact. Money Laundering Regulations 2017 reg 40(3)-(4): 5 years after the relationship ends, transaction
     records within a relationship need not be kept more than 10 years. Limitation Act 1980 s14B longstop is 15 years.
@@ -46,8 +46,8 @@ sources:
     pension transfer, conversion and opt-out records indefinitely. No UK rule sets 25 years. Insurers and pension providers should
     consider 40 in a client profile.
   weights: >-
-    Judgment, unchanged from the first draft. No external source sets them. To be fitted against signed-off
-    engagements or set by a practice expert panel.
+    Judgment, kept unchanged at the 2026.12.1 sign-off. No external source sets them. To be refitted against
+    signed-off engagements.
   milestones: Fact. UK NCSC, Timelines for migration to post-quantum cryptography (20 Mar 2025).
   rubric: >-
     Judgment. No profile overrides; the shared rubric thresholds have no external basis (docs/CALIBRATION.md).

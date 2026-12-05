@@ -1,7 +1,7 @@
 # Profile calibration
 
-Status: **draft 2026.12-draft1**, researched 2026-12-05. The horizon year of 2033 is decided. The other values
-still need practice sign-off (issue #20).
+Status: **2026.12.1, approved 2026-12-05** (issue #20, PR #38). `default.yaml` is not calibrated: its numbers
+remain planning assumptions.
 
 Each value in `profiles/financial_services.yaml` and `profiles/telecom.yaml` has a `sources` entry, labelled:
 
@@ -18,7 +18,7 @@ Every citation below was checked on 2026-12-05 against the publisher's own page 
 
 | Value | financial_services | telecom |
 |---|---|---|
-| `crqc_horizon_year` | 2035 → **2033** (decided 2026-12-05) | 2035 → **2033** (decided 2026-12-05) |
+| `crqc_horizon_year` | 2035 → **2033** | 2035 → **2033** |
 | `migration_years.default` | 4 → **5** | 5 (kept) |
 | `migration_years.vendor_managed` | 6 → **8** | 8 → **10** |
 | `confidentiality_years.internal` | 5 → **7** | 3 (kept) |
@@ -42,7 +42,7 @@ years to 7, so:
   - telecom: 0.56 → 0.71 in-house, 0.89 → 1.0 vendor-managed.
 - **The urgency term no longer separates data findings.** With 7 years left, urgency is already at its cap of
   1.0 for every confidentiality class above `public`. Those findings are then told apart only by the base
-  and criticality terms. Review the weights with this in mind.
+  and criticality terms. The weights were kept knowing this.
 
 ## Evidence
 
@@ -60,7 +60,7 @@ years to 7, so:
 | Webster et al., "Pinnacle", arXiv 2602.11457 | Feb 2026 | RSA-2048 with under 100,000 physical qubits (QLDPC codes, 10⁻³ error) |
 | Babbush et al. (Google), arXiv 2603.28846 | Mar 2026 | ECC-256 with under 500,000 physical qubits |
 
-**Decision (2026-12-05): 2033.** Reasons:
+**Decision: 2033.** Reasons:
 
 - 2035 is now close to even odds in the expert survey.
 - Every binding deadline for these sectors falls between 2030 and 2035.
@@ -128,10 +128,17 @@ The thresholds `[0.25, 0.5, 0.75, 1.0]` and the scoring weights therefore stay a
 should be recorded with who signed them off, and fitted against completed engagements once there are enough.
 Do not present them as externally sourced.
 
-## Before sign-off
+## Sign-off
 
-1. Review the weights, given that urgency is now at its cap for most data findings.
-2. Confirm the two judgments the verification exposed:
-   - financial services `internal` = 7 (or 5);
-   - telecom `restricted` = 20 (or 15).
-3. Record the signer and date here, and change the profiles' status line from DRAFT.
+Approved 2026-12-05 in review of PR #38, with these decisions:
+
+- **Horizon:** 2033 for both profiles.
+- **Financial services `internal`:** 7, to cover communication recordings.
+- **Telecom `restricted`:** 20.
+- **Weights and rubric thresholds:** kept unchanged, as practice judgment.
+
+Recalibrate when any of the following happens:
+- a cited source is revised (for example the GRI survey, NSA CNSA 2.0 or the NCSC timelines);
+- enough engagements are signed off to fit the weights.
+
+Bump the version, update each affected `sources` entry, then update the pins in `tests/test_calibration.py`.

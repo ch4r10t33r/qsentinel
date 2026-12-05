@@ -226,7 +226,9 @@ to be rewritten, because the bundle is the contract.
 - Readiness ladder: vulnerable, PQC-capable (seen in code), PQC-enabled (seen in a live
   handshake), then interoperable and validated, which need testing the skeleton does not do.
 
-All profile numbers are planning assumptions to calibrate with real engagements.
+`financial_services` and `telecom` are calibrated (2026.12.1). Every value carries a cited source, labelled
+fact or judgment, in the profile's `sources` (see CALIBRATION.md). Their weights remain practice
+judgment, to refit against signed-off engagements. `default` holds uncalibrated planning assumptions.
 
 ## Known gaps in the skeleton
 
@@ -272,8 +274,9 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   whose engagement is being assessed or written gets 503 with Retry-After at once rather than waiting,
   and `collect --ship` retries it (up to five attempts).
 - The rubric's discovery level measures the systems listed in the manifest; it cannot tell whether
-  the manifest lists the whole estate. Its thresholds and level wording are a first draft; profiles
-  can override them per dimension, but no vertical profile ships calibrated values yet.
+  the manifest lists the whole estate. Its thresholds and level wording are practice judgment: no
+  published PQC maturity model sets percentage thresholds (CALIBRATION.md). Profiles can override them
+  per dimension; the calibrated profiles keep the shared rubric.
 - Sign-off is refused while any reviewer-rated rubric activity is unrated; evidence-scored activities
   with nothing to measure do not block it. Readiness is weighted by system criticality.
 - Connection counts raise the risk of findings observed in use by at most 15% (log-scaled, saturating

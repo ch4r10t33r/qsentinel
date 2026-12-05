@@ -42,19 +42,19 @@ def fingerprint(profile: Profile) -> dict[str, tuple[str, str]]:
 PINS = {
     'financial_services': {
         'crqc_horizon_year': ('9212e5e6ef41', 'd781938302d1'),
-        'weights': ('3f85793a202c', '530ee692d761'),
+        'weights': ('3f85793a202c', 'ee8cb7ad7057'),
         'milestones': ('c76bb40b56ce', '6de4609feed1'),
         'rubric': ('44136fa355b3', '802599a1b962'),
         'migration_years.default': ('ef2d127de37b', 'a8b36b5d5ad4'),
         'migration_years.vendor_managed': ('2c624232cdd2', 'ee855dd3e366'),
         'confidentiality_years.public': ('5feceb66ffc8', 'e71f71fc6ad1'),
-        'confidentiality_years.internal': ('7902699be42c', 'e7e292746878'),
+        'confidentiality_years.internal': ('7902699be42c', 'a27df85d8c51'),
         'confidentiality_years.confidential': ('4a44dc153642', 'ee41751f2158'),
         'confidentiality_years.restricted': ('b7a56873cd77', '93c9336f2bc7'),
     },
     'telecom': {
         'crqc_horizon_year': ('9212e5e6ef41', '0d7a71d92c7f'),
-        'weights': ('e5de842ff1fe', '530ee692d761'),
+        'weights': ('e5de842ff1fe', 'ee8cb7ad7057'),
         'milestones': ('c76bb40b56ce', '6de4609feed1'),
         'rubric': ('44136fa355b3', '802599a1b962'),
         'migration_years.default': ('ef2d127de37b', 'd661d9b5fd5c'),
@@ -62,7 +62,7 @@ PINS = {
         'confidentiality_years.public': ('5feceb66ffc8', 'e71f71fc6ad1'),
         'confidentiality_years.internal': ('4e07408562be', 'c950f0de4e20'),
         'confidentiality_years.confidential': ('4a44dc153642', '05f931c7b764'),
-        'confidentiality_years.restricted': ('f5ca38f748a1', '0373e184301a'),
+        'confidentiality_years.restricted': ('f5ca38f748a1', '3d6664f0fdff'),
     },
 }
 

@@ -1,7 +1,7 @@
 name: telecom
 description: Operators and utilities. Long-lived network equipment makes migration slow and vendor-bound.
 
-# Calibration: DRAFT 2026.12-draft1, researched 2026-12-05, awaiting practice sign-off (issue #20).
+# Calibration 2026.12.1, researched and approved 2026-12-05 (issue #20).
 # Every value below has an entry in `sources`. Fact = taken from the cited document. Judgment = a practice
 # decision informed by it. docs/CALIBRATION.md gives the evidence and how confident each citation is.
 
@@ -41,10 +41,11 @@ sources:
   confidentiality_years.restricted: >-
     Judgment. GSMA PQ.03 v2.0 s5.7.9: the firmware update use case time scale could be up to 15-20 years.
     Telecommunications Security Code of Practice v1.1 (Jul 2026) para 3.13: a compromised SIM key (K/Ki)
-    lets user traffic be decrypted. SIM key lifetimes of over 10 years are not confirmed by a primary source.
+    lets user traffic be decrypted. SIM key lifetimes of over 10 years are not confirmed by a primary source;
+    20 kept at sign-off.
   weights: >-
-    Judgment, unchanged from the first draft. No external source sets them. To be fitted against signed-off
-    engagements or set by a practice expert panel.
+    Judgment, kept unchanged at the 2026.12.1 sign-off. No external source sets them. To be refitted against
+    signed-off engagements.
   milestones: Fact. UK NCSC, Timelines for migration to post-quantum cryptography (20 Mar 2025).
   rubric: >-
     Judgment. No profile overrides; the shared rubric thresholds have no external basis (docs/CALIBRATION.md).
