@@ -29,7 +29,15 @@ import yaml
 
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, markers, register
-from .source_code import MAX_BYTES, SKIP_DIRS, TLS_CONTEXT, TLS_PINNED, is_non_production, iter_source_files
+from .source_code import (
+    MAX_BYTES,
+    NOT_FOR_SECURITY,
+    SKIP_DIRS,
+    TLS_CONTEXT,
+    TLS_PINNED,
+    is_non_production,
+    iter_source_files,
+)
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
 LANGUAGES = "Python, Java, Go, JavaScript and TypeScript"
@@ -189,7 +197,7 @@ class SemgrepCode(Collector):
         results = report.get("results", [])
         sized = {(r["path"], r["start"]["offset"], r["end"]["offset"], _meta(r)["variant_of"])
                  for r in results if "variant_of" in _meta(r)}
-        out = []
+        out, not_for_security = [], 0
         marked: dict[Path, markers.Markers] = {}
         tally = markers.Tally()
 
@@ -230,6 +238,9 @@ class SemgrepCode(Collector):
             relative, marks_here = marks(r)
             reason = marks_here.reason(r["start"]["line"])
             tally.suppressed += reason is not None
+            if reason is None and meta.get("not_for_security"):  # usedforsecurity=False: see source_code
+                reason = NOT_FOR_SECURITY
+                not_for_security += 1
             out.append(Observation(
                 collector=self.name, target=target, location=f"{relative}:{r['start']['line']}",
                 algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
@@ -248,6 +259,9 @@ class SemgrepCode(Collector):
             "Shows what code could use, not what runs in production.",
             *tally.limitations(),
         ]
+        if not_for_security:
+            limitations.append(f"{not_for_security} MD5 or SHA-1 call(s) declared usedforsecurity=False were not "
+                               "counted as findings; the report lists each, with the reason.")
         if too_big:
             limitations.append(f"NOT SCANNED: {len(too_big)} file(s) in {LANGUAGES} over {MAX_BYTES} bytes were "
                                "skipped; cryptography in them is not in this report.")

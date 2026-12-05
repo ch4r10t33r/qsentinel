@@ -298,7 +298,12 @@ formats, only nginx's `$ssl_curve` records the key-exchange group.
 
 A real use that is not a security risk, such as SHA-1 for a non-security identifier, is not a
 description: leave it reported and let a reviewer dismiss it with `qsentinel decide`, which records
-who decided and why.
+who decided and why. The exception is a call that declares this itself. Python's `hashlib.md5(...)`
+and `hashlib.sha1(...)` with `usedforsecurity=False` (the same for `hashlib.new("md5"|"sha1", ...)`
+under Semgrep) state that the digest protects nothing, and FIPS builds require that keyword. Such calls
+are treated like a marker, with the reason `usedforsecurity=False`: they are not findings, they are
+listed in the coverage section, and they are counted in the collector's limitations. The keyword must be
+an argument of that call, on any of its lines; a call without it is still reported.
 
 ---
 
@@ -553,7 +558,8 @@ this rule still verify with `qsentinel unpack`, with a warning, so earlier evide
 > that client's collectors as `QSENTINEL_BUNDLE_KEY`. Collectors with a short key cannot ship until then.
 
 **Hashing.** Evidence files, bundles, the signed-off report, cache keys and prompts are hashed with SHA-256. SHA-1 is used only
-to derive short identifiers for findings and proposals, marked `usedforsecurity=False`. Reviewer rulings
+to derive short identifiers for findings and proposals, marked `usedforsecurity=False`, which qsentinel's own
+collectors list rather than report (see Markers). Reviewer rulings
 are recorded against those identifiers, so their values never change.
 
 **What qsentinel does not decide.**

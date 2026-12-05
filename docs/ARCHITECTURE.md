@@ -242,7 +242,11 @@ usage), not by line, because a `-begin` or `-file` marker adds a line above the 
 matches are not assets, so they are not in the CBOM. The reason is the one piece of
 source text copied into the evidence (5), because its author wrote it to be read there; it is cut at
 160 characters and escaped wherever it is rendered. A real use that is not a risk, such as SHA-1 for an
-identifier, is not a description and is left to a reviewer's ruling.
+identifier, is not a description and is left to a reviewer's ruling, unless the call itself says so: MD5 or
+SHA-1 with `usedforsecurity=False`, Python's declaration that a digest protects nothing (FIPS builds
+require it), is handled like a marker with that keyword as its reason. It is a claim in code like a
+marker, so it gets the same treatment: listed, not scored, and visible in the change history. The keyword
+must be an argument of that call (followed across lines, outside strings); a call without it is a finding.
 
 **13k. TLS set up in code is listed to confirm at run time, not scored.**
 Code that sets up TLS (Python's `ssl` and server settings, Go's `crypto/tls`, Node's `tls` and `https`,

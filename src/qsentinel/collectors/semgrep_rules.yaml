@@ -127,10 +127,28 @@ rules:
       - pattern-either:
           - pattern: hashlib.$ALG(...)
           - pattern: hashlib.new("$ALG", ...)
+      # Reported by py-hash-not-for-security instead: declared in the code not to protect anything.
+      - pattern-not: hashlib.md5(..., usedforsecurity=False, ...)
+      - pattern-not: hashlib.sha1(..., usedforsecurity=False, ...)
+      - pattern-not: hashlib.new("=~/(?i)^(md5|sha-?1)$/", ..., usedforsecurity=False, ...)
       - metavariable-regex:
           metavariable: $ALG
           regex: (?i)^(md5|sha-?1|sha-?224|sha-?256|sha-?384|sha-?512|sha3[_-](256|384|512)|blake2[bs])$
     metadata: {qsentinel: {algorithm: $ALG, usage: hash, parse: lower}}
+  # MD5 or SHA-1 with usedforsecurity=False (an identifier, a cache key): the code's own claim, so not a
+  # finding but listed in the report with the reason, like a describes-crypto marker. See source_code.
+  - id: py-hash-not-for-security
+    languages: [python]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.$ALG(..., usedforsecurity=False, ...)
+          - pattern: hashlib.new("$ALG", ..., usedforsecurity=False, ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i)^(md5|sha-?1)$
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash, parse: lower, not_for_security: true}}
   - id: py-aes
     languages: [python]
     severity: INFO

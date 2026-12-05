@@ -35,6 +35,8 @@ from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.agents.planner import propose_targets
 from qsentinel.collectors import tls_probe
+from qsentinel.collectors.semgrep import SemgrepCode
+from qsentinel.collectors.source_code import NOT_FOR_SECURITY, SourceCodeCollector
 from qsentinel.engine.inventory import build_inventory
 from qsentinel.knowledge import load_kb
 from qsentinel.manifest import Manifest
@@ -508,3 +510,69 @@ def test_ids_are_unchanged_and_hashed_as_ids_not_for_security(tmp_path, monkeypa
     assert findings == ["91bb030326c5", "da759987d8a7"]  # production, then the same in test code
     assert targets == ["69df2af447"]
     assert changes == ["9f144e684c"]
+
+
+# --- MD5 and SHA-1 declared not for security ---
+
+PACKAGE = Path(__file__).parent.parent / "src" / "qsentinel"
+ID_SITES = {"engine/inventory.py", "agents/planner.py", "agents/intel_analyst.py"}  # SHA-1 ids, see above
+HASHES = (
+    "import hashlib\n"
+    "a = hashlib.sha1(x)\n"  # 2: a plain call is still a finding
+    "b = hashlib.sha1(x, usedforsecurity=False)\n"  # 3
+    "c = hashlib.md5(\n    x,\n    usedforsecurity=False,\n)\n"  # 4: the keyword on a later line
+    "d = f(hashlib.sha1(x), usedforsecurity=False)\n"  # 8: another call's keyword is not this one's
+    "e = hashlib.sha1(')', usedforsecurity=False)\n"  # 9: a parenthesis inside a string
+    "g = hashlib.sha1(x, usedforsecurity=True)\n"  # 10
+    "h = hashlib.new('sha1', x, usedforsecurity=False)\n"  # 11: Semgrep only; source_code does not read new()
+)
+DECLARED, FLAGGED = {3, 4, 9}, {2, 8, 10}
+
+
+def _hash_lines(found) -> dict[int, str | None]:
+    """Line -> the reason it is not a finding (None: a finding), for MD5 and SHA-1 calls."""
+    return {int(o.location.rsplit(":", 1)[1]): o.suppressed for o in found
+            if o.algorithm_raw.lower() in ("md5", "sha1") and not o.in_comment}
+
+
+def test_source_code_reports_md5_and_sha1_unless_the_call_declares_them_not_for_security(tmp_path):
+    (tmp_path / "ids.py").write_text(HASHES)
+    found, limitations = SourceCodeCollector().collect(str(tmp_path), {})
+    lines = _hash_lines(found)
+    assert {n for n, why in lines.items() if why is None} == FLAGGED
+    assert {n for n, why in lines.items() if why == NOT_FOR_SECURITY} == DECLARED
+    assert any("3 MD5 or SHA-1 call(s) declared usedforsecurity=False" in text for text in limitations)
+
+
+SEMGREP = os.environ.get("QSENTINEL_SEMGREP") or shutil.which("semgrep")
+needs_semgrep = pytest.mark.skipif(not SEMGREP and not os.environ.get("QSENTINEL_REQUIRE_SEMGREP"),
+                                   reason="Semgrep not installed; set QSENTINEL_SEMGREP or install semgrep")
+
+
+@needs_semgrep
+def test_semgrep_reports_md5_and_sha1_unless_the_call_declares_them_not_for_security(tmp_path):
+    (tmp_path / "ids.py").write_text(HASHES)
+    found, _ = SemgrepCode().collect(str(tmp_path), {"semgrep": SEMGREP})
+    by_line: dict[int, list[str | None]] = {}
+    for o in found:
+        if o.algorithm_raw.lower() in ("md5", "sha1"):
+            by_line.setdefault(int(o.location.rsplit(":", 1)[1]), []).append(o.suppressed)
+    assert {n for n, whys in by_line.items() if None in whys} == FLAGGED
+    assert {n: whys for n, whys in by_line.items() if n not in FLAGGED} == \
+        {n: [NOT_FOR_SECURITY] for n in DECLARED | {11}}  # once each: not also as an ordinary hash
+
+
+@pytest.mark.parametrize("collectors", [["source_code"], pytest.param(["semgrep"], marks=needs_semgrep)])
+def test_a_self_scan_does_not_report_qsentinels_own_sha1_ids_as_findings(tmp_path, collectors):
+    """They hash ids, not secrets; they say so with usedforsecurity=False, and that is listed, not scored."""
+    targets = [{"collector": c, "target": str(PACKAGE)} for c in collectors]
+    run(tmp_path, [system(targets=targets)], scope_paths=(PACKAGE,))
+    out = tmp_path / "out"
+    assets = json.loads((out / "inventory.json").read_text())
+    at_sites = [(a["algorithm"], place) for a in assets for place in a["locations"]
+                if place.split(":")[0] in ID_SITES and a["algorithm"] in ("SHA-1", "MD5")]
+    assert at_sites == []
+    listed = {o["location"].split(":")[0] for c in json.loads((out / "coverage.json").read_text())
+              for o in c["suppressed"] if o["suppressed"].startswith("usedforsecurity=False")}
+    assert listed == ID_SITES
+    assert "declared not used for security" in (out / "report.md").read_text()

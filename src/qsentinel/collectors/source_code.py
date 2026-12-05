@@ -292,6 +292,47 @@ RULES: list[Rule | ListRule] = [
 ]
 
 
+# Python's hashlib takes usedforsecurity=False for a digest that protects nothing (an identifier, a cache
+# key); FIPS builds refuse MD5 and SHA-1 without it. That is a claim the code makes, like a describes-crypto
+# marker, so it is handled the same way: not a finding, but listed with this reason where a reviewer sees it.
+NOT_FOR_SECURITY = "usedforsecurity=False: the code declares this hash is not used for security"
+_DECLARABLE = re.compile(r"\bhashlib\.(?:md5|sha1)\s*\(")
+_KEYWORD = re.compile(r"\busedforsecurity\s*=\s*False\b")
+_CALL_LINES = 20  # how far a call's arguments are followed over later lines
+
+
+def declared_not_for_security(code: list[str], index: int, token: str) -> bool:
+    """Whether the hashlib.md5/sha1 call matched as ``token`` on ``code[index]`` passes usedforsecurity=False
+    as one of its own arguments, on any line up to its closing parenthesis. Strings are skipped, so a
+    parenthesis inside one does not end the call; anything the walk cannot follow counts as not declared,
+    so the hash stays a finding."""
+    start = code[index].find(token)
+    opened = _DECLARABLE.match(code[index], start) if start >= 0 else None
+    if opened is None:
+        return False
+    text = "\n".join([code[index][opened.end():], *code[index + 1:index + _CALL_LINES]])
+    depth, quote, i, top = 1, "", 0, []
+    while i < len(text) and depth:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 1:
+            top.append(c)
+        if depth == 1 and c in "([{)]}'\"" and not quote:
+            top.append(" ")  # keep tokens at the call's own level apart from nested ones
+        i += 1
+    return depth == 0 and _KEYWORD.search("".join(top)) is not None
+
+
 def scan_line(line: str, files: str = "code") -> list[Hit]:
     """Hits on one line of a "code" or "config" file, one per algorithm (the first rule wins)."""
     out: dict[str, Hit] = {}
@@ -341,7 +382,7 @@ class SourceCodeCollector(Collector):
         root = Path(target)
         exclude = frozenset(Path(p) for p in options.get("exclude", []))
         out: list[Observation] = []
-        skipped = unreadable = 0
+        skipped = unreadable = not_for_security = 0
         unread: Counter[str] = Counter()
         tally = markers.Tally()
         for path in iter_source_files(root, exclude, unread):
@@ -364,6 +405,7 @@ class SourceCodeCollector(Collector):
                               if marks.reason(lineno) is None)
             gunicorn = GUNICORN_CONFIG.search(path.name) is not None
             seen_context = openssl_conf = False
+            code = [line.code for line in lines]
             for lineno, line in enumerate(lines, 1):
                 reason = marks.reason(lineno)
                 if not seen_context and reason is None and SETS_OPENSSL_CONF.search(line.code):
@@ -389,6 +431,11 @@ class SourceCodeCollector(Collector):
                         guessed = guessed or not pins_groups
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
+                    why = None if in_comment else reason
+                    if why is None and kind == "code" and rule_id == "hash" \
+                            and declared_not_for_security(code, lineno - 1, token):
+                        why = NOT_FOR_SECURITY
+                        not_for_security += 1
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
@@ -397,7 +444,7 @@ class SourceCodeCollector(Collector):
                         confidence=Confidence.LOW if guessed or in_comment else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
                         evidence=f"rule:{rule_id} match:{token}", non_production=non_production,
-                        suppressed=None if in_comment else reason, in_comment=in_comment,
+                        suppressed=why, in_comment=in_comment,
                     ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",
@@ -418,6 +465,9 @@ class SourceCodeCollector(Collector):
             limitations.append(f"{skipped} file(s) over {MAX_BYTES} bytes were skipped.")
         if unreadable:
             limitations.append(f"{unreadable} PEM certificate(s) or public key(s) could not be parsed.")
+        if not_for_security:
+            limitations.append(f"{not_for_security} MD5 or SHA-1 call(s) declared usedforsecurity=False were not "
+                               "counted as findings; the report lists each, with the reason.")
         return out, limitations
 
     def _pem(self, target: str, relative: Path, text: str) -> tuple[list[Observation], int]:

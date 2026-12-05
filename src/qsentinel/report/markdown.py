@@ -435,9 +435,10 @@ def _described(coverage: list[Coverage]) -> list[str]:
         out += ["Mentioned in a comment or docstring, not used: these are not findings and do not count towards "
                 "the score. A line misread as a comment would show here:", _not_use(mentioned, "")]
     if marked:
-        out += ["Marked as describing cryptography rather than using it. A `qsentinel: describes-crypto` marker "
-                "in the code says why; these are not findings and do not count towards the score. Check each "
-                "reason holds:", _not_use(marked, "Reason given")]
+        out += ["Marked as describing cryptography rather than using it, by a `qsentinel: describes-crypto` marker, "
+                "or declared not used for security, by `usedforsecurity=False` on an MD5 or SHA-1 call. The code "
+                "says why; these are not findings and do not count towards the score. Check each reason holds:",
+                _not_use(marked, "Reason given")]
     return out
 
 
