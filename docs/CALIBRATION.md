@@ -1,0 +1,144 @@
+# Profile calibration
+
+Status: **2026.12.1, approved 2026-12-05** (issue #20, PR #38). `default.yaml` is not calibrated: its numbers
+remain planning assumptions.
+
+Each value in `profiles/financial_services.yaml` and `profiles/telecom.yaml` has a `sources` entry, labelled:
+
+- **Fact**: the number is taken from the cited document.
+- **Judgment**: the number is a practice decision informed by the cited documents.
+
+`tests/test_calibration.py` fails if a value has no source, or if a value changes while its source text stays
+the same.
+
+Every citation below was checked on 2026-12-05 against the publisher's own page or PDF, unless the
+"Checked" column says otherwise.
+
+## What changed from the first draft
+
+| Value | financial_services | telecom |
+|---|---|---|
+| `crqc_horizon_year` | 2035 → **2033** | 2035 → **2033** |
+| `migration_years.default` | 4 → **5** | 5 (kept) |
+| `migration_years.vendor_managed` | 6 → **8** | 8 → **10** |
+| `confidentiality_years.internal` | 5 → **7** | 3 (kept) |
+| `confidentiality_years.confidential` | 10 (kept) | 7 → **10** |
+| `confidentiality_years.restricted` | 25 (kept) | 15 → **20** |
+| `weights` | kept, still unsourced judgment | kept, still unsourced judgment |
+| milestones, rubric | kept (NCSC) | kept (NCSC) |
+
+`default.yaml` is unchanged.
+
+### Effect on scores
+
+All effects are computed for an assessment run in 2026. The time left before a quantum computer falls from 9
+years to 7, so:
+
+- **More data becomes harvest-exposed (Mosca's inequality).** `internal` data on systems that are not
+  vendor-managed was not exposed before. It is now exposed in both profiles: financial services 7 + 5 > 7,
+  telecom 3 + 5 > 7.
+- **Signatures score higher.** Signature urgency is migration time ÷ time left:
+  - financial services: 0.44 → 0.71 in-house, 0.67 → 1.0 vendor-managed;
+  - telecom: 0.56 → 0.71 in-house, 0.89 → 1.0 vendor-managed.
+- **The urgency term no longer separates data findings.** With 7 years left, urgency is already at its cap of
+  1.0 for every confidentiality class above `public`. Those findings are then told apart only by the base
+  and criticality terms. The weights were kept knowing this.
+
+## Evidence
+
+### Quantum computer horizon (both profiles)
+
+| Source | Date | Figure |
+|---|---|---|
+| GRI / evolutionQ, Quantum Threat Timeline Report 2025 | 9 Mar 2026 | 28–49% chance of a CRQC within 10 years (2024 edition: 14–34%); 51–70% within 15 years |
+| UK NCSC, Timelines for migration to PQC | 20 Mar 2025 | 2028 discovery and plan; 2031 priority migrations; 2035 complete |
+| NIST IR 8547 (final) | Oct 2026 | RSA and ECC at 112 bits of security or more: deprecated after 2030, disallowed after 2035 |
+| US Executive Order 14412 | 22 Jun 2026 | High-value assets and high-impact systems: PQC key establishment by 31 Dec 2030, signatures by 31 Dec 2031. National security systems are excluded; contractors must comply by 2030 through the FAR. |
+| NSA, CNSA 2.0 and Quantum Computing FAQ, v2.2 | Oct 2026 | Required in new national security system acquisitions from 1 Jan 2027; equipment that cannot support it phased out by 31 Dec 2030; mandated by 31 Dec 2031; NSM-10 goal of 2035. This replaces the 2022 per-category table, including its 2033 "exclusive use" dates. |
+| EU NIS Cooperation Group, Coordinated Implementation Roadmap (v1.1) | 11 Jun 2025, published 23 Jun 2025 | First steps by end 2026; high-risk use cases by end 2030; medium-risk by 2035. High risk is defined by criteria, such as confidentiality needed for 10+ years. No sector, including finance, is named. |
+| Gidney, arXiv 2505.15917 | May 2025 | RSA-2048 with under 1M noisy qubits in under a week |
+| Webster et al., "Pinnacle", arXiv 2602.11457 | Feb 2026 | RSA-2048 with under 100,000 physical qubits (QLDPC codes, 10⁻³ error) |
+| Babbush et al. (Google), arXiv 2603.28846 | Mar 2026 | ECC-256 with under 500,000 physical qubits |
+
+**Decision: 2033.** Reasons:
+
+- 2035 is now close to even odds in the expert survey.
+- Every binding deadline for these sectors falls between 2030 and 2035.
+- Resource estimates fell roughly tenfold in 2025–26.
+
+Use 2030 as a stress case for long-lived data.
+
+### financial_services
+
+| Source | Figure | Used for |
+|---|---|---|
+| FCA Handbook SYSC 9.1.2R | MiFID business records kept for at least 5 years | internal |
+| FCA Handbook SYSC 10A.1.14R(2) | Call and electronic-communication recordings: 5 years, up to 7 where the FCA requests | internal |
+| Europol, PQC prioritisation in financial services (2026) | Customer data retained 7 years in some jurisdictions | internal |
+| Money Laundering Regulations 2017, reg 40(3)–(4) | 5 years after the relationship ends; transaction records need not be kept more than 10 years | confidential |
+| Limitation Act 1980 s14B | 15-year longstop for latent damage | confidential (upper bound) |
+| FCA Handbook COBS 9.5.2R | Pension transfer, conversion and opt-out records kept indefinitely; life and pension records 5 years | restricted |
+| G7 Cyber Expert Group, PQC roadmap for the financial sector (13 Jan 2026) | Critical systems migrated 2030–32; 2035 overall | migration |
+| BoE / PRA / FCA, Effective practices: quantum computing (19 Nov 2026) | Para 3.1: a "multi-year programme of work across the firm and its third parties"; not a formal expectation | vendor_managed |
+| FS-ISAC, The Timeline for PQC Migration (25 Sep 2025) | Investment cycles can be several years long; influence vendors' roadmaps; exit by 2035. No migration duration given. | vendor_managed |
+| DORA RTS (EU) 2024/1774, Art 6(4) and Art 7 | Update cryptography on the basis of developments in cryptanalysis; key and certificate register | regulatory context |
+
+Notes:
+
+- **`internal` = 7 is a judgment, not a fact.** The FCA's 7-year period applies only to communication
+  recordings; the general MiFID rule is 5 years. 7 was chosen to cover recordings, the longest routine case.
+  If recordings are classed as `confidential` at the client, 5 is the sourced value.
+- **Not taken from the publisher's page:** the BoE quote was read through a fetch tool's summary of the page,
+  not directly.
+- **Insurers and pension providers** may justify `restricted` = 40, based on lifetime annuities and the
+  repealed 40-year employers' liability rule. That belongs in a client profile.
+
+### telecom
+
+| Source | Figure | Used for |
+|---|---|---|
+| Investigatory Powers Act 2016 s.87(3) | Retention notices may not require data to be kept more than 12 months. This is the original 2016 text; the 2024 amendments, in force 14 Oct 2024, added review and lapse rules. | internal |
+| GSMA PQ.03 v2.0 (4 Oct 2024), s5.7.9 | Firmware update use case time scale could be up to 15–20 years | restricted |
+| GSMA PQ.03 v2.0, s5.13.1 | Customer personal data must be protected with quantum-safe encryption given its lifetime (no number of years given) | confidential |
+| Telecommunications Security Code of Practice v1.1 (Jul 2026), para 3.13 | A compromised SIM key (K/Ki) lets user traffic be decrypted. Para 3.27 is the only mention of quantum. No PQC deadline anywhere. | restricted |
+| GSMA PQTN Crypto Migration Roadmap (MWC26 Doha roundtable deck, Nov 2026) | Five steps; priority systems 2030, complete 2035. The dates are summarised from the NSA, NCSC and EU roadmaps. This is a slide deck, not a GSMA publication. | horizon (corroboration only) |
+| 3GPP TR 33.703 v20.1.0 (Sep 2026), "Study on transitioning to PQC in 3GPP" | SUCI calculation is a key issue, with candidate solutions using PQC, hybrid or both; not yet standardised | vendor_managed |
+| NCSC, Timelines for migration to PQC | Phases of 2–3 years each; users of commodity platforms get PQC through their suppliers | migration |
+
+Notes:
+
+- **`restricted` = 20** rests on GSMA PQ.03 §5.7.9 plus judgment. No primary source was found for SIM keys
+  staying in use for over 10 years, so keeping 15 is also defensible.
+- **Not taken from the publisher's page:** the Code of Practice issue date (14 Jul 2026) comes from a
+  search-result summary of the gov.uk page. The PDF cover itself reads "July 2026".
+
+### Rubric thresholds and weights
+
+No published model was found that gives a percentage threshold for a readiness level. That includes:
+
+- NCSC;
+- the Dutch PQC Migration Handbook (2nd edition, Dec 2024);
+- the MITRE PQC Coalition roadmap (May 2025);
+- NIST SP 1800-38 (still draft);
+- ETSI TR 103 619;
+- the PKI Consortium maturity model (draft, Oct 2025);
+- the ASD, Canadian and EU roadmaps.
+
+The thresholds `[0.25, 0.5, 0.75, 1.0]` and the scoring weights therefore stay a practice judgment. They
+should be recorded with who signed them off, and fitted against completed engagements once there are enough.
+Do not present them as externally sourced.
+
+## Sign-off
+
+Approved 2026-12-05 in review of PR #38, with these decisions:
+
+- **Horizon:** 2033 for both profiles.
+- **Financial services `internal`:** 7, to cover communication recordings.
+- **Telecom `restricted`:** 20.
+- **Weights and rubric thresholds:** kept unchanged, as practice judgment.
+
+Recalibrate when any of the following happens:
+- a cited source is revised (for example the GRI survey, NSA CNSA 2.0 or the NCSC timelines);
+- enough engagements are signed off to fit the weights.
+
+Bump the version, update each affected `sources` entry, then update the pins in `tests/test_calibration.py`.

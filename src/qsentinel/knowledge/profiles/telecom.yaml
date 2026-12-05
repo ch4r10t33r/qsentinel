@@ -1,9 +1,13 @@
 name: telecom
 description: Operators and utilities. Long-lived network equipment makes migration slow and vendor-bound.
 
-crqc_horizon_year: 2035
-migration_years: {default: 5, vendor_managed: 8}
-confidentiality_years: {public: 0, internal: 3, confidential: 7, restricted: 15}
+# Calibration 2026.12.1, researched and approved 2026-12-05 (issue #20).
+# Every value below has an entry in `sources`. Fact = taken from the cited document. Judgment = a practice
+# decision informed by it. docs/CALIBRATION.md gives the evidence and how confident each citation is.
+
+crqc_horizon_year: 2033
+migration_years: {default: 5, vendor_managed: 10}
+confidentiality_years: {public: 0, internal: 3, confidential: 10, restricted: 20}
 weights: {base: 0.4, criticality: 0.35, urgency: 0.25}
 
 # true only where CNSA 2.0 applies: AES-128 and SHA-256 then count as findings.
@@ -13,3 +17,35 @@ milestones:
   - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
   - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}
   - {year: "2035", source: UK NCSC, target: Complete migration to post-quantum cryptography}
+
+sources:
+  crqc_horizon_year: >-
+    Judgment. GRI/evolutionQ Quantum Threat Timeline Report 2025 (Mar 2026): 28-49% chance of a CRQC within
+    10 years. EU roadmap (Jun 2025) high-risk use cases by end 2030; NSA CNSA 2.0 FAQ v2.2 (Oct 2026) phase
+    out non-compliant equipment by 2030, mandated by 2031; NCSC and NIST IR 8547 (Oct 2026) by 2035. The
+    GSMA PQTN roadmap (MWC26 Doha deck, Nov 2026) adopts the same 2030/2035 dates.
+  migration_years.default: >-
+    Judgment, per system. NCSC (Mar 2025): early phases about 2-3 years each, highest-priority migrations by
+    2031, which is about 5 years from a 2026 start.
+  migration_years.vendor_managed: >-
+    Judgment, per system. Standard PQC for subscriber identity (SUCI) waits for 3GPP Rel-20 or later
+    (TR 33.703). NCSC: users of commodity platforms get PQC through suppliers, and 10 years lets the
+    ecosystem mature. Government roadmaps complete by 2035.
+  confidentiality_years.public: Fact. Public data needs no confidentiality.
+  confidentiality_years.internal: >-
+    Judgment. Investigatory Powers Act 2016 s.87(3): a retention notice may not require data to be kept
+    more than 12 months. 3 years keeps the first draft's margin above that.
+  confidentiality_years.confidential: >-
+    Judgment. Network topology and customer personal data outlive retention periods; GSMA PQ.03 v2.0
+    (Oct 2024) s5.13.1: given the lifetime of customer personal data its encryption must be quantum safe.
+  confidentiality_years.restricted: >-
+    Judgment. GSMA PQ.03 v2.0 s5.7.9: the firmware update use case time scale could be up to 15-20 years.
+    Telecommunications Security Code of Practice v1.1 (Jul 2026) para 3.13: a compromised SIM key (K/Ki)
+    lets user traffic be decrypted. SIM key lifetimes of over 10 years are not confirmed by a primary source;
+    20 kept at sign-off.
+  weights: >-
+    Judgment, kept unchanged at the 2026.12.1 sign-off. No external source sets them. To be refitted against
+    signed-off engagements.
+  milestones: Fact. UK NCSC, Timelines for migration to post-quantum cryptography (20 Mar 2025).
+  rubric: >-
+    Judgment. No profile overrides; the shared rubric thresholds have no external basis (docs/CALIBRATION.md).

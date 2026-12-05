@@ -98,6 +98,8 @@ class Profile(BaseModel):
     cnsa_alignment: bool = False
     # Per-vertical calibration of the readiness rubric, keyed by dimension id.
     rubric: dict[str, DimensionOverride] = {}
+    # Where each value comes from, keyed by field name or `field.key` (for example `migration_years.default`).
+    sources: dict[str, str] = {}
 
 
 class Dimension(BaseModel):

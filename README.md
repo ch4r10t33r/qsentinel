@@ -191,7 +191,7 @@ One YAML file per engagement. [examples/engagement.yaml](examples/engagement.yam
 |---|---|---|
 | `client_id` | yes | Name used in the report and CBOM |
 | `authorized_by` | yes | Who authorised the scan; printed in the report |
-| `profile` | no | `default`, `financial_services`, `telecom`, or a path to your own profile YAML (planning horizon, migration years, data lifetimes, weights) |
+| `profile` | no | `default`, `financial_services`, `telecom`, or a path to your own profile YAML (planning horizon, migration years, data lifetimes, weights). `financial_services` and `telecom` are calibrated with a cited source for every value ([CALIBRATION.md](docs/CALIBRATION.md)); `default` is uncalibrated |
 | `scope.hosts`, `scope.paths` | no | Allow-list. A target outside it is reported as not scanned and never touched |
 | `systems` | yes | The systems to assess (below) |
 | `not_applicable` | no | Coverage areas the estate does not have, each with the reason, e.g. `dnssec: No signed zones` |
@@ -397,6 +397,19 @@ guidance; and an appendix listing every location of every finding.
   or vendor. The report groups findings by route, cheapest first.
 
 The report prints its scoring formula, the profile's weights and the priority bands.
+
+**Calibrated profiles (2026.12.1).** `financial_services` and `telecom` plan for a cryptographically relevant
+quantum computer by **2033**. Their migration years and data lifetimes come from regulator, standards-body
+and survey sources, recorded per value in the profile's `sources` and set out in
+[docs/CALIBRATION.md](docs/CALIBRATION.md). Their score weights and the rubric thresholds remain practice
+judgment: no external source sets them. `tests/test_calibration.py` fails if a value changes while its
+source stays the same.
+
+| Profile | Horizon | Migration years (in-house / vendor-managed) | Data lifetime in years (internal / confidential / restricted) |
+|---|---|---|---|
+| `financial_services` | 2033 | 5 / 8 | 7 / 10 / 25 |
+| `telecom` | 2033 | 5 / 10 | 3 / 10 / 20 |
+| `default` (uncalibrated) | 2035 | 3 / 5 | 3 / 7 / 15 |
 
 ---
 
