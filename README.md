@@ -150,7 +150,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
-| `backlog <dir> -o <file> [--format csv\|json]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first and cheapest route first at equal urgency, with every location. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. The CSV imports into Jira or Azure DevOps |
+| `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Each item lists its locations up to about 20,000 characters, then points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
 
 ### Moving evidence
 
