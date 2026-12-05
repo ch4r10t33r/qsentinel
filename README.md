@@ -161,6 +161,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 |---|---|
 | `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
 | `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it; refuses a bundle that does not match |
+| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
 
 ### Guidance intelligence
 

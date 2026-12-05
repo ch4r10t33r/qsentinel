@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from . import __version__, bundle, history, intel, pipeline, review
+from . import __version__, bundle, history, intake, intel, pipeline, review
 from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
@@ -19,6 +19,7 @@ KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
     "proposals.json", "decisions.jsonl", "run.json", "inventory.json", "dependencies.json", "cbom.json", "report.md",
+    "collect_agent_log.jsonl", "intake_state.json",
 }
 
 
@@ -91,6 +92,16 @@ def main() -> None:
     p = sub.add_parser("dashboard", help="write a self-contained HTML dashboard of every recorded assessment")
     p.add_argument("out", type=Path)
     p.add_argument("-o", "--file", type=Path, required=True)
+    p = sub.add_parser("intake", help="receive signed evidence bundles from scheduled collectors")
+    p.add_argument("--root", type=Path, required=True, help="directory holding one engagement directory per client")
+    p.add_argument("--keys", type=Path, required=True, help="YAML mapping each client_id to its bundle key")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8443)
+    p.add_argument("--cert", type=Path, help="TLS certificate chain (PEM)")
+    p.add_argument("--key", type=Path, help="TLS private key (PEM)")
+    p.add_argument("--assess", action="store_true", help="assess each engagement as its bundle arrives")
+    p.add_argument("--allow-llm", action="store_true",
+                   help="with --assess, let a delivered manifest's llm settings call a model on your credentials")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -238,6 +249,13 @@ def _dispatch(args) -> None:
         except OSError as exc:
             raise ValueError(f"cannot write {args.file}: {exc}") from exc
         print(f"dashboard: {args.file}")
+
+    elif args.command == "intake":
+        if bool(args.cert) != bool(args.key):
+            raise ValueError("--cert and --key go together")
+        intake.serve(args.root, intake.load_keys(args.keys), args.host, args.port, args.cert, args.key,
+                     on_received=(lambda d: print(f"report: {pipeline.assess(d, allow_llm=args.allow_llm)}"))
+                     if args.assess else None)
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)

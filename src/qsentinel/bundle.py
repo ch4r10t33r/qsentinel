@@ -7,21 +7,26 @@ index is authenticated, so a bundle altered in transit is refused.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import io
 import json
 import tarfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from . import __version__
 
 REQUIRED = ["manifest.yaml", "observations.jsonl", "coverage.json"]
 OPTIONAL = ["agent_log.jsonl"]
 INDEX = "bundle.json"
+INDEX_LIMIT = 1024 * 1024  # what may be inflated before the signature is checked
 
 
 def _mac(index: dict, key: str) -> str:
@@ -33,7 +38,7 @@ def pack(out: Path, dest: Path, key: str | None = None) -> Path:
     names = REQUIRED + [n for n in OPTIONAL if (out / n).exists()]
     index = {
         "tool_version": __version__,
-        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="microseconds"),  # orders deliveries: see intake
         "files": {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in names},
     }
     envelope = json.dumps({"index": index, "hmac": _mac(index, key) if key else None}).encode()
@@ -46,31 +51,76 @@ def pack(out: Path, dest: Path, key: str | None = None) -> Path:
     return Path(dest)
 
 
+class _Capped:
+    """The inflated stream, refusing to yield more than ``limit`` bytes: a small gzip can expand without bound."""
+
+    def __init__(self, raw: gzip.GzipFile, limit: int) -> None:
+        self.raw, self.limit = raw, limit
+
+    def read(self, n: int = -1) -> bytes:
+        want = self.limit + 1 if n < 0 else min(n, self.limit + 1)
+        data = self.raw.read(want)
+        if len(data) > self.limit:
+            raise ValueError("bundle expands beyond its size limit")
+        self.limit -= len(data)
+        return data
+
+
+def verify(src: Path | BinaryIO, key: str | None = None, limit: int | None = None) -> tuple[dict, dict[str, bytes]]:
+    """Read and verify a bundle without writing anything; return its index and file contents.
+
+    The archive is read as a stream and the index must come first (``pack`` puts it there), so the
+    signature is checked before any evidence is inflated. ``limit`` caps the inflated size after that.
+    Raises ValueError if anything does not check out.
+    """
+    with gzip.open(src, "rb") as raw:
+        capped = _Capped(raw, INDEX_LIMIT)
+        try:
+            with tarfile.open(fileobj=capped, mode="r|") as tar:  # type: ignore[call-overload]
+                return _read(tar, capped, key, limit)
+        except (tarfile.TarError, OSError, EOFError, KeyError, TypeError, UnicodeDecodeError) as exc:
+            raise ValueError(f"bundle is not a valid archive: {type(exc).__name__}") from None
+
+
+def _read(tar: tarfile.TarFile, capped: _Capped, key: str | None, limit: int | None) -> tuple[dict, dict[str, bytes]]:
+    def read(member: tarfile.TarInfo | None, name: str) -> bytes:
+        # Only regular files with known names are read, so a crafted archive cannot point elsewhere.
+        if member is None or member.name != name or not member.isfile():
+            raise ValueError(f"bundle is missing {name} or holds something else in its place")
+        f = tar.extractfile(member)
+        assert f is not None  # a regular file always has data
+        return f.read()
+
+    envelope = json.loads(read(tar.next(), INDEX))
+    index = envelope["index"]
+    if key and not hmac.compare_digest(envelope.get("hmac") or "", _mac(index, key)):
+        raise ValueError("bundle signature does not match: wrong key, or the bundle was altered")
+    unexpected = set(index["files"]) - set(REQUIRED + OPTIONAL)
+    missing = set(REQUIRED) - set(index["files"])
+    if unexpected or missing:
+        raise ValueError(f"bundle index is not valid (unexpected: {sorted(unexpected)}, missing: {sorted(missing)})")
+    remaining = limit if limit is not None else 1 << 62
+    capped.limit = remaining  # bounds headers too; the stream may already hold a little read-ahead
+    contents: dict[str, bytes] = {}
+    while (member := tar.next()) is not None:  # not `for`: that would start again at the index
+        if member.name not in index["files"] or member.name in contents:
+            raise ValueError(f"bundle holds {member.name!r}, which its index does not list once")
+        remaining -= member.size
+        if remaining < 0:
+            raise ValueError("bundle expands beyond its size limit")
+        contents[member.name] = read(member, member.name)
+    for name in index["files"]:
+        data = contents.get(name)
+        if data is None:
+            raise ValueError(f"bundle is missing {name}")
+        if hashlib.sha256(data).hexdigest() != index["files"][name]:
+            raise ValueError(f"{name} does not match its recorded hash: the bundle was altered")
+    return index, contents
+
+
 def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
     """Verify and extract a bundle. Raises ValueError if anything does not check out."""
-    with tarfile.open(src, "r:gz") as tar:
-        def read(name: str) -> bytes:
-            try:
-                member = tar.extractfile(name)
-            except KeyError:
-                member = None
-            if member is None:
-                raise ValueError(f"bundle is missing {name}")
-            return member.read()
-
-        envelope = json.loads(read(INDEX))
-        index = envelope["index"]
-        if key and not hmac.compare_digest(envelope.get("hmac") or "", _mac(index, key)):
-            raise ValueError("bundle signature does not match: wrong key, or the bundle was altered")
-        # Only known file names are ever written, so a crafted archive cannot place files elsewhere.
-        unexpected = set(index["files"]) - set(REQUIRED + OPTIONAL)
-        missing = set(REQUIRED) - set(index["files"])
-        if unexpected or missing:
-            raise ValueError(f"bundle index is not valid (unexpected: {sorted(unexpected)}, missing: {sorted(missing)})")
-        contents = {name: read(name) for name in index["files"]}
-        for name, data in contents.items():
-            if hashlib.sha256(data).hexdigest() != index["files"][name]:
-                raise ValueError(f"{name} does not match its recorded hash: the bundle was altered")
+    _, contents = verify(src, key)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     for name, data in contents.items():
@@ -78,13 +128,23 @@ def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
     return sorted(contents)
 
 
-def ship(bundle: Path, url: str) -> None:
-    """Upload with an HTTP PUT. HTTPS only, except to localhost for testing."""
+def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> None:
+    """Upload with an HTTP PUT. HTTPS only, except to localhost for testing.
+
+    A 503 (the intake is busy with this engagement) is retried after its Retry-After. Sending the same
+    bundle again is safe: the intake answers 200 for the bundle it last accepted.
+    """
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
         raise ValueError("refusing to ship evidence over an unencrypted connection")
-    request = urllib.request.Request(
-        url, data=Path(bundle).read_bytes(), method="PUT", headers={"Content-Type": "application/gzip"}
-    )
-    with urllib.request.urlopen(request, timeout=120):
-        pass
+    data = Path(bundle).read_bytes()
+    for attempt in range(attempts):
+        request = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": "application/gzip"})
+        try:
+            with urllib.request.urlopen(request, timeout=120):
+                return
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503 or attempt == attempts - 1:
+                raise
+            wait = exc.headers.get("Retry-After", "")
+            time.sleep(min(float(wait) if wait.isdigit() else 30, max_wait))
