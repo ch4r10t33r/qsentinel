@@ -115,6 +115,14 @@ def test_a_runtime_contributes_its_default_tls_key_exchange(tmp_path, go, algori
     assert algorithm in found and (found[algorithm]["risk_score"] == 0) is score_zero
 
 
+@pytest.mark.parametrize("node,hybrid", [("22.19.0", False), ("22.20.0", True), ("23.11.0", False), ("24.4.1", False),
+                                         ("24.5.0", True), ("26.1.0", True)])
+def test_a_tls_default_that_shipped_on_two_release_lines_counts_on_each(tmp_path, node, hybrid):
+    """Node 22.20.0 and 24.5.0 both bundle OpenSSL 3.5: calling 22.20 classical would overstate a client's exposure."""
+    out = dep_run(tmp_path, {"Dockerfile": f"FROM node:{node}-alpine\nRUN npm ci\n"})
+    assert ("X25519MLKEM768" in {a["algorithm"] for a in assets(out)}) is hybrid
+
+
 def test_a_floating_image_tag_is_told_to_require_the_version_not_to_upgrade(tmp_path):
     """node:24 may already be 24.7 or later; the right instruction is to pin the floor, not to upgrade."""
     out = dep_run(tmp_path, {"Dockerfile": "FROM node:24-alpine\nRUN npm ci\n"})

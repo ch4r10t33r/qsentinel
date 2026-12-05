@@ -9,7 +9,8 @@
 # pq          null: post-quantum support not yet researched (reported as unknown, never as absent)
 #             {none: true}: researched, no version offers it
 #             {from, algorithms}: the first version offering them
-#             tls_default_from: for runtimes, the first version whose TLS uses hybrid ML-KEM by default
+#             tls_default_from: for runtimes, the first version whose TLS uses hybrid ML-KEM by default;
+#               a list gives one floor per release line when it shipped on several
 # pq_native   the library is itself post-quantum
 # verified    true only when every version above was read in the cited primary source
 #
@@ -32,17 +33,18 @@ libraries:
     ecosystem: runtime
     packages: [node]
     provides: []
-    pq: {from: "24.7.0", algorithms: [ML-KEM, ML-DSA], tls_default_from: "24.5.0"}
+    pq: {from: "24.7.0", algorithms: [ML-KEM, ML-DSA], tls_default_from: ["22.20.0", "24.5.0"]}
     sources: [https://nodejs.org/en/blog/release/v24.7.0,
               https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md,
               https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V22.md,
-              https://github.com/nodejs/node/blob/v24.5.0/src/crypto/crypto_context.cc]
+              https://github.com/nodejs/node/blob/v24.5.0/src/crypto/crypto_context.cc,
+              https://github.com/nodejs/node/blob/v22.20.0/src/crypto/crypto_context.cc]
     verified: true
     notes: >-
       24.7.0 adds ML-KEM (crypto.encapsulate) and ML-DSA to node:crypto and WebCrypto. Official builds
       bundle OpenSSL 3.5.1 from 24.5.0 and OpenSSL 3.5.2 from 22.20.0; with the default ecdhCurve
-      'auto' Node keeps OpenSSL's default groups, so TLS offers X25519MLKEM768. 22.20.0+ therefore has
-      hybrid TLS too but is not marked here (one threshold per runtime). Node 22.x node:crypto has no
+      'auto' Node keeps OpenSSL's default groups, so TLS offers X25519MLKEM768 on both lines. Node 23.x
+      is not marked (its bundled OpenSSL was not read). Node 22.x node:crypto has no
       ML-KEM or ML-DSA (none in the 22.x changelog). Builds linked to a system OpenSSL follow that OpenSSL.
   - name: Go
     ecosystem: runtime
