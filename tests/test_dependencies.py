@@ -66,9 +66,23 @@ def test_the_action_depends_on_whether_the_version_in_use_has_post_quantum_algor
 
 def test_unresearched_libraries_are_unknown_never_reported_as_lacking_support(tmp_path):
     """Saying a library has no post-quantum version, without a source, would send a client to replace it needlessly."""
-    out = dep_run(tmp_path, {"requirements.txt": "pyjwt==2.10.0\n"})
-    found = deps(out)["pyjwt"]
+    out = dep_run(tmp_path, {"requirements.txt": "pyopenssl==26.5.1\n"})
+    found = deps(out)["pyopenssl"]
     assert found["status"] == "unknown" and "not yet established" in found["action"]
+
+
+def test_a_library_researched_to_have_no_post_quantum_version_is_told_what_to_move_to(tmp_path):
+    """Once the source shows no release offers it, upgrading cannot help: the client must replace the library."""
+    out = dep_run(tmp_path, {"requirements.txt": "pynacl==1.6.2\n"})
+    found = deps(out)["pynacl"]
+    assert found["status"] == "no_support" and "replace it with cryptography 48.0.0" in found["action"]
+
+
+def test_every_claim_that_a_library_lacks_post_quantum_support_cites_a_source():
+    """A "replace it" instruction without a source would send a client to rewrite code needlessly."""
+    for lib in load_libraries().libraries:
+        if lib.pq and lib.pq.none:
+            assert lib.sources and lib.verified, lib.name
 
 
 def test_every_version_claim_in_the_library_knowledge_base_cites_a_source():
