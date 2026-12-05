@@ -1,0 +1,251 @@
+# Semgrep rules for the `semgrep` collector: cryptographic calls in code.
+#
+# Each rule's metadata.qsentinel says what a match means:
+#   algorithm   the algorithm, or "$VAR" to take it from a metavariable (normalised in semgrep.py)
+#   usage       key_exchange, signature, encryption, hash or unknown
+#   bits        optional "$VAR" holding a key size or a curve name such as SECP384R1 or P256
+#   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher)
+#   sizes       optional: key sizes to try for $BITS. The collector adds one copy of the rule per size
+#               with the number written in; Semgrep's constant propagation then matches a size held in
+#               a variable or constant, which a message cannot report.
+# Semgrep's JSON no longer reports metavariables, so a rule that reads one puts it in its message as
+# value=$VAR, which Semgrep fills in. Evidence records the rule id only, never the matched source.
+rules:
+  # ---------------- Python: cryptography, PyCryptodome, hashlib ----------------
+  - id: py-rsa-keygen
+    languages: [python]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key(..., key_size=$BITS, ...)
+      - pattern: Crypto.PublicKey.RSA.generate($BITS, ...)
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: py-rsa-pss
+    languages: [python]
+    severity: INFO
+    message: RSA signature padding
+    pattern-either:
+      - pattern: cryptography.hazmat.primitives.asymmetric.padding.PSS(...)
+      - pattern: $KEY.sign($DATA, cryptography.hazmat.primitives.asymmetric.padding.PKCS1v15(), ...)
+    metadata: {qsentinel: {algorithm: RSA, usage: signature}}
+  - id: py-rsa-oaep
+    languages: [python]
+    severity: INFO
+    message: RSA encryption padding
+    pattern: cryptography.hazmat.primitives.asymmetric.padding.OAEP(...)
+    metadata: {qsentinel: {algorithm: RSA, usage: encryption}}
+  - id: py-ec-keygen
+    languages: [python]
+    severity: INFO
+    message: value=$CURVE
+    pattern: cryptography.hazmat.primitives.asymmetric.ec.generate_private_key($CURVE, ...)
+    metadata: {qsentinel: {algorithm: ECC, usage: unknown, bits: $CURVE}}
+  - id: py-ecdsa
+    languages: [python]
+    severity: INFO
+    message: ECDSA
+    pattern: cryptography.hazmat.primitives.asymmetric.ec.ECDSA(...)
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature}}
+  - id: py-ecdh
+    languages: [python]
+    severity: INFO
+    message: ECDH
+    pattern: cryptography.hazmat.primitives.asymmetric.ec.ECDH()
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange}}
+  - id: py-ed25519
+    languages: [python]
+    severity: INFO
+    message: Ed25519
+    pattern: cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.generate()
+    metadata: {qsentinel: {algorithm: Ed25519, usage: signature}}
+  - id: py-x25519
+    languages: [python]
+    severity: INFO
+    message: X25519
+    pattern: cryptography.hazmat.primitives.asymmetric.x25519.X25519PrivateKey.generate()
+    metadata: {qsentinel: {algorithm: X25519, usage: key_exchange}}
+  - id: py-hash
+    languages: [python]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.$ALG(...)
+          - pattern: hashlib.new("$ALG", ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: ^(md5|sha1|sha224|sha256|sha384|sha512|sha3_256|sha3_384|sha3_512|blake2b|blake2s)$
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+  - id: py-aes
+    languages: [python]
+    severity: INFO
+    message: AES
+    pattern-either:
+      - pattern: cryptography.hazmat.primitives.ciphers.algorithms.AES(...)
+      - pattern: Crypto.Cipher.AES.new(...)
+    metadata: {qsentinel: {algorithm: AES, usage: encryption}}
+
+  # ---------------- Java: JCA ----------------
+  - id: java-rsa-keygen-sized
+    languages: [java]
+    severity: INFO
+    message: value=$BITS
+    pattern: |
+      $G = KeyPairGenerator.getInstance("RSA", ...);
+      ...
+      $G.initialize($BITS, ...);
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: java-keygen
+    languages: [java]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern: KeyPairGenerator.getInstance("$ALG", ...)
+      - pattern-not-inside: |
+          $G = KeyPairGenerator.getInstance("RSA", ...);
+          ...
+          $G.initialize($BITS, ...);
+      - metavariable-regex: {metavariable: $ALG, regex: ^(RSA|EC|DSA|DH|Ed25519|X25519|EdDSA|XDH)$}
+    metadata: {qsentinel: {algorithm: $ALG, usage: unknown}}
+  - id: java-signature
+    languages: [java]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: Signature.getInstance("$ALG", ...)
+      - pattern: java.security.Signature.getInstance("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: signature, parse: java_signature}}
+  - id: java-digest
+    languages: [java]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: MessageDigest.getInstance("$ALG", ...)
+      - pattern: java.security.MessageDigest.getInstance("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+  - id: java-cipher
+    languages: [java]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: Cipher.getInstance("$ALG", ...)
+      - pattern: javax.crypto.Cipher.getInstance("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: encryption, parse: java_cipher}}
+  - id: java-key-agreement
+    languages: [java]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: KeyAgreement.getInstance("$ALG", ...)
+      - pattern: javax.crypto.KeyAgreement.getInstance("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: key_exchange}}
+
+  # ---------------- Go: standard library ----------------
+  - id: go-rsa-keygen
+    languages: [go]
+    severity: INFO
+    message: value=$BITS
+    pattern: rsa.GenerateKey($R, $BITS)
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: go-ecdsa
+    languages: [go]
+    severity: INFO
+    message: value=$CURVE
+    pattern: ecdsa.GenerateKey($CURVE, ...)
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature, bits: $CURVE}}
+  - id: go-ecdh
+    languages: [go]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: ecdh.$CURVE()
+      - metavariable-regex: {metavariable: $CURVE, regex: ^P(256|384|521)$}
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+  - id: go-x25519
+    languages: [go]
+    severity: INFO
+    message: X25519
+    pattern: ecdh.X25519()
+    metadata: {qsentinel: {algorithm: X25519, usage: key_exchange}}
+  - id: go-ed25519
+    languages: [go]
+    severity: INFO
+    message: Ed25519
+    pattern-either:
+      - pattern: ed25519.GenerateKey(...)
+      - pattern: ed25519.Sign(...)
+    metadata: {qsentinel: {algorithm: Ed25519, usage: signature}}
+  - id: go-mlkem
+    languages: [go]
+    severity: INFO
+    message: ML-KEM
+    pattern-either:
+      - pattern: mlkem.GenerateKey768()
+      - pattern: mlkem.GenerateKey1024()
+    metadata: {qsentinel: {algorithm: ML-KEM, usage: key_exchange}}
+  - id: go-hash
+    languages: [go]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $ALG.New()
+          - pattern: $ALG.Sum(...)
+          - pattern: $ALG.Sum256(...)
+          - pattern: $ALG.Sum512(...)
+      - metavariable-regex: {metavariable: $ALG, regex: ^(md5|sha1|sha256|sha512)$}
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+
+  # ---------------- JavaScript and TypeScript: Node crypto ----------------
+  - id: js-keypair-rsa-sized
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: '$C.generateKeyPairSync("rsa", {..., modulusLength: $BITS, ...})'
+      - pattern: '$C.generateKeyPair("rsa", {..., modulusLength: $BITS, ...}, ...)'
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: js-keypair-ec
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$CURVE
+    pattern-either:
+      - pattern: '$C.generateKeyPairSync("ec", {..., namedCurve: $CURVE, ...})'
+      - pattern: '$C.generateKeyPair("ec", {..., namedCurve: $CURVE, ...}, ...)'
+    metadata: {qsentinel: {algorithm: ECC, usage: unknown, bits: $CURVE}}
+  - id: js-keypair-other
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $C.generateKeyPairSync("$ALG", ...)
+          - pattern: $C.generateKeyPair("$ALG", ...)
+      - metavariable-regex: {metavariable: $ALG, regex: ^(ed25519|ed448|x25519|x448|dsa|dh)$}
+    metadata: {qsentinel: {algorithm: $ALG, usage: unknown}}
+  - id: js-hash
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$ALG
+    pattern: $C.createHash("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+  - id: js-hmac
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$ALG
+    pattern: $C.createHmac("$ALG", ...)
+    metadata: {qsentinel: {algorithm: HMAC-$ALG, usage: hash}}
+  - id: js-cipher
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: $C.createCipheriv("$ALG", ...)
+      - pattern: $C.createDecipheriv("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: encryption}}
+  - id: js-ecdh
+    languages: [javascript, typescript]
+    severity: INFO
+    message: value=$CURVE
+    pattern: $C.createECDH($CURVE)
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}

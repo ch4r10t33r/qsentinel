@@ -24,8 +24,12 @@ jobs:
         run: uv run ruff check src tests
       - name: Type check
         run: uv run mypy
+      - name: Install Semgrep for the semgrep collector tests
+        run: uv tool install semgrep
       - name: Test
         run: uv run pytest -q
+        env:
+          QSENTINEL_REQUIRE_SEMGREP: "1"  # fail, rather than skip, the Semgrep tests if it is missing
       - name: Example engagement runs end to end
         run: |
           uv run qsentinel run examples/engagement.yaml -o runs/ci

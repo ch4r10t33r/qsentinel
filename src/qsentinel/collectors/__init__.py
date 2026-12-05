@@ -41,6 +41,7 @@ from . import (  # noqa: E402,F401  (built-in collectors)
     code_analyst,
     dependencies,
     gcp_audit_logs,
+    semgrep,
     socket_report,
     source_code,
     ssh_endpoint,
