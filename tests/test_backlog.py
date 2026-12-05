@@ -4,11 +4,15 @@ nothing that does not, and group findings one change fixes into one item, cheape
 import csv
 import io
 import json
+import os
 import subprocess
 import sys
 
+import pytest
+
 from helpers import REPO, TODAY, run, system
 from qsentinel import pipeline, review
+from qsentinel.decisions import Decision
 from qsentinel.models import Confidence, CryptoAsset, FixRoute, Priority, Review, Usage
 from qsentinel.report import backlog
 
@@ -100,23 +104,69 @@ def test_an_item_takes_its_priority_from_its_most_urgent_finding_and_lists_it_fi
     assert work[0]["finding_ids"] == ["b-crit", "a-low"]
 
 
+def _ado_description(work):
+    return next(csv.DictReader(io.StringIO(backlog.to_ado(work))))["Description"]
+
+
 def test_a_huge_item_stays_importable_and_points_at_the_inventory_for_the_rest():
     """Jira and Excel reject or truncate cells past 32,767 characters, which breaks the import."""
     many = asset("monorepo", locations=[f"services/svc{n}/crypto/handshake.py:{n}" for n in range(5000)])
-    item = backlog.items([many])[0]
-    for text in (item["description"], next(csv.DictReader(io.StringIO(backlog.to_ado([item]))))["Description"]):
-        assert len(text) < 32_767
-    assert "more location(s); see inventory.json (finding ids monorepo)" in item["description"]
+    later = [asset(f"later-{n}", priority=Priority.LOW, risk=10) for n in range(3)]
+    item = backlog.items([many, *later])[0]
+    for text in (item["description"], _ado_description([item])):
+        assert len(text.encode("utf-16-le")) // 2 < 32_767
     shown = item["description"].count("  - services/")
-    assert 0 < shown < 5000 and f"and {5000 - shown} more" in item["description"]
+    assert 0 < shown < 5000
+    # the three later findings lose their header line too, so the trailer must count them, not only locations
+    assert (f"and 3 more finding(s) and {5000 - shown + 3} more location(s); see inventory.json "
+            "(finding ids monorepo, later-0, later-1, later-2)") in item["description"]
+
+
+def test_the_cap_holds_for_locations_the_html_escaping_lengthens():
+    """`<` becomes `&lt;` in the Azure DevOps HTML: a cap on the plain text would let that cell overflow."""
+    odd = asset("odd", locations=[f"src/it's/<<<<{n}>>>>.py:1" for n in range(5000)])
+    assert len(_ado_description(backlog.items([odd]))) < 32_767
+
+
+def test_azure_devops_gets_escaped_html_with_one_break_per_line():
+    """ADO reads the description as HTML: a raw `<` starts a tag and newlines collapse into one paragraph."""
+    item = backlog.items([asset("x", system="a&b", locations=["src/<script>.py:1", "src/b.py:2"])])
+    text = _ado_description(item)
+    assert "<script>" not in text and "&lt;script&gt;" in text and "a&amp;b" in text
+    assert "\n" not in text and text.count("<br>") == item[0]["description"].count("\n")
 
 
 def test_hostile_manifest_values_cannot_become_spreadsheet_formulas():
-    """People open the CSV in Excel before importing it; a cell starting with = runs as a formula."""
-    item = backlog.items([asset("x", system='=HYPERLINK("http://x","c")')])
-    for text in (backlog.to_csv(item), backlog.to_ado(item)):
-        for row in csv.reader(io.StringIO(text)):
-            assert not any(cell[:1] in "=+-@\t\r" for cell in row if cell)
+    """People open the CSV in Excel before importing it; a cell starting with = + - @ runs as a formula,
+    and `@platform-team` is a realistic owner."""
+    hostile = ['=HYPERLINK("http://x","c")', "+cmd|' /C calc'!A0", "-1+1", "@platform-team", "\tx", "\rx"]
+    work = backlog.items([asset(f"x{n}", system=v, fix_owner=v) for n, v in enumerate(hostile)])
+    for text in (backlog.to_csv(work), backlog.to_ado(work)):
+        cells = [cell for row in csv.reader(io.StringIO(text)) for cell in row if cell]
+        assert not any(cell[:1] in "=+-@\t\r" for cell in cells)
+        assert all(any(c.startswith("'" + v) for c in cells) for v in hostile[:4])  # quoted, not dropped
+
+
+def test_a_long_list_of_algorithms_keeps_the_title_importable():
+    """Jira and ADO reject a summary or title over 255 characters, failing the whole row."""
+    algorithms = [f"ALGORITHM-NUMBER-{n:02}" for n in range(30)]
+    work = backlog.items([asset(a, algorithm=a) for a in algorithms])
+    assert len(work[0]["summary"]) <= 255 and work[0]["summary"].endswith(" more)")
+    assert all(a in work[0]["description"] for a in algorithms)  # the full list is still in the description
+    assert len(backlog.items([asset("x", system="s" * 300)])[0]["summary"]) == 255
+
+
+def _ruling(fid, approved, by):
+    return Decision(subject_type="finding", subject_id=fid, approved=approved, by=by, at="2026-12-04T00:00:00+00:00")
+
+
+def test_a_ruling_is_applied_only_when_the_same_person_and_verdict_are_in_the_inventory():
+    ruled = asset("md5", review=Review.FALSE_POSITIVE, decided_by="Asha Rao")
+    assert backlog.unapplied([ruled], {"md5": _ruling("md5", False, "Asha Rao")}) == []
+    assert backlog.unapplied([ruled], {"md5": _ruling("md5", True, "Asha Rao")}) == ["md5"]  # reversed
+    assert backlog.unapplied([ruled], {"md5": _ruling("md5", False, "Ben Ode")}) == ["md5"]  # someone else
+    # a finding that left the inventory (code removed) has nothing to apply the ruling to
+    assert backlog.unapplied([ruled], {"gone": _ruling("gone", False, "Asha Rao")}) == []
 
 
 def test_azure_devops_gets_a_work_item_type_numeric_priority_and_semicolon_tags():
@@ -151,6 +201,26 @@ def test_the_command_never_overwrites_the_engagement_or_an_existing_file(tmp_pat
     assert _cli(out, "-o", tmp_path / "missing" / "b.csv").stderr.startswith("error: no directory")
 
 
+def test_a_hard_link_to_an_artefact_is_still_the_artefact(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    before = (out / "inventory.json").read_text()
+    os.link(out / "inventory.json", tmp_path / "linked.json")
+    assert "engagement's own files" in _cli(out, "-o", tmp_path / "linked.json", "--force").stderr
+    assert (out / "inventory.json").read_text() == before
+
+
+def test_the_engagement_spelt_in_another_case_is_still_the_engagement(tmp_path):
+    """On macOS and Windows OUT/inventory.json is out/inventory.json, though the path text differs."""
+    _, _, out = run(tmp_path, [system()])
+    before = (out / "inventory.json").read_text()
+    shouted = out.parent / out.name.upper()
+    if not shouted.exists():
+        pytest.skip("case-sensitive filesystem: OUT is another directory")
+    for target in ("inventory.json", "decisions.jsonl"):
+        assert "engagement's own files" in _cli(out, "-o", shouted / target, "--force").stderr, target
+    assert (out / "inventory.json").read_text() == before and not (out / "decisions.jsonl").exists()
+
+
 def test_the_command_picks_the_format_from_the_extension_or_the_flag(tmp_path):
     _, _, out = run(tmp_path, [system()])
     assert _cli(out, "-o", tmp_path / "b.JSON").returncode == 0
@@ -160,6 +230,15 @@ def test_the_command_picks_the_format_from_the_extension_or_the_flag(tmp_path):
     assert _cli(out, "-o", tmp_path / "ado.csv", "--format", "ado").returncode == 0
     assert (tmp_path / "ado.csv").read_text(encoding="utf-8").startswith("Work Item Type,")
     assert _cli(out, "-o", out / "backlog.csv").returncode == 0  # a new file beside the artefacts is fine
+
+
+def test_the_csv_is_utf8_with_one_line_ending_per_row(tmp_path):
+    """Windows would write `\\r\\r\\n` (blank rows) and cp1252 without these; on POSIX this guards only
+    the content, since the defaults there already match."""
+    _, _, out = run(tmp_path, [system(name="paiements-réseau")])
+    assert _cli(out, "-o", tmp_path / "b.csv").returncode == 0
+    data = (tmp_path / "b.csv").read_bytes()
+    assert b"\r\r" not in data and "paiements-réseau" in data.decode("utf-8")
 
 
 def test_the_command_refuses_while_a_ruling_awaits_reassessment(tmp_path):

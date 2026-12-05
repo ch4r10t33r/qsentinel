@@ -186,9 +186,13 @@ def _dispatch(args) -> None:
         inventory = args.out / "inventory.json"
         if not inventory.exists():
             raise ValueError(f"{args.out} has no assessment yet: run `qsentinel assess {args.out}` first")
+        # By file identity, not path text: on a case-insensitive filesystem OUT/INVENTORY.json is
+        # out/inventory.json, and a hard link is the artefact under another name.
         target, engagement = args.file.resolve(), args.out.resolve()
-        # lower(): on a case-insensitive filesystem INVENTORY.json is inventory.json
-        if target.is_relative_to(engagement) and (target.name.lower() in ARTEFACTS or target.parent != engagement):
+        inside = [p for p in (target, *target.parents) if p.exists() and p.samefile(engagement)]
+        if (inside and (inside[0] != target.parent or target.name.lower() in ARTEFACTS)) or (target.exists() and any(
+            (engagement / n).exists() and target.samefile(engagement / n) for n in ARTEFACTS
+        )):
             raise ValueError(f"{args.file} is one of the engagement's own files: write the backlog elsewhere")
         if args.file.exists() and not args.force:
             raise ValueError(f"{args.file} already exists: pass --force to overwrite it")

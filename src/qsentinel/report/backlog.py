@@ -31,9 +31,10 @@ _ROUTE_TITLE = {
 }
 COLUMNS = ["Summary", "Priority", "System", "Fix route", "Owner", "Findings", "Labels", "Description", "Finding IDs"]
 ADO_COLUMNS = ["Work Item Type", "Title", "Priority", "Tags", "Description"]
-# Jira and Excel both stop at 32,767 characters a cell; leave room for the trailer and for the
-# `<br>` and escapes the Azure DevOps HTML adds (about 1.5x for the shortest location lines).
-DESCRIPTION_LIMIT = 20_000
+# Jira and Excel both stop at 32,767 characters (Excel counts UTF-16 units) a cell; the cap is measured
+# on the Azure DevOps HTML, the longest rendering, and leaves room for the trailer.
+DESCRIPTION_LIMIT = 30_000
+TITLE_LIMIT = 255  # Jira summaries and Azure DevOps titles
 
 
 def unapplied(assets: list[CryptoAsset], rulings: dict[str, Decision]) -> list[str]:
@@ -45,6 +46,25 @@ def unapplied(assets: list[CryptoAsset], rulings: dict[str, Decision]) -> list[s
             or by_id[fid].decided_by != d.by
         )
     )
+
+
+def _html(line: str) -> str:
+    return html.escape(line, quote=False)  # element text: quotes need no escaping
+
+
+def _cost(line: str) -> int:
+    """UTF-16 length of the line as Azure DevOps HTML, with its `<br>`; never less than the plain text."""
+    return len(_html(line).encode("utf-16-le")) // 2 + len("<br>")
+
+
+def _summary(system: str, route: FixRoute, algorithms: list[str]) -> str:
+    head = f"{system}: {_ROUTE_TITLE[route].lower()} ("
+    for n in range(len(algorithms), 0, -1):
+        title = head + ", ".join(algorithms[:n]) + (f", +{len(algorithms) - n} more)" if n < len(algorithms) else ")")
+        if len(title) <= TITLE_LIMIT:
+            return title
+    title = head + f"{len(algorithms)} algorithms)"
+    return title if len(title) <= TITLE_LIMIT else title[:TITLE_LIMIT - 1] + "\u2026"
 
 
 def _actionable(a: CryptoAsset) -> bool:
@@ -71,19 +91,19 @@ def items(assets: list[CryptoAsset]) -> list[dict]:
                            f"{a.recommendation or 'see report'}"
                            + (" (awaiting review: not yet confirmed)" if a.awaiting_review else "")))
             tagged += [(a.id, f"  - {loc}") for loc in a.locations]
-        size = sum(len(line) + 1 for line in lines)
+        size = sum(map(_cost, lines))
         for n, (_, line) in enumerate(tagged):
-            if size + len(line) + 1 > DESCRIPTION_LIMIT:
+            if size + _cost(line) > DESCRIPTION_LIMIT:
                 cut = tagged[n:]
                 ids = list(dict.fromkeys(fid for fid, _ in cut))
-                more = sum(line.startswith("  - ") for _, line in cut)
-                lines.append(f"... and {more} more location(s); see inventory.json (finding ids "
-                             f"{', '.join(ids[:20])}{', ...' if len(ids) > 20 else ''})")
+                locations = sum(line.startswith("  - ") for _, line in cut)
+                lines.append(f"... and {len(cut) - locations} more finding(s) and {locations} more location(s); "
+                             f"see inventory.json (finding ids {', '.join(ids[:20])}{', ...' if len(ids) > 20 else ''})")
                 break
             lines.append(line)
-            size += len(line) + 1
+            size += _cost(line)
         out.append({
-            "summary": f"{system}: {_ROUTE_TITLE[route].lower()} ({', '.join(algorithms)})",
+            "summary": _summary(system, route, algorithms),
             "priority": top.priority.value,
             "system": system,
             "fix_route": route.value,
@@ -126,7 +146,7 @@ def to_ado(backlog: list[dict]) -> str:
     in the title and description."""
     return _csv(ADO_COLUMNS, [[
         "Task", i["summary"], _PRIORITY.index(Priority(i["priority"])) + 1, "; ".join(i["labels"]),
-        "<br>".join(html.escape(line) for line in i["description"].splitlines()),
+        "<br>".join(map(_html, i["description"].splitlines())),
     ] for i in backlog])
 
 
