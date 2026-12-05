@@ -283,6 +283,26 @@ that also makes one outbound call would read as a client needing no scan. Role i
 so this also keeps an added outbound call from changing a server's id. Both code collectors report the
 same line for the same thing, a multi-line setting on its value's line, so a context both see counts once.
 
+**13l. qsentinel's own channel is post-quantum where qsentinel decides.**
+The intake serves TLS 1.3 only with the hybrid ML-KEM groups only (X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024), because evidence recorded in transit today is exactly the harvest-now risk the
+tool reports on. Python's ssl module cannot set a server's groups before 3.15
+(`set_ecdh_curve("X25519MLKEM768")` is refused), and OpenSSL reads its configuration once, when `_ssl`
+loads. So `qsentinel intake` re-executes itself (`os.execve`, `python -m qsentinel`, or the PyInstaller
+binary itself) with `OPENSSL_CONF` set to the bundled `knowledge/openssl-pq.cnf`. A ctypes call into
+libssl would avoid the restart but depend on how each Python build links OpenSSL. Python cannot report
+the groups in effect either, so at startup the intake sends its own context a ClientHello offering only
+classical groups, using the TLS probe, and refuses to start unless that is refused. An operator's own
+`OPENSSL_CONF` is respected and the same check only warns. TLS 1.3 is also set in code, so a replaced
+configuration cannot bring back TLS 1.2. OpenSSL older than 3.5 is refused. `--allow-classical-tls` allows
+classical groups and older OpenSSL, with a warning on every start, for estates whose collectors cannot
+negotiate ML-KEM yet. The certificate key is the operator's choice; the intake names it and warns
+unless it is ML-DSA. The probe offers the ML-DSA signature schemes, because a server holding only an
+ML-DSA certificate refuses a ClientHello without them: without them, the startup check and the
+`tls_endpoint` collector would read a post-quantum server as one that refuses every group. Bundle keys
+must be 256 bits, so that HMAC-SHA256 keeps 128-bit security against Grover's search. Older bundles
+with shorter keys still verify, with a warning, so that earlier evidence stays readable.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -324,7 +344,11 @@ judgment, to refit against signed-off engagements. `default` holds uncalibrated 
   it can run permanently. It was tested as a container beside live traffic, not on a mirror port.
 - Bundle shipping uses a shared-secret signature and a single HTTPS PUT. A scheduled collector ships
   to `qsentinel intake`, which holds one key per client; keys are a YAML file the operator protects,
-  not a secrets manager. The intake caps connections (16), times each out after 60s idle and cuts any
+  not a secrets manager, and each must be at least 32 bytes. The hybrid-only groups apply to every TLS
+  connection the intake process makes, including model calls under `--assess --allow-llm`; a provider
+  without ML-KEM would be unreachable from it. Outbound TLS elsewhere (`collect --ship`, intel feeds,
+  model APIs) offers X25519MLKEM768 first on OpenSSL 3.5 or later, but the server chooses. Releases and
+  the image are not signed, only checksummed; cosign or Sigstore signing would be ECDSA today. The intake caps connections (16), times each out after 60s idle and cuts any
   request still running after 300s, bounds a bundle to 64 MiB as sent and 256 MiB inflated, and
   inflates nothing beyond the index before the signature checks. It has no per-address or per-client
   rate limit, so 16 connections from one address can still keep everyone else waiting for up to the

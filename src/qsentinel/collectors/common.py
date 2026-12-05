@@ -136,6 +136,8 @@ def public_key_algorithm(key: object) -> tuple[str, int | None]:
                        (x25519.X25519PublicKey, "X25519"), (x448.X448PublicKey, "X448")):
         if isinstance(key, kind):
             return name, None
+    if ml_dsa := re.fullmatch(r"MLDSA(44|65|87)PublicKey", type(key).__name__):  # by name: newer cryptography only
+        return f"ML-DSA-{ml_dsa[1]}", None
     return type(key).__name__, None
 
 

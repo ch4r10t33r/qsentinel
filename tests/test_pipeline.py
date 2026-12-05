@@ -354,11 +354,13 @@ def test_audit_logs_show_which_kms_keys_do_quantum_vulnerable_work(tmp_path):
 
 # --- Shipping evidence out of the client network ---
 
+SECRET = "shared-secret-0123456789abcdefghij"  # bundle keys must be at least 32 bytes
+
 def test_bundle_round_trip_and_tampering_is_refused(tmp_path):
     """The assessment must be able to trust that the evidence is what the collector wrote."""
     _, _, out = run(tmp_path, [system()])
-    packed = bundle.pack(out, tmp_path / "b.tar.gz", key="shared-secret")
-    assert bundle.unpack(packed, tmp_path / "arrived", key="shared-secret") == [
+    packed = bundle.pack(out, tmp_path / "b.tar.gz", key=SECRET)
+    assert bundle.unpack(packed, tmp_path / "arrived", key=SECRET) == [
         "coverage.json", "manifest.yaml", "observations.jsonl"]
     assert (tmp_path / "arrived" / "observations.jsonl").read_bytes() == (out / "observations.jsonl").read_bytes()
 
@@ -375,7 +377,7 @@ def test_bundle_round_trip_and_tampering_is_refused(tmp_path):
                 member.size = 0
             dst.addfile(member, __import__("io").BytesIO(data))
     with pytest.raises(ValueError, match="altered"):
-        bundle.unpack(forged, tmp_path / "y", key="shared-secret")
+        bundle.unpack(forged, tmp_path / "y", key=SECRET)
     assert not (tmp_path / "y").exists()  # nothing is written from a bundle that fails verification
 
 

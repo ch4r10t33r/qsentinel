@@ -51,5 +51,5 @@ def propose_updates(items: list[IntelItem], kb: KnowledgeBase, llm: LLM, log: Ag
         except ValueError:
             p["change"] = None
         key = json.dumps([p["item_url"], p["change_type"], p["detail"], p["change"]], sort_keys=True)
-        proposals.append({"id": hashlib.sha1(key.encode()).hexdigest()[:10], **p})
+        proposals.append({"id": hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:10], **p})
     return proposals

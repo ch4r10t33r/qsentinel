@@ -3,6 +3,10 @@
 The collector only ever makes an outbound HTTPS PUT (to a pre-signed object-store URL, for
 example), so nothing has to be opened inbound. Every file is hashed, and with a shared key the
 index is authenticated, so a bundle altered in transit is refused.
+
+The signature is HMAC-SHA256. With a key of at least 256 bits it stays secure against a quantum
+computer (Grover's search only halves the effective key length), so shorter keys are refused when
+signing; bundles signed with a shorter key before that rule can still be read, with a warning.
 """
 
 from __future__ import annotations
@@ -12,11 +16,13 @@ import hashlib
 import hmac
 import io
 import json
+import ssl
 import tarfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -27,6 +33,17 @@ REQUIRED = ["manifest.yaml", "observations.jsonl", "coverage.json"]
 OPTIONAL = ["agent_log.jsonl"]
 INDEX = "bundle.json"
 INDEX_LIMIT = 1024 * 1024  # what may be inflated before the signature is checked
+MIN_KEY_BYTES = 32  # 256 bits: HMAC-SHA256 keeps 128-bit security even against Grover's search
+MAKE_KEY = 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+PQ_OPENSSL = (3, 5)  # the first OpenSSL that offers the hybrid ML-KEM key exchange
+
+
+def key_problem(key: str) -> str | None:
+    """Why ``key`` is too weak to sign bundles with, or None."""
+    size = len(key.encode())
+    if size >= MIN_KEY_BYTES:
+        return None
+    return f"bundle keys must be at least {MIN_KEY_BYTES} bytes (this one is {size}); generate one with: {MAKE_KEY}"
 
 
 def _mac(index: dict, key: str) -> str:
@@ -34,6 +51,8 @@ def _mac(index: dict, key: str) -> str:
 
 
 def pack(out: Path, dest: Path, key: str | None = None) -> Path:
+    if key is not None and (problem := key_problem(key)):
+        raise ValueError(problem)
     out = Path(out)
     names = REQUIRED + [n for n in OPTIONAL if (out / n).exists()]
     index = {
@@ -95,6 +114,8 @@ def _read(tar: tarfile.TarFile, capped: _Capped, key: str | None, limit: int | N
     index = envelope["index"]
     if key and not hmac.compare_digest(envelope.get("hmac") or "", _mac(index, key)):
         raise ValueError("bundle signature does not match: wrong key, or the bundle was altered")
+    if key and (problem := key_problem(key)):  # still read, so evidence signed before the rule is not lost
+        warnings.warn(f"this bundle's signature is weak: {problem}", stacklevel=3)
     unexpected = set(index["files"]) - set(REQUIRED + OPTIONAL)
     missing = set(REQUIRED) - set(index["files"])
     if unexpected or missing:
@@ -129,7 +150,7 @@ def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
 
 
 def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> None:
-    """Upload with an HTTP PUT. HTTPS only, except to localhost for testing.
+    """Upload with an HTTP PUT. HTTPS only, and TLS 1.3 only, except to localhost for testing.
 
     A 503 (the intake is busy with this engagement) is retried after its Retry-After. Sending the same
     bundle again is safe: the intake answers 200 for the bundle it last accepted.
@@ -137,11 +158,18 @@ def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> No
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
         raise ValueError("refusing to ship evidence over an unencrypted connection")
+    context = None
+    if parsed.scheme == "https":
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        if ssl.OPENSSL_VERSION_INFO < PQ_OPENSSL:  # the server decides, but it can only pick what is offered
+            warnings.warn(f"{ssl.OPENSSL_VERSION} cannot offer post-quantum key exchange (OpenSSL 3.5 or later "
+                          "can): this upload's key exchange is classical", stacklevel=2)
     data = Path(bundle).read_bytes()
     for attempt in range(attempts):
         request = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": "application/gzip"})
         try:
-            with urllib.request.urlopen(request, timeout=120):
+            with urllib.request.urlopen(request, timeout=120, context=context):
                 return
         except urllib.error.HTTPError as exc:
             if exc.code != 503 or attempt == attempts - 1:

@@ -1,0 +1,364 @@
+"""qsentinel's own cryptography must not be what it tells clients to migrate away from.
+
+Evidence crosses the network to the intake. A session recorded today must not be decryptable once a
+quantum computer exists, so the intake agrees only hybrid ML-KEM key exchange over TLS 1.3, and says so
+loudly when an operator chooses otherwise. Bundles are signed with HMAC-SHA256, which keeps its strength
+against a quantum computer only with a 256-bit key. Finding ids are SHA-1, which is fine for an id but
+must be marked as such (FIPS builds refuse SHA-1 otherwise), and must never change: reviewer rulings key
+on them."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import urllib.error
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+import yaml
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from helpers import FakeLLM, run, system
+from qsentinel import bundle, intake
+from qsentinel.agents import AgentLog
+from qsentinel.agents.intel_analyst import propose_updates
+from qsentinel.agents.planner import propose_targets
+from qsentinel.collectors import tls_probe
+from qsentinel.engine.inventory import build_inventory
+from qsentinel.knowledge import load_kb
+from qsentinel.manifest import Manifest
+from qsentinel.models import IntelItem, Observation, Usage
+
+PQ = pytest.mark.skipif(ssl.OPENSSL_VERSION_INFO < (3, 5),
+                        reason=f"{ssl.OPENSSL_VERSION} has no ML-KEM; the intake refuses to serve TLS on it")
+KEY = "key-for-test-0123456789abcdefghijk"
+SHORT = "key-for-test"  # what any non-empty string used to be enough for
+
+
+def _certificate(tmp_path: Path, key, algorithm) -> tuple[Path, Path]:
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+            .sign(key, algorithm))
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp_path / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                         serialization.NoEncryption()))
+    return tmp_path / "cert.pem", tmp_path / "key.pem"
+
+
+def ecdsa_cert(tmp_path: Path) -> tuple[Path, Path]:
+    return _certificate(tmp_path / "ecdsa", ec.generate_private_key(ec.SECP256R1()), hashes.SHA256())
+
+
+def mldsa_cert(tmp_path: Path) -> tuple[Path, Path]:
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        pytest.skip("this cryptography release cannot make ML-DSA keys")
+    return _certificate(tmp_path / "mldsa", mldsa.MLDSA65PrivateKey.generate(), None)
+
+
+# --- The intake, run as an operator runs it ---
+
+def _environment(**extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k != "OPENSSL_CONF"}
+    return env | extra
+
+
+def _openssl_conf(tmp_path: Path, name: str, groups: str) -> Path:
+    path = tmp_path / name
+    path.write_text("openssl_conf = init\n[init]\nssl_conf = ssl\n[ssl]\nsystem_default = defaults\n"
+                    f"[defaults]\nGroups = {groups}\n")
+    return path
+
+
+class Intake:
+    """`qsentinel intake` in its own process, as the CLI starts it, so the restart under the bundled
+    OpenSSL configuration is part of what is tested."""
+
+    def __init__(self, tmp_path: Path, cert: Path, key: Path, *flags: str, env: dict[str, str] | None = None):
+        keys = tmp_path / "keys.yaml"
+        keys.write_text(yaml.safe_dump({"test": KEY}))
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "qsentinel", "intake", "--root", str(tmp_path / "root"), "--keys", str(keys),
+             "--port", "0", "--cert", str(cert), "--key", str(key), *flags],
+            env=env or _environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        line = self.process.stdout.readline()  # type: ignore[union-attr]
+        found = re.search(r"https://127\.0\.0\.1:(\d+)/", line)
+        if not found:
+            self.process.kill()
+            raise AssertionError(f"the intake did not start: {line}{self.process.communicate()[1]}")
+        self.port = int(found[1])
+
+    def stop(self) -> str:
+        """Stop it and return what it logged."""
+        self.process.terminate()
+        return self.process.communicate(timeout=10)[1]
+
+
+@pytest.fixture
+def started():
+    running: list[Intake] = []
+    yield running
+    for one in running:
+        if one.process.poll() is None:
+            one.stop()
+
+
+def _client(port: int, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """A TLS client in its own process, so its own OPENSSL_CONF decides which groups it offers."""
+    code = ("import socket, ssl; c = ssl.create_default_context(); c.check_hostname = False; "
+            "c.verify_mode = ssl.CERT_NONE; "
+            f"s = c.wrap_socket(socket.create_connection(('127.0.0.1', {port}), timeout=5)); print(s.version())")
+    return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+
+
+@PQ
+def test_a_client_offering_only_classical_key_exchange_is_refused(tmp_path, started):
+    started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path)))
+    classical = _client(server.port, _environment(OPENSSL_CONF=str(_openssl_conf(tmp_path, "c.cnf", "X25519"))))
+    assert classical.returncode != 0 and "HANDSHAKE_FAILURE" in classical.stderr.upper()
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).alert is not None
+
+
+@PQ
+def test_a_hybrid_client_is_served_and_x25519mlkem768_is_the_intakes_first_choice(tmp_path, started):
+    started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path)))
+    hybrid = _client(server.port, _environment())  # Python's defaults on OpenSSL 3.5 offer X25519MLKEM768 first
+    assert hybrid.returncode == 0 and hybrid.stdout.strip() == "TLSv1.3", hybrid.stderr
+    chosen = tls_probe.probe("127.0.0.1", server.port, tls_probe.POST_QUANTUM + tls_probe.CLASSICAL)
+    assert chosen.group == "X25519MLKEM768"
+    log = server.stop()
+    assert "certificate key ML-DSA-65" in log and "a classical-only handshake was refused" in log
+    assert "WARNING" not in log
+
+
+@PQ
+def test_the_collector_reports_the_intakes_hybrid_key_exchange_and_ml_dsa_certificate(tmp_path, started):
+    """qsentinel, pointed at its own intake, finds nothing a quantum computer breaks."""
+    started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path)))
+    target = f"127.0.0.1:{server.port}"
+    assets, coverage, _ = run(tmp_path / "scan", [system(targets=[{"collector": "tls_endpoint", "target": target}])],
+                              scope_paths=(), scope={"hosts": ["127.0.0.1"]})
+    assert coverage[0].ok
+    observed = [json.loads(line) for line in (tmp_path / "scan" / "out" / "observations.jsonl").open()]
+    by_place = {o["location"].removeprefix(f"{target} ("): o["algorithm_raw"] for o in observed}
+    assert by_place["key exchange, server's first choice)"] == "X25519MLKEM768"
+    assert by_place["certificate key)"] == "ML-DSA-65"
+    assert "key exchange, clients without post-quantum support)" not in by_place  # no classical fallback
+    assert {a["exposure"] for a in assets.values()} <= {"post_quantum", "resistant"}
+
+
+@PQ
+def test_an_operators_own_openssl_conf_is_respected_and_its_weakness_is_reported(tmp_path, started):
+    own = _openssl_conf(tmp_path, "own.cnf", "X25519:X25519MLKEM768")
+    started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path), env=_environment(OPENSSL_CONF=str(own))))
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).group == "X25519"
+    log = server.stop()
+    assert "groups are your responsibility" in log and "WARNING" in log and "ACCEPTED" in log
+
+
+def test_allow_classical_tls_serves_classical_clients_and_warns_on_every_start(tmp_path, started):
+    cert, key = ecdsa_cert(tmp_path)
+    for _ in range(2):
+        started.append(server := Intake(tmp_path, cert, key, "--allow-classical-tls"))
+        classical = _client(server.port, _environment(OPENSSL_CONF=str(_openssl_conf(tmp_path, "c.cnf", "X25519"))))
+        assert classical.returncode == 0, classical.stderr
+        log = server.stop()
+        assert "WARNING: --allow-classical-tls" in log
+        assert "not ML-DSA" in log and "openssl req -x509 -newkey mldsa65" in log  # and how to fix the certificate
+
+
+# --- The intake's TLS settings, in process ---
+
+def _serve(tmp_path, cert, key, **kw):
+    httpd = intake.make_server(tmp_path / "root", {"test": KEY}, "127.0.0.1", 0, cert, key, **kw)
+    threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True).start()
+    return httpd
+
+
+def test_tls_1_2_is_refused(tmp_path):
+    """Set in code as well as in the OpenSSL configuration, which an operator may replace."""
+    cert, key = ecdsa_cert(tmp_path)
+    httpd = _serve(tmp_path, cert, key, allow_classical=True)
+    client = ssl.create_default_context(cafile=cert)
+    try:
+        client.maximum_version = ssl.TLSVersion.TLSv1_2
+        with pytest.raises(ssl.SSLError, match="(?i)version"), \
+                client.wrap_socket(socket.create_connection(httpd.server_address), server_hostname="localhost"):
+            pass
+        client = ssl.create_default_context(cafile=cert)
+        with client.wrap_socket(socket.create_connection(httpd.server_address),
+                                server_hostname="localhost") as tls:
+            assert tls.version() == "TLSv1.3"
+    finally:
+        httpd.shutdown()
+
+
+def test_an_openssl_without_ml_kem_is_refused_unless_classical_tls_is_allowed(tmp_path, monkeypatch):
+    cert, key = ecdsa_cert(tmp_path)
+    monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", (3, 0, 13, 0, 15))
+    with pytest.raises(ValueError, match="OpenSSL 3.5 or later.*--allow-classical-tls"):
+        intake.make_server(tmp_path, {"test": KEY}, "127.0.0.1", 0, cert, key)
+    intake.make_server(tmp_path, {"test": KEY}, "127.0.0.1", 0, cert, key, allow_classical=True).server_close()
+
+
+@PQ
+def test_the_startup_check_catches_a_context_that_accepts_classical_key_exchange(tmp_path, monkeypatch):
+    """This process has no OPENSSL_CONF, so its contexts accept X25519: the intake must notice, even with an
+    ML-DSA certificate, which a probe without ML-DSA signature schemes would mistake for a refusal."""
+    monkeypatch.delenv("OPENSSL_CONF", raising=False)
+    cert, key = mldsa_cert(tmp_path)
+    context = intake.tls_context(cert, key)
+    assert intake.accepts_classical(context)
+    with pytest.raises(ValueError, match="would accept a classical key exchange"):
+        intake.check_tls(context, cert)
+
+
+def test_the_certificate_key_is_named(tmp_path):
+    assert intake.certificate_key(ecdsa_cert(tmp_path)[0]) == "ECDSA secp256r1"
+    assert intake.certificate_key(mldsa_cert(tmp_path)[0]) == "ML-DSA-65"
+
+
+def test_the_bundled_openssl_configuration_allows_only_hybrid_groups_and_tls_1_3():
+    text = intake.PQ_CONF.read_text()
+    assert re.search(r"^MinProtocol = TLSv1\.3$", text, re.M)
+    groups = re.search(r"^Groups = (.+)$", text, re.M)
+    assert groups and set(groups[1].split(":")) == {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"}
+
+
+# --- Shipping ---
+
+class _Receiver(BaseHTTPRequestHandler):
+    def do_PUT(self):  # noqa: N802
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(201)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def _tls_receiver(cert, key, maximum):
+    server = HTTPServer(("127.0.0.1", 0), _Receiver)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.maximum_version = maximum
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    return server
+
+
+def test_ship_refuses_a_server_without_tls_1_3(tmp_path, monkeypatch):
+    cert, key = ecdsa_cert(tmp_path)
+    trusting = ssl.create_default_context
+    monkeypatch.setattr(bundle.ssl, "create_default_context", lambda: trusting(cafile=cert))
+    (tmp_path / "b").write_bytes(b"evidence")
+    old = _tls_receiver(cert, key, ssl.TLSVersion.TLSv1_2)
+    with pytest.raises(urllib.error.URLError, match="(?i)version"):
+        bundle.ship(tmp_path / "b", f"https://localhost:{old.server_port}/b.tar.gz", attempts=1)
+    old.server_close()
+    current = _tls_receiver(cert, key, ssl.TLSVersion.TLSv1_3)
+    bundle.ship(tmp_path / "b", f"https://localhost:{current.server_port}/b.tar.gz", attempts=1)
+    current.server_close()
+
+
+def test_ship_warns_when_openssl_cannot_offer_post_quantum_key_exchange(tmp_path, monkeypatch):
+    monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", (3, 0, 13, 0, 15))
+    (tmp_path / "b").write_bytes(b"evidence")
+    with pytest.warns(UserWarning, match="classical"), pytest.raises(urllib.error.URLError):
+        bundle.ship(tmp_path / "b", "https://127.0.0.1:1/b.tar.gz", attempts=1)
+
+
+# --- Bundle keys ---
+
+@pytest.fixture(scope="module")
+def evidence(tmp_path_factory):
+    _, _, out = run(tmp_path_factory.mktemp("evidence"), [system()])
+    return out
+
+
+@pytest.mark.parametrize("key", [SHORT, "x" * 31, "é" * 15 + "x"])  # bytes, not characters: 31 of them
+def test_a_bundle_key_shorter_than_256_bits_cannot_sign(tmp_path, evidence, key):
+    with pytest.raises(ValueError, match=re.escape("secrets.token_urlsafe(32)")):
+        bundle.pack(evidence, tmp_path / "b.tar.gz", key)
+    assert not (tmp_path / "b.tar.gz").exists()
+    bundle.pack(evidence, tmp_path / "b.tar.gz", "x" * 32)
+
+
+def test_the_intake_refuses_a_keys_file_with_a_short_key(tmp_path):
+    (tmp_path / "keys.yaml").write_text(yaml.safe_dump({"test": KEY, "acme": SHORT}))
+    with pytest.raises(ValueError, match=r"keys for acme are shorter than 32 bytes.*token_urlsafe\(32\)"):
+        intake.load_keys(tmp_path / "keys.yaml")
+
+
+def test_evidence_signed_with_an_old_short_key_can_still_be_read_with_a_warning(tmp_path, evidence, monkeypatch):
+    with monkeypatch.context() as before_the_rule:
+        before_the_rule.setattr(bundle, "MIN_KEY_BYTES", 1)
+        old = bundle.pack(evidence, tmp_path / "old.tar.gz", SHORT)
+    with pytest.warns(UserWarning, match="at least 32 bytes"):
+        bundle.verify(old, SHORT)
+    with pytest.warns(UserWarning, match="at least 32 bytes"):
+        assert "observations.jsonl" in bundle.unpack(old, tmp_path / "arrived", SHORT)
+    with pytest.raises(ValueError, match="signature"):  # a short key still has to be the right one
+        bundle.verify(old, SHORT + "!")
+    shutil.rmtree(tmp_path / "arrived")
+
+
+# --- Identifiers ---
+
+def _ids(tmp_path: Path) -> tuple[list[str], list[str], list[str]]:
+    kb = load_kb()
+    found = build_inventory([
+        Observation(collector="tls_endpoint", system="payments", target="api.example.com:443",
+                    location="api.example.com:443 (certificate key)", algorithm_raw="RSA", usage=Usage.SIGNATURE,
+                    key_bits=2048, protocol="TLSv1.3"),
+        Observation(collector="source_code", system="payments", target="/repo", location="/repo/tests/t.py:3",
+                    algorithm_raw="RSA", usage=Usage.SIGNATURE, key_bits=2048, non_production=True),
+    ], kb)
+    manifest = Manifest.model_validate({
+        "client_id": "test", "authorized_by": "t", "scope": {"hosts": ["api.example.com"]},
+        "systems": [{"name": "payments", "criticality": 3, "confidentiality_years": 5, "targets": []}],
+    })
+    log = AgentLog(tmp_path / "agent_log.jsonl")
+    targets = propose_targets(manifest, {"doc": "we run api.example.com"}, FakeLLM(json.dumps(
+        [{"system": "payments", "collector": "tls_endpoint", "target": "api.example.com:443", "rationale": "r"}])), log)
+    item = IntelItem(source="CIRG", title="t", url="https://cirg.org/statements/1/")
+    changes = propose_updates([item], kb, FakeLLM(json.dumps([{
+        "item_url": item.url, "change_type": "new_algorithm", "detail": "Add HQC", "rationale": "r",
+        "change": {"algorithm": {"name": "HQC", "family": "HQC", "exposure": "post_quantum"}}}])), log)
+    return [a.id for a in found], [p["id"] for p in targets], [p["id"] for p in changes]
+
+
+def test_ids_are_unchanged_and_hashed_as_ids_not_for_security(tmp_path, monkeypatch):
+    """The values were recorded before ``usedforsecurity=False`` was added: rulings recorded against them
+    must still apply. A FIPS build refuses SHA-1 unless it is declared not to be for security, which the
+    stand-in below does too."""
+    real = hashlib.sha1
+
+    def fips_sha1(data=b"", *, usedforsecurity=True):
+        if usedforsecurity:
+            raise ValueError("[digital envelope routines] unsupported: SHA-1 is not allowed for security")
+        return real(data, usedforsecurity=False)
+
+    monkeypatch.setattr(hashlib, "sha1", fips_sha1)
+    findings, targets, changes = _ids(tmp_path)
+    assert findings == ["91bb030326c5", "da759987d8a7"]  # production, then the same in test code
+    assert targets == ["69df2af447"]
+    assert changes == ["9f144e684c"]

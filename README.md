@@ -161,7 +161,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 |---|---|
 | `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
 | `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it; refuses a bundle that does not match |
-| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
+| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]] [--allow-classical-tls]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Its TLS is post-quantum: TLS 1.3 and hybrid ML-KEM key exchange only, on OpenSSL 3.5 or later; `--allow-classical-tls` accepts classical key exchange and older OpenSSL, with a warning on every start (see [qsentinel's own cryptography](#qsentinels-own-cryptography)). Every key in the keys file must be at least 32 bytes. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
 
 ### Guidance intelligence
 
@@ -176,7 +176,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles |
+| `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles: at least 32 bytes, e.g. from `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
 | `QSENTINEL_NO_AGENT_CACHE` | `assess`, `run` | Set to `1` to ask the triage and narrative agents afresh, like `--no-cache` |
@@ -354,7 +354,7 @@ systems:
 ### Collect inside a client network, assess elsewhere
 
 ```bash
-export QSENTINEL_BUNDLE_KEY=...    # shared secret
+export QSENTINEL_BUNDLE_KEY=...    # shared secret, at least 32 bytes: python -c "import secrets; print(secrets.token_urlsafe(32))"
 export QSENTINEL_SHIP_URL=...      # e.g. a pre-signed object-store PUT URL
 qsentinel collect engagement.yaml -o out --ship
 ```
@@ -498,6 +498,60 @@ cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d
 
 Zeek closes its logs every hour, and an `expire` service deletes closed logs older than
 `RETENTION_DAYS` (default 30), so the sensor can run permanently. Collect at least once per retention period.
+
+---
+
+## qsentinel's own cryptography
+
+Evidence describes a client's weakest cryptography, so qsentinel protects it with algorithms a quantum
+computer does not break, wherever qsentinel decides.
+
+**The intake.** `qsentinel intake --cert --key` serves TLS 1.3 only, and only the hybrid ML-KEM
+key-exchange groups X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024. A delivery recorded today
+cannot be decrypted later, and a client that offers only classical groups is refused. This needs
+OpenSSL 3.5 or later in the intake's Python; the container image has it, and its build fails without it.
+Python cannot restrict a server's groups, so the intake restarts itself with `OPENSSL_CONF` pointing at
+the bundled [openssl-pq.cnf](src/qsentinel/knowledge/openssl-pq.cnf). At startup it checks that a
+classical-only handshake is refused, and logs the result with the certificate's key algorithm:
+
+```
+intake TLS: TLS 1.3 only; OpenSSL 3.5.9 29 Sep 2026; certificate key ML-DSA-65
+intake TLS: hybrid post-quantum key exchange only (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024); a classical-only handshake was refused
+```
+
+- Use an ML-DSA certificate, so that the intake's identity cannot be forged with a quantum computer
+  either. The intake warns when the key is anything else. Make one with OpenSSL 3.5 or later:
+  `openssl req -x509 -newkey mldsa65 -days 365 -nodes -subj /CN=intake.example.com -addext subjectAltName=DNS:intake.example.com -keyout key.pem -out cert.pem`.
+  Collectors trust it through `SSL_CERT_FILE` or the system store, and they need OpenSSL 3.5 too.
+- If you set `OPENSSL_CONF` yourself, the intake uses yours, and the groups are your responsibility. It
+  still runs the check and warns if a classical handshake is accepted. The configuration applies to every
+  TLS connection the intake process makes, including model calls under `--assess --allow-llm`.
+- `--allow-classical-tls` is the escape hatch for clients or hosts without ML-KEM. It accepts classical
+  key exchange and an OpenSSL older than 3.5, and it logs a warning on every start. TLS 1.3 is still
+  required.
+
+**Shipping.** `collect --ship` requires TLS 1.3 and warns when its OpenSSL is older than 3.5, because it
+can then only offer classical key exchange.
+
+**Bundles.** The index of every bundle is signed with HMAC-SHA256. With a 256-bit key that stays secure
+against a quantum computer, since Grover's search only halves the effective key length. Keys shorter than
+32 bytes are refused for signing and in the intake's keys file. Bundles signed with a shorter key before
+this rule still verify and unpack, with a warning, so earlier evidence stays readable. Generate a key with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+**Hashing.** Evidence files, bundles, the signed-off report, cache keys and prompts are hashed with SHA-256. SHA-1 is used only
+to derive short identifiers for findings and proposals, marked `usedforsecurity=False`. Reviewer rulings
+are recorded against those identifiers, so their values never change.
+
+**What qsentinel does not decide.**
+- Outbound TLS to model providers and intel feeds: on OpenSSL 3.5 or later Python offers X25519MLKEM768
+  first, but the server picks the group.
+- Releases and the image: these are not signed today. Downloads are checked against `SHA256SUMS`, and
+  images are pulled from GHCR over TLS. Signing with cosign or Sigstore would use ECDSA, which is
+  classical, until those tools support ML-DSA. The PyPI upload, when enabled, carries Sigstore
+  attestations, which are ECDSA.
+- Client certificates and a TLS-terminating proxy in front of the intake are yours. If they use RSA or
+  ECDSA, that part is classical.
 
 ---
 

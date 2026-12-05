@@ -151,8 +151,9 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
         seen = occurrences(obs)
         asset = CryptoAsset(
             # Production ids are unchanged from earlier versions, so recorded reviewer rulings still apply.
-            id=hashlib.sha1("|".join(map(str, key[:5] + key[6:] if not non_production else key)).encode())
-            .hexdigest()[:12],
+            # An identifier, not a security control: usedforsecurity=False, which FIPS builds require for SHA-1.
+            id=hashlib.sha1("|".join(map(str, key[:5] + key[6:] if not non_production else key)).encode(),
+                            usedforsecurity=False).hexdigest()[:12],
             system=system, algorithm=name, usage=Usage(usage), key_bits=bits, protocol=protocol,
             confidence=max((o.confidence for o in obs), key=_RANK.__getitem__),
             discovery_methods=sorted({o.collector for o in obs}),

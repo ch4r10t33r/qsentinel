@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 from . import __version__, bundle, history, intake, intel, pipeline, review
@@ -102,6 +104,8 @@ def main() -> None:
     p.add_argument("--assess", action="store_true", help="assess each engagement as its bundle arrives")
     p.add_argument("--allow-llm", action="store_true",
                    help="with --assess, let a delivered manifest's llm settings call a model on your credentials")
+    p.add_argument("--allow-classical-tls", action="store_true",
+                   help="accept classical key exchange, and OpenSSL older than 3.5: not post-quantum, warned on every start")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -255,9 +259,12 @@ def _dispatch(args) -> None:
     elif args.command == "intake":
         if bool(args.cert) != bool(args.key):
             raise ValueError("--cert and --key go together")
-        intake.serve(args.root, intake.load_keys(args.keys), args.host, args.port, args.cert, args.key,
+        keys = intake.load_keys(args.keys)  # before restarting, so a bad keys file is reported once
+        if args.cert and not args.allow_classical_tls and "OPENSSL_CONF" not in os.environ:
+            _restart_under(intake.PQ_CONF)
+        intake.serve(args.root, keys, args.host, args.port, args.cert, args.key,
                      on_received=(lambda d: print(f"report: {pipeline.assess(d, allow_llm=args.allow_llm)}"))
-                     if args.assess else None)
+                     if args.assess else None, allow_classical=args.allow_classical_tls)
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
@@ -279,6 +286,20 @@ def _dispatch(args) -> None:
             if args.no_cache:
                 os.environ[NO_CACHE_ENV] = "1"
             print(f"report: {pipeline.assess(args.out, args.intel)}")
+
+
+def _restart_under(config: Path) -> None:
+    """Run this same command again with OPENSSL_CONF set to ``config``. OpenSSL reads its configuration
+    once, when the ssl module first loads, and Python offers no way to set a server's key-exchange groups,
+    so the only way to apply them is a process that starts with the variable already set."""
+    env = {**os.environ, "OPENSSL_CONF": str(config)}
+    # A PyInstaller binary is its own interpreter; otherwise run the package, whatever script started it.
+    argv = [sys.executable, *sys.argv[1:]] if getattr(sys, "frozen", False) else \
+        [sys.executable, "-m", "qsentinel", *sys.argv[1:]]
+    sys.stdout.flush()
+    if os.name == "nt":  # Windows has no exec: the new process would outlive a parent that already returned
+        sys.exit(subprocess.call(argv, env=env))
+    os.execve(sys.executable, argv, env)
 
 
 if __name__ == "__main__":

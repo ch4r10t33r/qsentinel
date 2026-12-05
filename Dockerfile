@@ -5,6 +5,13 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.source="https://github.com/ch4r10t33r/qsentinel" \
       org.opencontainers.image.description="Post-quantum readiness assessment"
 
+# The intake serves post-quantum TLS (hybrid ML-KEM key exchange, ML-DSA certificates), which needs the
+# image's Python to link OpenSSL 3.5 or later; with an older one the intake refuses to start without
+# --allow-classical-tls. Fail the build instead, so a base image change cannot quietly drop it.
+RUN python -c "import ssl, sys; sys.exit(0 if ssl.OPENSSL_VERSION_INFO >= (3, 5) else \
+    ssl.OPENSSL_VERSION + ' is older than OpenSSL 3.5: no post-quantum TLS')" \
+    && python -c "import ssl; print(ssl.OPENSSL_VERSION)"
+
 ARG EXTRAS=""
 WORKDIR /src
 COPY pyproject.toml README.md ./
