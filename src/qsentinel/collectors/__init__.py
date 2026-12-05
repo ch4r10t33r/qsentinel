@@ -38,6 +38,8 @@ from . import (  # noqa: E402,F401  (built-in collectors)
     alb_logs,
     cloudtrail_kms,
     code_analyst,
+    dependencies,
+    socket_report,
     source_code,
     ssh_endpoint,
     tls_access_logs,

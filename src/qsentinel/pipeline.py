@@ -22,10 +22,11 @@ from .collectors import REGISTRY
 from .decisions import DecisionStore
 from .engine.areas import area_statuses
 from .engine.context import apply_context
+from .engine.dependencies import expand
 from .engine.inventory import build_inventory
 from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import dismissed, readiness_score, score
-from .knowledge import load_coverage_areas, load_kb, load_profile, load_rubric
+from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
 from .report.cbom import to_cbom
@@ -107,8 +108,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     llm = llm or make_llm(manifest)
     log = AgentLog(out / "agent_log.jsonl")
 
+    libraries = load_libraries()
+    observations, dependencies, declared = expand(observations, libraries)
     assets = build_inventory(observations, kb)
     apply_context(assets, manifest)
+    by_package = {(d.system, d.package.ecosystem, d.package.name, d.package.version): d for d in dependencies}
+    for a in assets:
+        if a.package and (d := by_package.get((a.system, a.package.ecosystem, a.package.name, a.package.version))):
+            a.recommendation = d.action
     triage(assets, kb, llm, log)
 
     # Human gate. An LLM cannot vouch for an LLM-only finding, and a person's ruling
@@ -127,6 +134,12 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     waiting = sum(a.awaiting_review for a in assets)
 
     score(assets, manifest, profile, today or date.today())
+    for d in dependencies:
+        mine = [a for a in assets if a.package and a.system == d.system and a.package.name == d.package.name
+                and a.package.version == d.package.version and a.package.ecosystem == d.package.ecosystem]
+        d.finding_ids = [a.id for a in mine]
+        d.used_in_code = any(a.used_in_code for a in mine)
+    alerted = [x for x in declared if x.package.alerts]
     readiness = readiness_score(assets)
     shipped = [a for a in assets if not a.non_production]
     decisions = DecisionStore(out)
@@ -145,6 +158,10 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "publicly_broken": sum(a.publicly_broken for a in shipped),
         "hndl_exposed": sum(a.hndl_exposed for a in shipped),
         "evidence_exposed": sum(a.evidence_exposed for a in shipped),
+        "crypto_dependencies": {s: sum(d.status == s for d in dependencies if not d.non_production)
+                                for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
+        "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)
+                                         for d in alerted),
         "by_priority": dict(Counter(a.priority.value for a in shipped)),
         "needs_review": waiting,
         "coverage_gaps": sum(not c.ok for c in coverage),
@@ -163,6 +180,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "generated": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool_version": __version__,
         "kb_version": kb.version,
+        "libraries_version": libraries.version,
         "kb_as_of": kb.as_of,
         "intel_synced": intel.last_synced(intel_dir) if intel_dir else None,
         "areas": [a.model_dump() for a in areas],
@@ -177,11 +195,18 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     }
     (out / "run.json").write_text(json.dumps(run, indent=2))
     (out / "inventory.json").write_text(json.dumps([a.model_dump(mode="json") for a in assets], indent=2))
+    (out / "dependencies.json").write_text(json.dumps({
+        "libraries_version": libraries.version,
+        "cryptographic": [d.model_dump(mode="json") for d in dependencies],
+        "alerts": [{"system": d.system, "package": d.package.model_dump(mode="json"), "locations": d.locations}
+                   for d in alerted],
+    }, indent=2))
     (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id), indent=2))
     report = out / "report.md"
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
+        dependencies=dependencies, alerted=alerted,
     ))
     return report

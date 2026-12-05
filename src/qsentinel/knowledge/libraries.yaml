@@ -1,0 +1,163 @@
+# Cryptographic libraries and runtimes: what each brings that a quantum computer breaks, and
+# from which version it offers post-quantum algorithms.
+#
+# name        knowledge-base name shown in reports
+# ecosystem   npm, pypi, golang, maven, cargo, nuget, composer, gem, or runtime
+# packages    names as they appear in lockfiles (PyPI names normalised: lower case, hyphens)
+# provides    classical public-key algorithms it offers; for a runtime, only its default TLS key
+#             exchange (what every connection uses unless configured otherwise)
+# pq          null: post-quantum support not yet researched (reported as unknown, never as absent)
+#             {none: true}: researched, no version offers it
+#             {from, algorithms}: the first version offering them
+#             tls_default_from: for runtimes, the first version whose TLS uses hybrid ML-KEM by default
+# pq_native   the library is itself post-quantum
+# verified    true only when every version above was read in the cited primary source
+#
+# Only versions read in a primary source are filled in. Everything else stays null until
+# researched: a guessed version would tell a client to upgrade to a release that may not help.
+version: "2026.12.1"
+as_of: "2026-12-05"
+
+libraries:
+  # --- Runtimes and system libraries ---
+  - name: OpenSSL
+    ecosystem: runtime
+    packages: [openssl]
+    provides: [{algorithm: X25519, usage: key_exchange}]
+    pq: {from: "3.5.0", algorithms: [ML-KEM, ML-DSA, SLH-DSA, X25519MLKEM768], tls_default_from: "3.5.0"}
+    sources: [https://openssl-library.org/news/openssl-3.5-notes/]
+    verified: true
+    notes: "3.5.0 default key shares are X25519MLKEM768 and X25519."
+  - name: Node.js
+    ecosystem: runtime
+    packages: [node]
+    provides: []
+    pq: {from: "24.7.0", algorithms: [ML-KEM, ML-DSA]}
+    sources: [https://nodejs.org/en/blog/release/v24.7.0]
+    verified: true
+    notes: >-
+      24.7.0 adds ML-KEM (crypto.encapsulate) and ML-DSA to node:crypto and WebCrypto. Whether TLS
+      offers X25519MLKEM768 by default is not confirmed; Node 24.5.0 and 22.20.0 are reported to
+      bundle OpenSSL 3.5 (not read in the release notes).
+  - name: Go
+    ecosystem: runtime
+    packages: [go]
+    provides: [{algorithm: X25519, usage: key_exchange}]
+    pq: {from: "1.24", algorithms: [ML-KEM, X25519MLKEM768], tls_default_from: "1.24"}
+    sources: [https://go.dev/doc/go1.24]
+    verified: true
+    notes: "crypto/mlkem; crypto/tls offers X25519MLKEM768 by default when CurvePreferences is unset. ML-DSA (crypto/mldsa) is reported for 1.27, not confirmed."
+  - name: Java (OpenJDK)
+    ecosystem: runtime
+    packages: [java]
+    provides: [{algorithm: X25519, usage: key_exchange}]
+    pq: {from: "24", algorithms: [ML-KEM, ML-DSA], tls_default_from: "27"}
+    sources: [https://openjdk.org/jeps/496, https://openjdk.org/jeps/497, https://openjdk.org/jeps/527]
+    verified: true
+    notes: "JEP 496 (ML-KEM) and 497 (ML-DSA) in JDK 24; JEP 527 makes X25519MLKEM768 the preferred TLS group in JDK 27."
+  - name: .NET
+    ecosystem: runtime
+    packages: [dotnet]
+    provides: []
+    pq: {from: "10.0", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
+    sources: [https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries]
+    verified: true
+    notes: "ML-DSA and SLH-DSA are marked experimental. Needs OS support (Windows CNG with PQC, or OpenSSL 3.5+). TLS uses the OS stack."
+  - name: Python
+    ecosystem: runtime
+    packages: [python]
+    provides: []
+    pq: null
+    verified: false
+    notes: "Its ssl module uses the OpenSSL it is linked against: supply an SBOM of the image to see that OpenSSL."
+  - name: libsodium
+    ecosystem: runtime
+    packages: [libsodium]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {from: "1.0.22", algorithms: [ML-KEM, X-Wing]}
+    sources: [https://raw.githubusercontent.com/jedisct1/libsodium/master/ChangeLog]
+    verified: true
+
+  # --- Libraries with researched post-quantum support ---
+  - name: cryptography
+    ecosystem: pypi
+    packages: [cryptography]
+    provides: &general
+      - {algorithm: RSA, usage: unknown}
+      - {algorithm: ECDSA, usage: signature}
+      - {algorithm: Ed25519, usage: signature}
+      - {algorithm: X25519, usage: key_exchange}
+      - {algorithm: ECDH, usage: key_exchange}
+    pq: {from: "48.0.0", algorithms: [ML-KEM, ML-DSA]}
+    sources: [https://cryptography.io/en/latest/changelog/]
+    verified: true
+    notes: "47.0.0 added ML-KEM and ML-DSA for AWS-LC and BoringSSL builds only; 48.0.0 for the OpenSSL 3.5 wheels."
+  - name: Bouncy Castle (Java)
+    ecosystem: maven
+    packages: ["org.bouncycastle:bcprov-jdk18on", "org.bouncycastle:bcprov-jdk15to18", "org.bouncycastle:bcprov-jdk15on",
+               "org.bouncycastle:bcprov-ext-jdk18on"]
+    provides: *general
+    pq: {from: "1.79", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
+    sources: [https://bouncycastle.org/releasenotes.html]
+    verified: true
+  - name: rustls
+    ecosystem: cargo
+    packages: [rustls]
+    provides: [{algorithm: X25519, usage: key_exchange}]
+    pq: {from: "0.23.22", algorithms: [X25519MLKEM768]}
+    sources: [https://github.com/rustls/rustls/releases]
+    verified: false
+    notes: "From 0.23.22 X25519MLKEM768 is offered by default at low priority with the aws-lc-rs provider; not with ring. When it became preferred is not confirmed."
+
+  # --- Post-quantum libraries ---
+  - {name: "@noble/post-quantum", ecosystem: npm, packages: ["@noble/post-quantum"], provides: [], pq_native: [ML-KEM, ML-DSA, SLH-DSA], pq: null, verified: false}
+  - {name: liboqs-python, ecosystem: pypi, packages: [liboqs-python, oqs], provides: [], pq_native: [ML-KEM, ML-DSA], pq: null, verified: false}
+  - {name: CIRCL, ecosystem: golang, packages: [github.com/cloudflare/circl], provides: [], pq_native: [ML-KEM, ML-DSA], pq: null, verified: false}
+  - {name: ml-kem (RustCrypto), ecosystem: cargo, packages: [ml-kem], provides: [], pq_native: [ML-KEM], pq: null, verified: false}
+
+  # --- Libraries whose post-quantum support is not yet researched ---
+  # npm
+  - {name: jsonwebtoken, ecosystem: npm, packages: [jsonwebtoken], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: jose, ecosystem: npm, packages: [jose], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}], pq: null, verified: false}
+  - {name: node-forge, ecosystem: npm, packages: [node-forge], provides: [{algorithm: RSA, usage: unknown}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: "@noble/curves", ecosystem: npm, packages: ["@noble/curves"], provides: [{algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: "@noble/ed25519", ecosystem: npm, packages: ["@noble/ed25519"], provides: [{algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: tweetnacl, ecosystem: npm, packages: [tweetnacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: libsodium-wrappers, ecosystem: npm, packages: [libsodium-wrappers, libsodium-wrappers-sumo, sodium-native], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: elliptic, ecosystem: npm, packages: [elliptic], provides: [{algorithm: ECDSA, usage: signature}, {algorithm: ECDH, usage: key_exchange}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: jsrsasign, ecosystem: npm, packages: [jsrsasign], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: OpenPGP.js, ecosystem: npm, packages: [openpgp], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: ssh2, ecosystem: npm, packages: [ssh2], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}, {algorithm: RSA, usage: signature}], pq: null, verified: false}
+  # PyPI
+  - {name: PyJWT, ecosystem: pypi, packages: [pyjwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: python-jose, ecosystem: pypi, packages: [python-jose], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: PyNaCl, ecosystem: pypi, packages: [pynacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: PyCryptodome, ecosystem: pypi, packages: [pycryptodome, pycryptodomex], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: Paramiko, ecosystem: pypi, packages: [paramiko], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}, {algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: python-ecdsa, ecosystem: pypi, packages: [ecdsa], provides: [{algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: python-rsa, ecosystem: pypi, packages: [rsa], provides: [{algorithm: RSA, usage: unknown}], pq: null, verified: false}
+  - {name: pyOpenSSL, ecosystem: pypi, packages: [pyopenssl], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false, notes: "Follows the linked OpenSSL."}
+  - {name: Authlib, ecosystem: pypi, packages: [authlib], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  # Go
+  - {name: golang.org/x/crypto, ecosystem: golang, packages: [golang.org/x/crypto], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false, notes: "Its ssh package added mlkem768x25519-sha256; the first release tag is not confirmed."}
+  - {name: golang-jwt, ecosystem: golang, packages: [github.com/golang-jwt/jwt/v5, github.com/golang-jwt/jwt/v4, github.com/dgrijalva/jwt-go], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  # Java
+  - {name: JJWT, ecosystem: maven, packages: ["io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl"], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: Nimbus JOSE+JWT, ecosystem: maven, packages: ["com.nimbusds:nimbus-jose-jwt"], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}], pq: null, verified: false}
+  # Rust
+  - {name: ring, ecosystem: cargo, packages: [ring], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: ed25519-dalek, ecosystem: cargo, packages: [ed25519-dalek], provides: [{algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: x25519-dalek, ecosystem: cargo, packages: [x25519-dalek], provides: [{algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: rsa (RustCrypto), ecosystem: cargo, packages: [rsa], provides: [{algorithm: RSA, usage: unknown}], pq: null, verified: false}
+  - {name: p256 (RustCrypto), ecosystem: cargo, packages: [p256], provides: [{algorithm: ECDSA, usage: signature, bits: 256}, {algorithm: ECDH, usage: key_exchange, bits: 256}], pq: null, verified: false}
+  - {name: jsonwebtoken (Rust), ecosystem: cargo, packages: [jsonwebtoken], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  # .NET
+  - {name: BouncyCastle.Cryptography, ecosystem: nuget, packages: [BouncyCastle.Cryptography, Portable.BouncyCastle], provides: *general, pq: null, verified: false}
+  - {name: System.IdentityModel.Tokens.Jwt, ecosystem: nuget, packages: [System.IdentityModel.Tokens.Jwt, Microsoft.IdentityModel.JsonWebTokens], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  # PHP
+  - {name: firebase/php-jwt, ecosystem: composer, packages: [firebase/php-jwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - {name: phpseclib, ecosystem: composer, packages: [phpseclib/phpseclib], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - {name: sodium_compat, ecosystem: composer, packages: [paragonie/sodium_compat], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  # Ruby
+  - {name: ruby-jwt, ecosystem: gem, packages: [jwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - {name: RbNaCl, ecosystem: gem, packages: [rbnacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}

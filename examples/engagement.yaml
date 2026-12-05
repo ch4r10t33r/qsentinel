@@ -17,6 +17,7 @@ systems:
     owner: Payments platform team  # who fixes findings here (default: "<name> team")
     targets:
       - {collector: source_code, target: examples/sample_repo}
+      - {collector: dependencies, target: examples/sample_repo}
   - name: customer-portal
     criticality: 3
     data_classification: confidential

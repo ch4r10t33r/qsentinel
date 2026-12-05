@@ -24,6 +24,9 @@ EXPOSURE_CAP = Priority.HIGH
 # Tests, examples and scripts protect nothing in production. They are listed, so the pattern is
 # not copied into shipped code, but never ranked above low or counted in the readiness score.
 NON_PRODUCTION_CAP = Priority.LOW
+# A library being present does not show its vulnerable algorithms are used. Until the system's
+# own code is seen using the same algorithm, a dependency finding is a lead, not a confirmed use.
+UNCONFIRMED_DEPENDENCY_CAP = Priority.MEDIUM
 # Usages whose compromise exposes recorded traffic. Unknown usage is treated as the worse case.
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION, Usage.UNKNOWN}
 _SEVERITY = list(Priority)  # most severe first
@@ -51,7 +54,12 @@ def band(risk_score: float, capped: bool) -> Priority:
 def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today: date) -> None:
     systems = {s.name: s for s in manifest.systems}
     horizon = max(1, profile.crqc_horizon_year - today.year)
+    in_code = {(a.system, a.algorithm) for a in assets if a.package is None and not a.non_production}
     for asset in assets:
+        # Only a direct dependency is credited with the code's use of an algorithm: a transitive one may
+        # sit unused behind a library the code never calls for it.
+        asset.used_in_code = asset.package is not None and bool(asset.package.direct) \
+            and (asset.system, asset.algorithm) in in_code
         if dismissed(asset):
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
             asset.attacker_gain = ""
@@ -83,6 +91,9 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         )
         capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
         asset.priority = band(asset.risk_score, capped)
+        if asset.package is not None and not asset.used_in_code and \
+                _SEVERITY.index(asset.priority) < _SEVERITY.index(UNCONFIRMED_DEPENDENCY_CAP):
+            asset.priority = UNCONFIRMED_DEPENDENCY_CAP
         if asset.non_production:
             asset.priority = NON_PRODUCTION_CAP
         asset.attacker_gain = attacker_gain(asset, shelf_life, evidence) if asset.risk_score > 0 else ""

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..models import Exposure, NSAStatus, Usage
 
@@ -124,6 +124,53 @@ def load_coverage_areas() -> list[CoverageArea]:
 
 def load_rubric() -> Rubric:
     return Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
+
+
+class Provided(BaseModel):
+    algorithm: str
+    usage: Usage = Usage.UNKNOWN
+    bits: int | None = None
+
+
+class PQSupport(BaseModel):
+    none: bool = False  # researched: no version offers post-quantum algorithms
+    from_: str | None = Field(None, alias="from")
+    algorithms: list[str] = []
+    tls_default_from: str | None = None
+
+
+class Library(BaseModel):
+    """A cryptographic library or runtime, and from which version it offers post-quantum algorithms."""
+
+    name: str
+    ecosystem: str
+    packages: list[str]
+    provides: list[Provided] = []
+    pq: PQSupport | None = None  # None: not yet researched
+    pq_native: list[str] = []
+    sources: list[str] = []
+    verified: bool = False
+    notes: str = ""
+    replacement: str = ""
+
+
+class Libraries:
+    def __init__(self, version: str, libraries: list[Library]):
+        self.version = version
+        self.libraries = libraries
+        self._index = {(lib.ecosystem, _package_key(lib.ecosystem, p)): lib for lib in libraries for p in lib.packages}
+
+    def lookup(self, ecosystem: str, name: str) -> Library | None:
+        return self._index.get((ecosystem, _package_key(ecosystem, name)))
+
+
+def _package_key(ecosystem: str, name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower() if ecosystem == "pypi" else name.lower()
+
+
+def load_libraries() -> Libraries:
+    data = yaml.safe_load(resources.files(__package__).joinpath("libraries.yaml").read_text())
+    return Libraries(data["version"], [Library.model_validate(lib) for lib in data["libraries"]])
 
 
 def load_kb() -> KnowledgeBase:

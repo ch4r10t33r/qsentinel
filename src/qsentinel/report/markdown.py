@@ -7,7 +7,17 @@ from collections import Counter, defaultdict
 from ..engine.rubric import MAX_LEVEL, milestone_status
 from ..engine.scoring import BANDS, EXPOSURE_CAP, EXPOSURE_WEIGHT, dismissed
 from ..knowledge import KnowledgeBase, Profile, Rubric
-from ..models import AreaStatus, Coverage, CryptoAsset, FindingKind, FixRoute, IntelItem, Origin, Priority
+from ..models import (
+    AreaStatus,
+    Coverage,
+    CryptoAsset,
+    DependencyStatus,
+    FindingKind,
+    FixRoute,
+    IntelItem,
+    Origin,
+    Priority,
+)
 from ..review import DRAFT
 
 _SEVERITY = list(Priority)
@@ -130,9 +140,11 @@ def _defects(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
 
 
 def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str]) -> list[str]:
-    own = [a for a in _ranked(scored) if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED]
+    own = [a for a in _ranked(scored)
+           if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED and a.package is None]
     return [
         "## Quantum exposure",
+        f"In the system's own code, configuration and traffic (dependencies are listed in the next section). "
         f"Correct use of algorithms a quantum computer breaks. Rated as migration priority and capped at "
         f"{EXPOSURE_CAP.value} while no break is public. NSA status follows {kb.nsa_basis}.",
         "HNDL marks data recorded today that must outlast the migration; evidence marks signed records that must "
@@ -160,6 +172,68 @@ def _non_production(found: list[CryptoAsset], refs: dict[str, str]) -> list[str]
         _table(["Ref", "System", "Algorithm", "Usage", "Kind", "Observed", "Seen at"],
                [[refs[a.id], a.system, _name(a), a.usage.value, a.kind.value, f"{a.observation_count:,}x", _seen(a)]
                 for a in _ranked(found)]),
+    ]
+
+
+_STATUS = {
+    "no_support": "none in any version", "upgrade": "in a later version", "unknown": "not yet established",
+    "supported": "in this version", "post_quantum": "post-quantum library",
+}
+
+
+def _dependencies(deps: list[DependencyStatus], refs: dict[str, str]) -> list[str]:
+    if not deps:
+        return []
+    order = ["no_support", "upgrade", "unknown", "supported", "post_quantum"]
+    rows = []
+    for d in sorted(deps, key=lambda d: (d.non_production, order.index(d.status), d.system, d.package.name)):
+        p = d.package
+        direct = "" if p.direct is None else "direct" if p.direct else "transitive"
+        rows.append([
+            ", ".join(sorted((refs[i] for i in d.finding_ids if i in refs), key=lambda f: int(f[1:]))), d.system, p.name + (" (dev/test)" if d.non_production else ""),
+            p.version or "unpinned", direct, "; ".join(d.locations), ", ".join(d.brings) or "-",
+            _STATUS[d.status] + ("" if d.verified or d.status in ("unknown", "post_quantum") else " (unconfirmed)"),
+            "yes" if d.used_in_code else "", d.action,
+        ])
+    return [
+        "## Cryptographic dependencies",
+        "Libraries and runtimes each system ships with that provide cryptography, from lockfiles, manifests, images "
+        "and SBOMs. *Used in code* means the dependency is direct and the system's own code was seen using the same "
+        "algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
+        "does not show its vulnerable algorithms are used. Post-quantum versions come from the library knowledge base, which cites a "
+        "source for each.",
+        _table(["Refs", "System", "Package", "Version", "Direct", "Declared at", "Brings", "Post-quantum support",
+                "Used in code", "Action"], rows),
+    ]
+
+
+_SEVERITIES = ["critical", "high", "medium", "low"]
+
+
+def _supply_chain(alerted: list, deps: list[DependencyStatus]) -> list[str]:
+    if not alerted:
+        return []
+    crypto = {(d.system, d.package.ecosystem, d.package.name, d.package.version) for d in deps}
+    rows, minor = [], 0
+    for d in alerted:
+        p = d.package
+        is_crypto = (d.system, p.ecosystem, p.name, p.version) in crypto
+        for a in p.alerts:
+            if a.severity not in ("critical", "high"):
+                minor += 1
+                continue
+            rows.append((_SEVERITIES.index(a.severity), not is_crypto, [
+                a.severity, d.system, p.name + (" (crypto)" if is_crypto else ""), p.version or "",
+                "" if p.direct is None else "direct" if p.direct else "transitive", a.category, a.type,
+                ", ".join(a.ids), a.fix, "; ".join(d.locations), a.source,
+            ]))
+    rows.sort(key=lambda r: (r[0], r[1], r[2][1], r[2][2]))
+    return [
+        "## Supply-chain alerts",
+        "High and critical alerts raised on dependencies by the supply-chain scanner, as of its scan; cryptographic "
+        f"libraries first. {minor} lower-severity alert(s) are in `dependencies.json`.",
+        _table(["Severity", "System", "Package", "Version", "Direct", "Category", "Type", "IDs", "Fix", "Declared at",
+                "Source"], [r[2] for r in rows]) if rows else "No high or critical alerts.",
     ]
 
 
@@ -262,6 +336,9 @@ def _method(profile: Profile) -> list[str]:
         "correct use of an algorithm a quantum computer breaks. Supplier-owned exposure is reported once per supplier.\n"
         "- Findings in tests, examples and scripts (recognised by path) are ranked low and reported separately; "
         "they do not count towards the readiness score.\n"
+        "- Dependencies are matched against a knowledge base of cryptographic libraries and runtimes. Each brings "
+        "the algorithms it offers into the inventory; until the system's own code is seen using the same algorithm, "
+        "such a finding is ranked no higher than medium.\n"
         "- Readiness score = 100 minus the average finding score. It is an average, so read it with the findings "
         "tables: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
@@ -287,6 +364,7 @@ def render(
     *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
     rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
+    dependencies: list[DependencyStatus] | None = None, alerted: list | None = None,
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
@@ -307,6 +385,8 @@ def render(
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
         *_defects(scored, refs),
         *_exposure(scored, kb, refs),
+        *_dependencies(dependencies or [], refs),
+        *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),
         *_routes(scored),

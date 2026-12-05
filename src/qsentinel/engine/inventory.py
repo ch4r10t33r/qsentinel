@@ -84,15 +84,18 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
         # An algorithm with only one possible use (Ed25519 signs) fills in a use the collector could not see.
         use = algo.usage if o.usage is Usage.UNKNOWN and algo and algo.usage else o.usage
         # Production and test code stay apart, so a test fixture never hides or inflates a real finding.
-        key = (o.system, algo.name if algo else o.algorithm_raw, use.value, bits, o.protocol, o.non_production)
+        key: tuple = (o.system, algo.name if algo else o.algorithm_raw, use.value, bits, o.protocol, o.non_production)
+        if o.package:  # one finding per library and version, so each has its own fix
+            key += (f"{o.package.ecosystem}:{o.package.name}@{o.package.version}",)
         groups.setdefault(key, []).append(o)
 
     assets = []
     for key, obs in groups.items():
-        system, name, usage, bits, protocol, non_production = key
+        system, name, usage, bits, protocol, non_production = key[:6]
         asset = CryptoAsset(
             # Production ids are unchanged from earlier versions, so recorded reviewer rulings still apply.
-            id=hashlib.sha1("|".join(map(str, key if non_production else key[:-1])).encode()).hexdigest()[:12],
+            id=hashlib.sha1("|".join(map(str, key[:5] + key[6:] if not non_production else key)).encode())
+            .hexdigest()[:12],
             system=system, algorithm=name, usage=Usage(usage), key_bits=bits, protocol=protocol,
             confidence=max((o.confidence for o in obs), key=_RANK.__getitem__),
             discovery_methods=sorted({o.collector for o in obs}),
@@ -103,6 +106,7 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
             llm_derived=all(o.origin == "llm" for o in obs),
             fix_route=_fix_route(obs),
             non_production=non_production,
+            package=obs[0].package,
         )
         classify(asset, kb.lookup(name), kb)
         assets.append(asset)

@@ -83,9 +83,55 @@ class FixRoute(str, Enum):
     CONFIGURATION = "configuration"
     CERTIFICATE_REISSUE = "certificate_reissue"
     KEY_REPLACEMENT = "key_replacement"
+    DEPENDENCY_UPGRADE = "dependency_upgrade"  # usually cheaper than changing the code that calls it
     CODE_CHANGE = "code_change"
     VENDOR = "vendor"
     UNKNOWN = "unknown"
+
+
+class PackageAlert(BaseModel):
+    """A supply-chain alert on a package, as reported by a scanner such as Socket."""
+
+    source: str  # the tool that raised it
+    severity: str  # low, medium, high, critical
+    category: str  # vulnerability, supplyChainRisk, maintenance, quality, license, other
+    type: str
+    ids: list[str] = []  # CVE and GHSA ids
+    fix: str = ""
+
+
+class Package(BaseModel):
+    """A dependency or runtime as declared in a lockfile, manifest, image or SBOM."""
+
+    ecosystem: str  # npm, pypi, golang, maven, cargo, nuget, composer, gem, or runtime
+    name: str
+    version: str | None = None  # the lowest version a range allows, when only a range is declared
+    direct: bool | None = None  # None: the files do not say
+    dev: bool = False
+    declared_at: str = ""  # file:line, relative to the collector target
+    alerts: list[PackageAlert] = []
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} {self.version}" if self.version else self.name
+
+
+class DependencyStatus(BaseModel):
+    """A cryptographic library or runtime a system ships with, and what to do about it."""
+
+    system: str
+    package: Package
+    locations: list[str]  # every file:line that declares it
+    library: str  # knowledge-base name
+    status: str  # post_quantum, supported, upgrade, no_support, unknown
+    pq_from: str | None = None
+    pq_algorithms: list[str] = []
+    brings: list[str] = []  # quantum-vulnerable algorithms it offers
+    action: str
+    verified: bool = False
+    non_production: bool = False
+    used_in_code: bool = False
+    finding_ids: list[str] = []
 
 
 class Observation(BaseModel):
@@ -105,6 +151,9 @@ class Observation(BaseModel):
     count: int = 1  # connections or occurrences this observation stands for
     fix_route: FixRoute = FixRoute.UNKNOWN  # left unknown, the pipeline uses the collector's default
     non_production: bool = False  # found in tests, examples, scripts or similar
+    # Set when the observation is a dependency. With no algorithm it only records the package;
+    # the assessment decides from the library knowledge base what cryptography it brings.
+    package: Package | None = None
 
 
 class Coverage(BaseModel):
@@ -146,6 +195,8 @@ class CryptoAsset(BaseModel):
     evidence: list[str]
     observation_count: int
     occurrences: list[Occurrence] = []  # every place it was seen, in file and line order
+    package: Package | None = None  # the dependency that brings it, for findings from dependencies
+    used_in_code: bool = False  # for a dependency finding: the system's own code uses the same algorithm
     llm_derived: bool = False  # no rule-based collector corroborates it
     review: Review = Review.NONE
     review_note: str = ""

@@ -44,6 +44,8 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `cloudtrail_kms` | Directory of AWS CloudTrail log files | Which KMS keys sign, encrypt or agree keys, with which algorithms, weighted by calls | No |
 | `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only), by pattern | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
+| `dependencies` | Directory | Every package and runtime declared in lockfiles (npm, pnpm, Yarn, uv, Poetry, Pipenv, Go, Cargo, Bundler, Composer, NuGet), manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `pom.xml`, Gradle, `.csproj`), runtime pins (`engines`, `.nvmrc`, `.python-version`, `.tool-versions`, `go.mod`, Dockerfile `FROM`) and CycloneDX or SPDX SBOMs, each with the line that declares it | No |
+| `socket_report` | A Socket full-scan export (`socket scan view <id> --json --stream`, or the full-scan API) | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation) | No: reads a file the client exports |
 
 Log collectors read plain and gzipped files. They never copy client addresses, caller identities,
 URLs or user agents into the evidence.
@@ -166,6 +168,31 @@ qsentinel signoff runs/example --by "A. Reviewer"
 Source files in languages `source_code` does not read (Groovy, F#, Haskell, Solidity, Vue single-file
 components and others) are counted by extension and listed in the report's coverage table as
 `NOT READ`, so a repository mostly in such a language is never mistaken for one with little cryptography.
+
+### Dependencies and runtimes
+
+Most cryptography reaches an application through its libraries and runtime. `dependencies` records
+every declared package; the assessment matches them against
+[libraries.yaml](src/qsentinel/knowledge/libraries.yaml), a knowledge base of cryptographic libraries
+and runtimes that says what each brings and from which version it offers ML-KEM or ML-DSA, with a
+cited source for every version. The report's *Cryptographic dependencies* section gives, for each:
+the version in use, direct or transitive, the file and line declaring it, what it brings, whether a
+post-quantum version exists, and the action (upgrade to a stated version, require one where a
+floating tag or range also allows older releases, or replace). Libraries not yet researched are
+reported as *not yet established*, never as lacking support.
+
+A library being present does not show its vulnerable algorithms are used. A dependency finding is
+ranked no higher than medium unless the dependency is direct and the system's own code uses the
+same algorithm. Development dependencies count as non-production.
+
+Point `dependencies` at the repository root for workspaces, so the root lockfile is read; without a
+lockfile only declared ranges are seen, and transitive dependencies are not. Operating-system
+packages in a base image (its OpenSSL, for example) are not read from a Dockerfile; supply an SBOM
+of the image (from Syft or Trivy) as a `dependencies` target to include them.
+
+Socket alerts appear in *Supply-chain alerts*, high and critical first, cryptographic libraries
+first; the rest are in `dependencies.json`. qsentinel reads an exported file and never calls
+Socket's API.
 
 ### Where each finding was seen
 

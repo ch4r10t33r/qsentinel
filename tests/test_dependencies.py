@@ -1,0 +1,201 @@
+"""Dependencies and runtimes: what a system ships with, what it brings, and what to do about it."""
+
+import json
+
+import pytest
+
+from helpers import run, system
+from qsentinel.collectors import lockfiles
+from qsentinel.knowledge import load_libraries
+
+
+def repo(tmp_path, files: dict[str, str]):
+    root = tmp_path / "repo"
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    return root
+
+
+def dep_run(tmp_path, files, collectors=("dependencies",), **overrides):
+    root = repo(tmp_path, files)
+    targets = [{"collector": c, "target": str(root)} for c in collectors]
+    _, _, out = run(tmp_path, [system(targets=targets, **overrides)], scope_paths=[root])
+    return out
+
+
+def deps(out) -> dict[str, dict]:
+    return {d["package"]["name"]: d for d in json.loads((out / "dependencies.json").read_text())["cryptographic"]}
+
+
+def assets(out) -> list[dict]:
+    return json.loads((out / "inventory.json").read_text())
+
+
+def npm_lock(packages: dict[str, dict], direct: dict[str, str]) -> dict[str, str]:
+    lock = {"lockfileVersion": 3, "packages": {"": {"dependencies": direct},
+                                              **{f"node_modules/{k}": v for k, v in packages.items()}}}
+    return {"package-lock.json": json.dumps(lock, indent=2), "package.json": json.dumps({"dependencies": direct})}
+
+
+# --- What the report must say about each cryptographic dependency ---
+
+def test_a_crypto_library_is_reported_with_the_line_that_declares_it(tmp_path):
+    """The point of the finding is the edit: the engineer needs the file and line to change."""
+    out = dep_run(tmp_path, npm_lock({"jsonwebtoken": {"version": "9.0.2"}, "left-pad": {"version": "1.3.0"}},
+                                     {"jsonwebtoken": "^9.0.0"}))
+    jwt = deps(out)["jsonwebtoken"]
+    lock = (tmp_path / "repo" / "package-lock.json").read_text().splitlines()
+    line = int(jwt["locations"][0].split(":")[1])
+    assert '"node_modules/jsonwebtoken"' in lock[line - 1]
+    assert jwt["package"]["direct"] and set(jwt["brings"]) == {"RSA", "ECDSA"}
+    assert "left-pad" not in deps(out)  # only cryptographic packages are findings
+    section = (out / "report.md").read_text().split("## Cryptographic dependencies")[1].split("\n## ")[0]
+    assert f"package-lock.json:{line}" in section
+
+
+@pytest.mark.parametrize("version,state,advice", [
+    ("46.0.0", "upgrade", "Upgrade cryptography to 48.0.0 or later"),
+    ("48.0.0", "supported", "offers ML-KEM, ML-DSA"),
+])
+def test_the_action_depends_on_whether_the_version_in_use_has_post_quantum_algorithms(tmp_path, version, state, advice):
+    out = dep_run(tmp_path, {"requirements.txt": f"cryptography=={version}\n"})
+    found = deps(out)["cryptography"]
+    assert found["status"] == state and advice in found["action"]
+
+
+def test_unresearched_libraries_are_unknown_never_reported_as_lacking_support(tmp_path):
+    """Saying a library has no post-quantum version, without a source, would send a client to replace it needlessly."""
+    out = dep_run(tmp_path, {"requirements.txt": "pyjwt==2.10.0\n"})
+    found = deps(out)["pyjwt"]
+    assert found["status"] == "unknown" and "not yet established" in found["action"]
+
+
+def test_every_version_claim_in_the_library_knowledge_base_cites_a_source():
+    """A version threshold with no source is a guess, and a guess here becomes an upgrade instruction."""
+    for lib in load_libraries().libraries:
+        if lib.pq and lib.pq.from_:
+            assert lib.sources, lib.name
+
+
+# --- Runtimes ---
+
+@pytest.mark.parametrize("go,algorithm,score_zero", [("1.23", "X25519", False), ("1.24", "X25519MLKEM768", True)])
+def test_a_runtime_contributes_its_default_tls_key_exchange(tmp_path, go, algorithm, score_zero):
+    """From Go 1.24 every TLS connection uses hybrid ML-KEM by default; before it, classical X25519."""
+    out = dep_run(tmp_path, {"go.mod": f"module example.com/x\n\ngo {go}\n"})
+    found = {a["algorithm"]: a for a in assets(out)}
+    assert algorithm in found and (found[algorithm]["risk_score"] == 0) is score_zero
+
+
+def test_a_floating_image_tag_is_told_to_require_the_version_not_to_upgrade(tmp_path):
+    """node:24 may already be 24.7 or later; the right instruction is to pin the floor, not to upgrade."""
+    out = dep_run(tmp_path, {"Dockerfile": "FROM node:24-alpine\nRUN npm ci\n"})
+    action = deps(out)["node"]["action"]
+    assert "also allows releases before 24.7.0" in action and "Dockerfile:1" in deps(out)["node"]["locations"]
+
+
+# --- How much a dependency finding should count ---
+
+def test_a_library_alone_is_a_lead_and_ranks_no_higher_than_medium(tmp_path):
+    """Presence is not use: a library that offers RSA may never be called for it."""
+    out = dep_run(tmp_path, {"requirements.txt": "pyjwt==2.10.0\n"}, criticality=5, data_classification="confidential")
+    ranked = [a["priority"] for a in assets(out) if a["package"]]
+    assert ranked and all(p in ("medium", "low") for p in ranked)
+
+
+def test_direct_use_in_the_systems_own_code_lifts_the_cap_but_a_transitive_dependency_stays_capped(tmp_path):
+    code = {"app.py": 'alg = "RS256"\n'}
+    lock = npm_lock({"jsonwebtoken": {"version": "9.0.2"}, "jws": {"version": "4.0.0"},
+                     "node-forge": {"version": "1.3.1"}}, {"jsonwebtoken": "^9.0.0"})
+    out = dep_run(tmp_path, {**code, **lock}, collectors=("dependencies", "source_code"),
+                  criticality=5, data_classification="confidential")
+    rsa = {a["package"]["name"]: a for a in assets(out) if a["package"] and a["algorithm"] == "RSA"}
+    assert rsa["jsonwebtoken"]["used_in_code"] and rsa["jsonwebtoken"]["priority"] == "high"
+    assert not rsa["node-forge"]["used_in_code"] and rsa["node-forge"]["priority"] == "medium"
+
+
+def test_development_dependencies_are_not_production(tmp_path):
+    out = dep_run(tmp_path, {"requirements-dev.txt": "pyjwt==2.10.0\n"})
+    assert deps(out)["pyjwt"]["non_production"]
+    assert all(a["non_production"] for a in assets(out) if a["package"])
+
+
+# --- Supply-chain alerts from Socket ---
+
+SOCKET = "\n".join(json.dumps(a) for a in [
+    {"type": "npm", "name": "jsonwebtoken", "version": "8.5.1", "direct": True, "dev": False,
+     "manifestFiles": [{"file": "package-lock.json", "start": 12, "end": 14}],
+     "alerts": [{"key": "a1", "type": "criticalCVE", "category": "vulnerability", "severity": "critical",
+                 "props": {"cveId": "CVE-2022-23529", "ghsaId": "GHSA-27h2-hvpr-p74q"},
+                 "fix": {"type": "upgrade", "description": "Upgrade to 9.0.0"}}]},
+    {"type": "npm", "name": "left-pad", "version": "1.3.0", "direct": False,
+     "manifestFiles": [{"file": "package-lock.json", "start": 40, "end": 42}],
+     "alerts": [{"key": "a2", "type": "malware", "category": "supplyChainRisk", "severity": "high", "props": {}},
+                {"key": "a3", "type": "deprecated", "category": "maintenance", "severity": "middle", "props": {}}]},
+    {"_type": "scores", "value": {}},
+])
+
+
+def socket_run(tmp_path):
+    root = repo(tmp_path, {"socket.ndjson": SOCKET})
+    target = [{"collector": "socket_report", "target": str(root / "socket.ndjson")}]
+    _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
+    return out
+
+
+def test_socket_alerts_are_highlighted_with_ids_and_the_declaring_line(tmp_path):
+    """A known-vulnerable package is a fix today; the report must name the advisory and where to change it."""
+    out = socket_run(tmp_path)
+    section = (out / "report.md").read_text().split("## Supply-chain alerts")[1].split("\n## ")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| critical") or line.startswith("| high")]
+    assert "jsonwebtoken (crypto)" in rows[0] and "CVE-2022-23529, GHSA-27h2-hvpr-p74q" in rows[0]
+    assert "package-lock.json:12" in rows[0] and "Upgrade to 9.0.0" in rows[0]
+    assert "left-pad" in rows[1] and "malware" in rows[1]
+    assert "1 lower-severity alert(s)" in section  # Socket's "middle" is medium, kept out of the table
+
+
+def test_a_socket_package_is_also_assessed_as_a_cryptographic_dependency(tmp_path):
+    out = socket_run(tmp_path)
+    jwt = deps(out)["jsonwebtoken"]
+    assert jwt["package"]["alerts"][0]["ids"] == ["CVE-2022-23529", "GHSA-27h2-hvpr-p74q"]
+
+
+# --- Readers: each format, with the line that declares each package ---
+
+@pytest.mark.parametrize("name,text,expected", [
+    ("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      jose:\n        specifier: ^5\n"
+     "        version: 5.9.6\npackages:\n  jose@5.9.6:\n    resolution: {integrity: x}\n",
+     ("npm", "jose", "5.9.6", True, 9)),
+    ("yarn.lock", '# yarn lockfile v1\n\n"tweetnacl@^1.0.3":\n  version "1.0.3"\n', ("npm", "tweetnacl", "1.0.3", None, 3)),
+    ("uv.lock", 'version = 1\n\n[[package]]\nname = "PyJWT"\nversion = "2.10.1"\n', ("pypi", "pyjwt", "2.10.1", None, 4)),
+    ("go.mod", "module x\n\ngo 1.22\n\nrequire (\n\tgolang.org/x/crypto v0.31.0 // indirect\n)\n",
+     ("golang", "golang.org/x/crypto", "0.31.0", False, 6)),
+    ("Cargo.lock", 'version = 3\n\n[[package]]\nname = "ring"\nversion = "0.17.8"\n', ("cargo", "ring", "0.17.8", None, 4)),
+    ("Gemfile.lock", "GEM\n  specs:\n    jwt (2.9.3)\n\nDEPENDENCIES\n  jwt\n", ("gem", "jwt", "2.9.3", True, 3)),
+    ("composer.lock", json.dumps({"packages": [{"name": "firebase/php-jwt", "version": "v6.10.1"}]}, indent=1),
+     ("composer", "firebase/php-jwt", "6.10.1", None, 4)),
+    ("pom.xml", "<project><properties><jjwt.version>0.12.6</jjwt.version></properties><dependencies>\n<dependency>"
+     "\n<groupId>io.jsonwebtoken</groupId>\n<artifactId>jjwt-api</artifactId>\n<version>${jjwt.version}</version>"
+     "\n</dependency></dependencies></project>", ("maven", "io.jsonwebtoken:jjwt-api", "0.12.6", True, 4)),
+    ("build.gradle", "dependencies {\n  implementation 'org.bouncycastle:bcprov-jdk18on:1.78'\n}\n",
+     ("maven", "org.bouncycastle:bcprov-jdk18on", "1.78", True, 2)),
+    ("App.csproj", '<Project>\n  <ItemGroup>\n    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />\n',
+     ("nuget", "BouncyCastle.Cryptography", "2.4.0", True, 3)),
+    ("bom.cdx.json", json.dumps({"components": [{"purl": "pkg:pypi/PyNaCl@1.5.0"}]}), ("pypi", "pynacl", "1.5.0", None, 1)),
+    (".tool-versions", "nodejs 22.11.0\n", ("runtime", "node", "22.11.0", True, 1)),
+])
+def test_each_format_yields_the_package_and_its_line(tmp_path, name, text, expected):
+    path = tmp_path / name
+    path.write_text(text)
+    reader = lockfiles.reader_for(path)
+    found = [p for p in reader(path, text) if p.name == expected[1]]
+    assert found, [p.name for p in reader(path, text)]
+    p = found[0]
+    assert (p.ecosystem, p.name, p.version, p.direct, int(p.declared_at.rsplit(":", 1)[1])) == expected
+
+
+def test_a_malformed_file_is_reported_and_does_not_hide_the_others(tmp_path):
+    out = dep_run(tmp_path, {"package-lock.json": "{not json", "requirements.txt": "pyjwt==2.10.0\n"})
+    assert "pyjwt" in deps(out)
+    assert "Could not read: package-lock.json" in (out / "report.md").read_text()

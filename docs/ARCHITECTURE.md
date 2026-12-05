@@ -199,6 +199,16 @@ The usual rule, that signatures cannot be harvested, holds for authentication. I
 records kept as evidence: once a scheme can be forged, a record can be backdated and will verify. A
 system's `evidence_years` therefore plays the part confidentiality lifetime plays for encryption.
 
+**13i. Dependencies are facts at collection, findings at assessment.**
+The `dependencies` and `socket_report` collectors record every declared package as it is, without
+deciding what is cryptographic. The assessment matches packages against the library knowledge base,
+so updating that knowledge base re-rates an old bundle without collecting again. Each library turns
+into ordinary algorithm findings (a JWT library's RSA is scored as RSA), one per library and version,
+so each has its own fix. A library's presence is not proof of use: such findings are capped at medium
+unless the dependency is direct and the system's own code uses the same algorithm. The knowledge base
+records a post-quantum version only when it was read in a primary source; everything else is reported
+as not yet established, because a wrong version becomes a wrong upgrade instruction.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -246,7 +256,11 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   code is recognised by path only. Languages without rules (for example Kotlin-specific libraries, Elixir,
   Swift CryptoKit) are scanned only for names common to all, such as JWT algorithms and curve names.
   Languages it does not read at all are counted and reported as not read, never skipped silently.
-- No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
+- Dependencies are matched by name and version only: there is no call graph, so whether a transitive
+  library's algorithms are reached is not known. About 35 libraries in the knowledge base still have no
+  researched post-quantum version, and whether Node's TLS offers hybrid key exchange by default is not
+  confirmed. Operating-system packages are read only from an SBOM.
+- Socket exports are parsed from the documented full-scan schema; alert types are shown as Socket names them.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
 - The CBOM is not yet validated against the CycloneDX schema.
 - The Claude adapter is written to the documented SDK but has not been exercised against the API
