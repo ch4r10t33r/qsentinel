@@ -23,7 +23,15 @@ class System(BaseModel):
     data_classification: str = "internal"
     confidentiality_years: int | None = None  # overrides the profile default
     vendor_managed: bool = False
+    vendor: str = ""  # who owns fixes when vendor_managed
+    owner: str = ""  # who owns fixes otherwise; defaults to "<name> team"
     targets: list[Target] = []
+
+    @property
+    def fix_owner(self) -> str:
+        if self.vendor_managed:
+            return self.vendor or "the vendor"
+        return self.owner or f"{self.name} team"
 
 
 class Scope(BaseModel):
@@ -55,6 +63,8 @@ class Manifest(BaseModel):
     authorized_by: str
     scope: Scope
     systems: list[System]
+    # Coverage areas (knowledge/coverage_areas.yaml) agreed as absent from this estate, with the reason.
+    not_applicable: dict[str, str] = {}
     llm: LLMConfig = LLMConfig()
 
 

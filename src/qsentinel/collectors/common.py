@@ -5,11 +5,19 @@ from __future__ import annotations
 import gzip
 import re
 from pathlib import Path
+from typing import IO
+
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 
 from ..models import Confidence, Usage
 
+# SSH names that negotiate protocol behaviour rather than an algorithm.
+_SSH_PSEUDO = ("ext-info-", "kex-strict-")
+_SSH_DH_GROUP_BITS = {"1": 1024, "14": 2048, "15": 3072, "16": 4096, "17": 6144, "18": 8192}
 
-def open_text(path: Path):
+
+def open_text(path: Path) -> IO[str]:
     opener = gzip.open if path.suffix == ".gz" else open
     return opener(path, "rt", errors="ignore")
 
@@ -62,3 +70,69 @@ def suite_findings(suite: str, protocol: str, group: str | None = None) -> list[
         bulk = suite
     out.append((bulk, Usage.ENCRYPTION, Confidence.HIGH))
     return out
+
+
+def ssh_kex(name: str) -> tuple[str, int | None] | None:
+    """SSH key-exchange method name -> (algorithm, key bits). None for protocol pseudo-names."""
+    if name.startswith(_SSH_PSEUDO):
+        return None
+    if "mlkem768x25519" in name:
+        return "X25519MLKEM768", None
+    if "mlkem" in name:
+        return "ML-KEM", None
+    if "sntrup" in name:
+        return "sntrup761x25519", None
+    if name.startswith("curve25519"):
+        return "X25519", None
+    if name.startswith("curve448"):
+        return "X448", None
+    if m := re.match(r"ecdh-sha2-nistp(\d+)", name):
+        return "ECDH", int(m.group(1))
+    if m := re.match(r"diffie-hellman-group(\d+)-", name):
+        return "DH", _SSH_DH_GROUP_BITS.get(m.group(1))
+    if name.startswith("diffie-hellman"):
+        return "DH", None  # group exchange: size chosen per connection
+    return name, None
+
+
+def ssh_host_key(name: str) -> tuple[str, int | None] | None:
+    """SSH host-key or signature algorithm name -> (algorithm, key bits)."""
+    if name.startswith(_SSH_PSEUDO):
+        return None
+    if "ed25519" in name:
+        return "Ed25519", None
+    if "ed448" in name:
+        return "Ed448", None
+    if m := re.search(r"ecdsa-sha2-nistp(\d+)", name):
+        return "ECDSA", int(m.group(1))
+    for token, algorithm in (("rsa", "RSA"), ("dss", "DSA")):
+        if token in name:
+            return algorithm, None  # RSA names carry the hash, not the key size
+    return name, None
+
+
+def ssh_cipher(name: str) -> str:
+    if m := re.match(r"aes(128|192|256)", name):
+        return f"AES-{m.group(1)}"
+    return "ChaCha20" if name.startswith("chacha20") else "3DES" if name.startswith("3des") else name
+
+
+def certificate_findings(cert: x509.Certificate) -> list[tuple[str, int | None, str]]:
+    """(algorithm, key bits, what) for a certificate's own key and the issuer's signature on it."""
+    key = cert.public_key()
+    if isinstance(key, rsa.RSAPublicKey):
+        own: tuple[str, int | None] = ("RSA", key.key_size)
+    elif isinstance(key, ec.EllipticCurvePublicKey):
+        own = ("ECDSA", key.key_size)
+    elif isinstance(key, ed25519.Ed25519PublicKey):
+        own = ("Ed25519", None)
+    elif isinstance(key, ed448.Ed448PublicKey):
+        own = ("Ed448", None)
+    elif isinstance(key, dsa.DSAPublicKey):
+        own = ("DSA", key.key_size)
+    else:
+        own = (type(key).__name__, None)
+    sig = cert.signature_algorithm_oid._name
+    lowered = sig.lower()
+    issuer = "RSA" if "rsa" in lowered else "ECDSA" if "ecdsa" in lowered else "Ed25519" if "ed25519" in lowered else sig
+    return [(own[0], own[1], "certificate key"), (issuer, None, "issuer signature")]

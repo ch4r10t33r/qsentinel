@@ -6,6 +6,9 @@ migration_years: {default: 5, vendor_managed: 8}
 confidentiality_years: {public: 0, internal: 3, confidential: 7, restricted: 15}
 weights: {base: 0.4, criticality: 0.35, urgency: 0.25}
 
+# true only where CNSA 2.0 applies: AES-128 and SHA-256 then count as findings.
+cnsa_alignment: false
+
 milestones:
   - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
   - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}

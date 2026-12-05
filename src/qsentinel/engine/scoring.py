@@ -5,20 +5,44 @@ from __future__ import annotations
 from datetime import date
 
 from ..knowledge import Profile
-from ..manifest import Manifest
-from ..models import CryptoAsset, Exposure, Priority, Review, Usage
+from ..manifest import Manifest, System
+from ..models import CryptoAsset, Exposure, FindingKind, Priority, Review, Usage
+from .impact import attacker_gain
 
 EXPOSURE_WEIGHT = {
     Exposure.VULNERABLE: 1.0,
     Exposure.CLASSICALLY_WEAK: 0.6,
     Exposure.UNKNOWN: 0.5,  # unknown is not safe: it scores until someone resolves it
-    Exposure.REDUCED_MARGIN: 0.2,
+    Exposure.REDUCED_MARGIN: 0.2,  # only where the profile requires CNSA 2.0; otherwise 0
     Exposure.RESISTANT: 0.0,
     Exposure.POST_QUANTUM: 0.0,
 }
 BANDS = [(80, Priority.CRITICAL), (60, Priority.HIGH), (30, Priority.MEDIUM)]
+# No public break exists, so exposure is a migration priority and never an emergency.
+# Critical is kept for defects and for exposure after a recorded public break.
+EXPOSURE_CAP = Priority.HIGH
 # Usages whose compromise exposes recorded traffic. Unknown usage is treated as the worse case.
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION, Usage.UNKNOWN}
+_SEVERITY = list(Priority)  # most severe first
+
+
+def exposure_weight(exposure: Exposure, profile: Profile) -> float:
+    if exposure is Exposure.REDUCED_MARGIN and not profile.cnsa_alignment:
+        return 0.0
+    return EXPOSURE_WEIGHT[exposure]
+
+
+def confidentiality_years(system: System, profile: Profile) -> int:
+    if system.confidentiality_years is not None:
+        return system.confidentiality_years
+    return profile.confidentiality_years.get(system.data_classification, 0)
+
+
+def band(risk_score: float, capped: bool) -> Priority:
+    priority = next((p for floor, p in BANDS if risk_score >= floor), Priority.LOW)
+    if capped and _SEVERITY.index(priority) < _SEVERITY.index(EXPOSURE_CAP):
+        return EXPOSURE_CAP
+    return priority
 
 
 def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today: date) -> None:
@@ -27,11 +51,10 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
     for asset in assets:
         if dismissed(asset):
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
+            asset.attacker_gain = ""
             continue
         system = systems[asset.system]
-        shelf_life = system.confidentiality_years
-        if shelf_life is None:
-            shelf_life = profile.confidentiality_years.get(system.data_classification, 0)
+        shelf_life = confidentiality_years(system, profile)
         migration = profile.migration_years["vendor_managed" if system.vendor_managed else "default"]
         confidential = asset.usage in CONFIDENTIALITY
 
@@ -42,14 +65,18 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
             asset.exposure is Exposure.VULNERABLE and confidential and shelf_life + migration > horizon
         )
         urgency = min(1.0, ((shelf_life + migration) if confidential else migration) / horizon)
+        if asset.publicly_broken:
+            urgency = 1.0  # the time left is zero
 
         w = profile.weights
         asset.risk_score = round(
-            100 * EXPOSURE_WEIGHT[asset.exposure]
+            100 * exposure_weight(asset.exposure, profile)
             * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency),
             1,
         )
-        asset.priority = next((p for floor, p in BANDS if asset.risk_score >= floor), Priority.LOW)
+        capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
+        asset.priority = band(asset.risk_score, capped)
+        asset.attacker_gain = attacker_gain(asset, shelf_life) if asset.risk_score > 0 else ""
 
 
 def dismissed(asset: CryptoAsset) -> bool:

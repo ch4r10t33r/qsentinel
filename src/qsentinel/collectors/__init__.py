@@ -10,15 +10,16 @@ from abc import ABC, abstractmethod
 from importlib.metadata import entry_points
 from typing import ClassVar
 
-from ..models import Observation
+from ..models import FixRoute, Observation
 
-REGISTRY: dict[str, type["Collector"]] = {}
+REGISTRY: dict[str, type[Collector]] = {}
 
 
 class Collector(ABC):
     name: ClassVar[str]
     kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
     needs_llm: ClassVar[bool] = False
+    fix_route: ClassVar[FixRoute] = FixRoute.UNKNOWN  # for observations that do not set their own
 
     def __init__(self, llm=None):
         self.llm = llm  # only LLM-based collectors use it
@@ -34,7 +35,14 @@ def register(cls: type[Collector]) -> type[Collector]:
 
 
 from . import (  # noqa: E402,F401  (built-in collectors)
-    alb_logs, cloudtrail_kms, code_analyst, source_code, tls_access_logs, tls_endpoint, zeek_logs,
+    alb_logs,
+    cloudtrail_kms,
+    code_analyst,
+    source_code,
+    ssh_endpoint,
+    tls_access_logs,
+    tls_endpoint,
+    zeek_logs,
 )
 
 for _ep in entry_points(group="qsentinel.collectors"):

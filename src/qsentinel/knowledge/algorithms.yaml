@@ -1,6 +1,26 @@
 # Algorithm knowledge base. Changes here change every client's scores, so they go through
 # review and bump the version. Proposed changes come from `qsentinel intel sync --propose`.
-version: "2026.12.1"
+#
+# exposure           quantum exposure class (drives the risk score)
+# nsa                status under NSA's CNSA 2.0 guidance; interim_from_bits splits it by key size
+# defect_below_bits  below this size the use is a defect today, whatever happens with quantum computers
+# alias_bits         key size a name carries on its own (secp384r1 is 384 bits)
+# broken             a public, practical break: {date, source, note, max_bits}. Switches the report
+#                    to containment first. Add one only on a published, verified result.
+version: "2026.12.2"
+as_of: "2026-12-05"
+nsa_basis: "NSA advisory PP-26-4956 (2 December 2026) and CNSA 2.0"
+
+# Lead section of the report when any algorithm in use has a recorded public break.
+containment:
+  - Restrict or pause what depends on the broken algorithm, starting with remote access, privileged
+    interfaces and signing services. A pause controlled by a key on the broken scheme is not durable.
+  - Freeze key and certificate changes that are authorised only by the broken scheme; an attacker can
+    now make them.
+  - Move privileged control, certificates and signing to keys on an unaffected scheme, post-quantum
+    where available.
+  - Monitor for signatures, certificates and sessions that their owners did not produce.
+  - Agree disclosure with suppliers, regulators and NCSC before any public statement.
 
 algorithms:
   # --- Public-key algorithms broken by Shor's algorithm ---
@@ -8,6 +28,9 @@ algorithms:
     family: RSA
     exposure: vulnerable
     aliases: [rsaEncryption]
+    nsa: flagged
+    interim_from_bits: 3072
+    defect_below_bits: 2048
     replacement:
       signature: ML-DSA (FIPS 204)
       key_exchange: ML-KEM (FIPS 203)
@@ -15,25 +38,53 @@ algorithms:
   - name: ECDSA
     family: ECC
     exposure: vulnerable
+    aliases: [ES256, ES384, ES512]
+    alias_bits: {ES256: 256, ES384: 384, ES512: 521}
+    nsa: flagged
+    interim_from_bits: 384
     replacement: {default: "ML-DSA (FIPS 204), or SLH-DSA (FIPS 205) where a hash-based scheme is preferred"}
   - name: Ed25519
     family: ECC
     exposure: vulnerable
     aliases: [EdDSA, Ed448]
+    nsa: flagged
     replacement: {default: "ML-DSA (FIPS 204)"}
   - name: ECDH
     family: ECC
     exposure: vulnerable
-    aliases: [ECDHE, X25519, X448, secp256r1, secp384r1, secp521r1, prime256v1]
+    aliases: [ECDHE, secp256r1, secp384r1, secp521r1, prime256v1, P-256, P-384, P-521]
+    alias_bits: {secp256r1: 256, prime256v1: 256, P-256: 256, secp384r1: 384, P-384: 384, secp521r1: 521, P-521: 521}
+    nsa: flagged
+    interim_from_bits: 384
     replacement: {default: "ML-KEM (FIPS 203), typically as a hybrid such as X25519MLKEM768"}
+  - name: ECC
+    family: ECC
+    exposure: vulnerable
+    aliases: [EC, elliptic-curve]
+    nsa: flagged
+    interim_from_bits: 384
+    note: Elliptic-curve key whose use (signature or key agreement) was not determined.
+    replacement: {default: "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key agreement"}
+  - name: X25519
+    family: ECC
+    exposure: vulnerable
+    aliases: [X448, curve25519]
+    nsa: flagged
+    replacement: {default: "Hybrid X25519MLKEM768 (supported by current OpenSSL, BoringSSL and Go)"}
   - name: DH
     family: DH
     exposure: vulnerable
     aliases: [DHE, DiffieHellman, ffdhe2048, ffdhe3072, ffdhe4096]
+    alias_bits: {ffdhe2048: 2048, ffdhe3072: 3072, ffdhe4096: 4096}
+    nsa: flagged
+    interim_from_bits: 3072
+    defect_below_bits: 2048
     replacement: {default: "ML-KEM (FIPS 203)"}
   - name: DSA
     family: DSA
     exposure: vulnerable
+    nsa: flagged
+    note: Withdrawn for new signatures by FIPS 186-5.
     replacement: {default: "ML-DSA (FIPS 204)"}
 
   # --- Symmetric and hash: Grover reduces the margin but does not break them ---
@@ -41,76 +92,111 @@ algorithms:
     family: AES
     exposure: reduced_margin
     aliases: [AES128]
-    replacement: {default: "AES-256 where policy requires a larger quantum margin"}
+    nsa: below_cnsa
+    replacement: {default: "AES-256 where CNSA 2.0 applies; otherwise no change needed"}
   - name: AES
     family: AES
     exposure: reduced_margin
+    nsa: below_cnsa
     note: Key size not determined; treated as AES-128 until confirmed.
-    replacement: {default: "Confirm key size; prefer AES-256"}
+    replacement: {default: "Confirm key size; AES-256 where CNSA 2.0 applies"}
   - name: AES-192
     family: AES
     exposure: resistant
     aliases: [AES192]
+    nsa: below_cnsa
   - name: AES-256
     family: AES
     exposure: resistant
     aliases: [AES256]
+    nsa: approved
   - name: ChaCha20
     family: ChaCha
     exposure: resistant
     aliases: [ChaCha20-Poly1305]
+    nsa: below_cnsa
   - name: SHA-256
     family: SHA-2
     exposure: resistant
     aliases: [SHA256]
+    nsa: below_cnsa
   - name: SHA-384
     family: SHA-2
     exposure: resistant
     aliases: [SHA384]
+    nsa: approved
   - name: SHA-512
     family: SHA-2
     exposure: resistant
     aliases: [SHA512]
+    nsa: approved
   - name: SHA-3
     family: SHA-3
     exposure: resistant
     aliases: [SHA3-256, SHA3-384, SHA3-512]
+    nsa: below_cnsa
 
   # --- Weak today, regardless of quantum computers ---
   - name: MD5
     family: MD5
     exposure: classically_weak
+    nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
   - name: SHA-1
     family: SHA-1
     exposure: classically_weak
     aliases: [SHA1]
+    nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
   - name: 3DES
     family: DES
     exposure: classically_weak
     aliases: [DES-EDE3, TripleDES, DESede]
+    nsa: below_cnsa
     replacement: {default: "AES-256"}
+  - name: Legacy TLS
+    family: TLS
+    exposure: classically_weak
+    aliases: [SSLv2, SSLv3, TLSv1, TLSv1.0, TLSv1.1, TLS1.0, TLS1.1]
+    note: Protocol versions deprecated by RFC 8996.
+    replacement: {default: "TLS 1.3 with hybrid key exchange (X25519MLKEM768)"}
 
   # --- Post-quantum ---
   - name: ML-KEM
     family: ML-KEM
     exposure: post_quantum
-    aliases: [Kyber, ML-KEM-512, ML-KEM-768, ML-KEM-1024, MLKEM768, MLKEM1024]
+    aliases: [Kyber, ML-KEM-512, ML-KEM-768, ML-KEM-1024, MLKEM512, MLKEM768, MLKEM1024]
+    nsa: post_quantum
   - name: X25519MLKEM768
     family: ML-KEM
     exposure: post_quantum
-    aliases: [SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519Kyber768Draft00]
-    note: Hybrid key exchange.
+    aliases: [SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519Kyber768Draft00, mlkem768x25519, mlkem768x25519-sha256]
+    nsa: post_quantum
+    note: Hybrid key exchange; NSA accepts hybrid TLS key exchange as of PP-26-4956.
   - name: sntrup761x25519
     family: NTRU Prime
     exposure: post_quantum
+    nsa: post_quantum
     note: OpenSSH hybrid key exchange. Post-quantum, but not a NIST-standardised algorithm.
   - name: ML-DSA
     family: ML-DSA
     exposure: post_quantum
     aliases: [Dilithium, ML-DSA-44, ML-DSA-65, ML-DSA-87]
+    nsa: post_quantum
   - name: SLH-DSA
     family: SLH-DSA
     exposure: post_quantum
     aliases: [SPHINCS+]
+    nsa: post_quantum
+  - name: FN-DSA
+    family: FN-DSA
+    exposure: post_quantum
+    aliases: [Falcon, Falcon-512, Falcon-1024]
+    nsa: post_quantum
+    note: FIPS 206 is a draft; signing is hard to protect against side channels.
+  - name: LMS
+    family: Stateful hash-based
+    exposure: post_quantum
+    aliases: [XMSS, HSS]
+    nsa: post_quantum
+    note: Stateful. Reusing a one-time index allows forgery, so state handling must be reviewed.

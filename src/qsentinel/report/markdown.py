@@ -1,64 +1,157 @@
-"""The human-readable readiness report."""
+"""The human-readable readiness report. Each section is its own function, in report order."""
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 
-from ..knowledge import Profile, Rubric
 from ..engine.rubric import MAX_LEVEL, milestone_status
-from ..engine.scoring import BANDS, EXPOSURE_WEIGHT, dismissed
-from ..models import Coverage, CryptoAsset, IntelItem
+from ..engine.scoring import BANDS, EXPOSURE_CAP, EXPOSURE_WEIGHT, dismissed
+from ..knowledge import KnowledgeBase, Profile, Rubric
+from ..models import AreaStatus, Coverage, CryptoAsset, FindingKind, FixRoute, IntelItem, Origin, Priority
 from ..review import DRAFT
+
+_SEVERITY = list(Priority)
+_ROUTE_ORDER = list(FixRoute)
+_AREA_STATUS = {
+    "covered": "Examined", "covered_manually": "Examined manually",
+    "not_applicable": "Not applicable", "not_covered": "NOT EXAMINED",
+}
 
 
 def _table(header: list[str], rows: list[list]) -> str:
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
-    lines += ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
+    lines += ["| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ") for c in row) + " |" for row in rows]
     return "\n".join(lines)
 
 
-def render(
-    *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
-    coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
-    rubric: Rubric, rubric_rows: list[dict],
-) -> str:
-    ranked = sorted(assets, key=lambda a: -a.risk_score)
-    waiting = [a for a in assets if a.awaiting_review]
-    cleared = [a for a in assets if dismissed(a)]
-    exposure = Counter(a.exposure.value for a in assets if not dismissed(a))
-    w = profile.weights
-    parts = [
+def _name(a: CryptoAsset) -> str:
+    return a.algorithm + (f"-{a.key_bits}" if a.key_bits else "")
+
+
+def _seen(a: CryptoAsset) -> str:
+    return a.locations[0] + (f" (+{len(a.locations) - 1})" if len(a.locations) > 1 else "")
+
+
+def _ranked(assets: list[CryptoAsset]) -> list[CryptoAsset]:
+    return sorted(assets, key=lambda a: (_SEVERITY.index(a.priority), -a.risk_score))
+
+
+def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
+    if run.get("intel_synced"):
+        freshness = f"Guidance checked {run['intel_synced'][:10]} from the intel pack."
+    else:
+        freshness = (f"Guidance was not refreshed for this run: the assessment rests on knowledge base "
+                     f"{run['kb_version']}, last checked {run.get('kb_as_of') or 'on an unknown date'}.")
+    return [
         # First line is the status banner; `qsentinel signoff` replaces it.
-        f"{DRAFT} Not signed off. {len(waiting)} finding(s) await review.",
+        f"{DRAFT} Not signed off. {waiting} finding(s) await review.",
         f"# Post-Quantum Readiness Assessment: {run['client_id']}",
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
-        "## Executive summary",
-        summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
-        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
-        "coverage listed below.",
+        f"_{freshness}_",
+    ]
+
+
+def _confirmed_break(scored: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
+    broken = [a for a in scored if a.publicly_broken]
+    if not broken:
+        return []
+    return [
+        "## Confirmed break: contain first",
+        "The knowledge base records a public, practical break of an algorithm this estate uses. "
+        "Contain before migrating:",
+        "\n".join(f"{n}. {step}" for n, step in enumerate(kb.containment, 1)),
+        _table(["System", "Algorithm", "Seen at", "Owner"],
+               [[a.system, _name(a), _seen(a), a.fix_owner] for a in _ranked(broken)]),
+    ]
+
+
+def _milestones(profile: Profile, rubric: Rubric, rows: list[dict]) -> list[str]:
+    return [
         "## Readiness against the NCSC milestones",
         "A milestone is only as far along as its weakest activity, and an activity with no score is not credited.",
         _table(["Year", "Source", "Target", "Status"],
-               [[m["year"], m["source"], m["target"], milestone_status(rubric_rows, m["year"])]
-                for m in profile.milestones]),
+               [[m["year"], m["source"], m["target"], milestone_status(rows, m["year"])] for m in profile.milestones]),
         f"Each activity is scored 0-{MAX_LEVEL} against rubric {rubric.version}, based on [{rubric.source}]({rubric.url}).",
         _table(["For", "Activity", "Level", "Scored by", "Evidence", "To reach the next level"],
                [[r["milestone"], r["name"], "not scored" if r["level"] is None else f"{r['level']}/{MAX_LEVEL}",
-                 r["scored_by"], r["evidence"], r["next"]] for r in rubric_rows]),
-        "## Exposure overview",
-        _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
-        "## Prioritised findings",
-        _table(
-            ["Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "HNDL", "Confidence", "Observed", "Seen at", "Recommendation"],
-            [[
-                a.priority.value, a.risk_score, a.system,
-                a.algorithm + (f"-{a.key_bits}" if a.key_bits else ""), a.usage.value, a.exposure.value,
-                "yes" if a.hndl_exposed else "", a.confidence.value, f"{a.observation_count:,}x",
-                a.locations[0] + (f" (+{len(a.locations) - 1})" if len(a.locations) > 1 else ""),
-                a.recommendation,
-            ] for a in ranked if a.risk_score > 0],
-        ),
+                 r["scored_by"], r["evidence"], r["next"]] for r in rows]),
+    ]
+
+
+def _principal_risks(scored: list[CryptoAsset]) -> list[str]:
+    top = [a for a in _ranked(scored) if a.priority in (Priority.CRITICAL, Priority.HIGH)]
+    return [
+        "## Principal risks",
+        "What an attacker gains through each critical or high finding if its cryptography fails.",
+        "\n".join(f"- **{a.priority.value}, {a.system}, {_name(a)}.** {a.attacker_gain}" for a in top) or "None.",
+    ]
+
+
+def _defects(scored: list[CryptoAsset]) -> list[str]:
+    defects = [a for a in _ranked(scored) if a.kind is FindingKind.DEFECT]
+    return [
+        "## Defects",
+        "Wrong today, whether or not a quantum computer is ever built. Fix these on the normal security timetable.",
+        _table(["Priority", "Score", "System", "Algorithm", "Usage", "Protocol", "Seen at", "Fix route", "Owner",
+                "Recommendation"],
+               [[a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.protocol or "", _seen(a),
+                 a.fix_route.value, a.fix_owner, a.recommendation] for a in defects]) if defects else "None.",
+    ]
+
+
+def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
+    own = [a for a in _ranked(scored) if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED]
+    return [
+        "## Quantum exposure",
+        f"Correct use of algorithms a quantum computer breaks. Rated as migration priority and capped at "
+        f"{EXPOSURE_CAP.value} while no break is public. NSA status follows {kb.nsa_basis}.",
+        _table(["Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "NSA status", "HNDL", "Confidence",
+                "Observed", "Seen at", "Fix route", "Owner", "Recommendation"],
+               [[a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.exposure.value,
+                 a.nsa_status.value, "yes" if a.hndl_exposed else "", a.confidence.value,
+                 f"{a.observation_count:,}x", _seen(a), a.fix_route.value, a.fix_owner, a.recommendation]
+                for a in own]) if own else "None.",
+    ]
+
+
+def _suppliers(scored: list[CryptoAsset]) -> list[str]:
+    inherited = [a for a in scored if a.kind is FindingKind.EXPOSURE and a.origin is Origin.INHERITED]
+    if not inherited:
+        return []
+    groups: dict[tuple[str, str], list[CryptoAsset]] = defaultdict(list)
+    for a in inherited:
+        groups[(a.fix_owner, a.system)].append(a)
+    rows = []
+    for (owner, system), found in sorted(groups.items(), key=lambda g: _SEVERITY.index(_ranked(g[1])[0].priority)):
+        rows.append([owner, system, len(found), _ranked(found)[0].priority.value,
+                     ", ".join(sorted({_name(a) for a in found})), "yes" if any(a.hndl_exposed for a in found) else ""])
+    return [
+        "## Exposure owned by suppliers",
+        "Cryptography inside products and services the client does not control. Reported once per supplier: "
+        "the action is to ask each for its post-quantum plan and dates, and to record the answer in the "
+        "supplier rubric activity.",
+        _table(["Supplier", "System", "Findings", "Highest priority", "Algorithms", "HNDL"], rows),
+    ]
+
+
+def _routes(scored: list[CryptoAsset]) -> list[str]:
+    counts: dict[FixRoute, Counter] = defaultdict(Counter)
+    owners: dict[FixRoute, set[str]] = defaultdict(set)
+    for a in scored:
+        counts[a.fix_route][a.priority] += 1
+        owners[a.fix_route].add(a.fix_owner)
+    rows = [[route.value, *(counts[route][p] for p in _SEVERITY), ", ".join(sorted(owners[route]))]
+            for route in sorted(counts, key=_ROUTE_ORDER.index)]
+    return [
+        "## Remediation routes",
+        "What each fix takes, cheapest first. Configuration changes can usually start this quarter.",
+        _table(["Route", *(p.value for p in _SEVERITY), "Owners"], rows) if rows else "None.",
+    ]
+
+
+def _review(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]:
+    return [
         "## Findings awaiting human review",
         "Rule on each with `qsentinel decide <dir> <id> approve|reject --by <name> --reason <why>`.",
         _table(["ID", "System", "Algorithm", "Usage", "Found by", "Seen at", "Note"],
@@ -67,8 +160,16 @@ def render(
         "## Dismissed by a reviewer",
         _table(["System", "Algorithm", "Seen at", "Ruling"],
                [[a.system, a.algorithm, a.locations[0], a.review_note] for a in cleared]) if cleared else "None.",
+    ]
+
+
+def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list[dict]) -> list[str]:
+    return [
         "## Coverage and blind spots",
-        "Absence of a finding is not evidence of absence. This assessment covered only the targets below.",
+        "Absence of a finding is not evidence of absence. Each area of a typical estate, and whether it was "
+        "examined. Record a manual review with `qsentinel cover <dir> <area> --by <name> --reason <how>`.",
+        _table(["Area", "Status", "Detail"], [[a.name, _AREA_STATUS[a.status], a.detail] for a in areas]),
+        "Targets scanned:",
         _table(
             ["System", "Collector", "Target", "Result", "Limitations"],
             [[c.system, c.collector, c.target,
@@ -81,32 +182,81 @@ def render(
                    [[p["id"], p["system"], p["collector"], p["target"], "yes" if p["in_scope"] else "NO",
                      p["rationale"]] for p in proposals]),
         ] if proposals else []),
+    ]
+
+
+def _method(profile: Profile) -> list[str]:
+    w = profile.weights
+    margin = ("count, because this profile requires CNSA 2.0" if profile.cnsa_alignment
+              else "score 0, because Grover's algorithm does not make them a migration priority on its own")
+    return [
         "## Assumptions",
-        f"- A cryptographically relevant quantum computer is assumed by {profile.crqc_horizon_year} for planning.\n"
+        f"- A cryptographically relevant quantum computer is assumed by {profile.crqc_horizon_year} for planning. "
+        "This is the assumption that matters most: if an undisclosed result behind recent advisories is classical, "
+        "the time left may be shorter, and no score here should be read as permission to wait.\n"
         f"- Migration takes {profile.migration_years['default']} years, or "
         f"{profile.migration_years['vendor_managed']} for vendor-managed systems.\n"
         "- HNDL exposure uses Mosca's inequality: confidentiality lifetime + migration time > time to that horizon.",
         "## Scoring method",
         f"- Finding score = 100 x exposure weight x ({w['base']} + {w['criticality']} x system criticality / 5 "
         f"+ {w['urgency']} x urgency). The three weights come from profile `{profile.name}`.\n"
-        f"- Exposure weights: {', '.join(f'{e.value} {v}' for e, v in EXPOSURE_WEIGHT.items())}.\n"
+        f"- Exposure weights: {', '.join(f'{e.value} {v}' for e, v in EXPOSURE_WEIGHT.items())}. "
+        f"Reduced-margin algorithms such as AES-128 {margin}.\n"
         "- Urgency = (years the data must stay confidential + migration years) / years to the assumed quantum "
         "computer, capped at 1. Signatures cannot be harvested, so for them only migration years count.\n"
-        f"- Priority: {', '.join(f'{p.value} from {floor}' for floor, p in BANDS)}, otherwise low.\n"
+        f"- Priority: {', '.join(f'{p.value} from {floor}' for floor, p in BANDS)}, otherwise low. Quantum exposure "
+        f"is capped at {EXPOSURE_CAP.value} while no break is public; critical is kept for defects and for "
+        "algorithms with a recorded public break.\n"
+        "- Defects are uses that are weak today (for example SHA-1, RSA under 2048 bits, TLS 1.0); exposure is "
+        "correct use of an algorithm a quantum computer breaks. Supplier-owned exposure is reported once per supplier.\n"
         "- Readiness score = 100 minus the average finding score. It is an average, so read it with the findings "
-        "table: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
+        "tables: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
         "reviewer, who must give the evidence. Thresholds and level definitions are in the rubric file.",
     ]
-    if intel:
-        parts += [
-            "## Guidance context",
-            f"Latest tracked publications per source at the time of this assessment "
-            f"({len(intel)} items in the intel pack).",
-            "\n".join(
-                f"- {i.source}: [{i.title}]({i.url}) {i.published}"
-                for source in dict.fromkeys(i.source for i in intel)
-                for i in [i for i in intel if i.source == source][-3:]
-            ),
-        ]
+
+
+def _guidance(intel: list[IntelItem]) -> list[str]:
+    if not intel:
+        return []
+    return [
+        "## Guidance context",
+        f"Latest tracked publications per source at the time of this assessment ({len(intel)} items in the intel pack).",
+        "\n".join(
+            f"- {i.source}: [{i.title}]({i.url}) {i.published}"
+            for source in dict.fromkeys(i.source for i in intel)
+            for i in [i for i in intel if i.source == source][-3:]
+        ),
+    ]
+
+
+def render(
+    *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
+    coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
+    rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
+) -> str:
+    waiting = [a for a in assets if a.awaiting_review]
+    cleared = [a for a in assets if dismissed(a)]
+    scored = [a for a in assets if a.risk_score > 0]
+    exposure = Counter(a.exposure.value for a in assets if not dismissed(a))
+    parts = [
+        *_header(run, profile, len(waiting)),
+        *_confirmed_break(scored, kb),
+        "## Executive summary",
+        summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
+        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
+        "coverage listed below.",
+        *_milestones(profile, rubric, rubric_rows),
+        *_principal_risks(scored),
+        "## Exposure overview",
+        _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
+        *_defects(scored),
+        *_exposure(scored, kb),
+        *_suppliers(scored),
+        *_routes(scored),
+        *_review(waiting, cleared),
+        *_coverage(areas, coverage, proposals),
+        *_method(profile),
+        *_guidance(intel),
+    ]
     return "\n\n".join(parts) + "\n"

@@ -18,6 +18,15 @@ dimensions:
     thresholds: [0.25, 0.5, 0.75, 1.0]
     caveat: Whether the manifest lists the whole estate is not measured.
 
+  - id: breadth
+    name: Breadth of discovery
+    milestone: "2028"
+    scored_by: evidence
+    metric: areas_settled
+    measure: areas of the estate were examined or agreed not to apply
+    thresholds: [0.25, 0.5, 0.75, 1.0]
+    caveat: An area counts as examined when a collector ran on it or a reviewer recorded a manual review.
+
   - id: plan
     name: Initial migration plan
     milestone: "2028"

@@ -10,7 +10,6 @@ from .agents import AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .knowledge import load_kb
 
-
 KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 
 
@@ -59,12 +58,17 @@ def main() -> None:
     p.add_argument("level", type=int)
     p.add_argument("--by", required=True, help="who is rating")
     p.add_argument("--reason", required=True, help="the evidence that supports this level")
+    p = sub.add_parser("cover", help="record a manual review of a coverage area no collector reaches")
+    p.add_argument("out", type=Path)
+    p.add_argument("area")
+    p.add_argument("--by", required=True, help="who examined it")
+    p.add_argument("--reason", required=True, help="what was examined and how")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
 
-    p = sub.add_parser("intel", help="guidance intelligence").add_subparsers(dest="intel_command", required=True)
-    p = p.add_parser("sync", help="fetch new guidance and research items")
+    intel_sub = sub.add_parser("intel", help="guidance intelligence").add_subparsers(dest="intel_command", required=True)
+    p = intel_sub.add_parser("sync", help="fetch new guidance and research items")
     p.add_argument("-o", "--out", type=Path, required=True)
     p.add_argument("--propose", action="store_true", help="have the analyst agent propose knowledge-base changes")
     p.add_argument("--model", default="claude-opus-5-5")
@@ -105,6 +109,7 @@ def _dispatch(args) -> None:
                   f"\n      found by {', '.join(a['discovery_methods'])}. {a['review_note']}")
         unrated = review.unrated(args.out)
         print(f"Rubric dimensions not yet rated: {', '.join(unrated) or 'none'}")
+        print(f"Coverage areas not examined: {', '.join(review.uncovered(args.out)) or 'none'}")
 
     elif args.command == "decide":
         d = review.decide(args.out, args.id, args.verdict == "approve", args.by, args.reason)
@@ -114,6 +119,10 @@ def _dispatch(args) -> None:
     elif args.command == "rate":
         d = review.rate(args.out, args.dimension, args.level, args.by, args.reason)
         print(f"recorded: {d.subject_id} rated level {d.level} by {d.by}; re-run `assess` to apply")
+
+    elif args.command == "cover":
+        d = review.cover(args.out, args.area, args.by, args.reason)
+        print(f"recorded: area {d.subject_id} reviewed manually by {d.by}; re-run `assess` to apply")
 
     elif args.command == "bundle":
         print(f"bundle: {bundle.pack(args.out, args.file, os.environ.get(KEY_ENV))}"

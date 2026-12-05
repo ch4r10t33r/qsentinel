@@ -5,15 +5,17 @@ Append-only: a changed mind is a new line, and the full history stays for audit.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
+SubjectType = Literal["target", "finding", "report", "rubric", "area"]
+
 
 class Decision(BaseModel):
-    subject_type: Literal["target", "finding", "report", "rubric"]
+    subject_type: SubjectType
     subject_id: str
     approved: bool
     level: int | None = None  # rubric ratings only
@@ -27,17 +29,17 @@ class DecisionStore:
         self.path = Path(directory) / "decisions.jsonl"
 
     def add(
-        self, subject_type: str, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
+        self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
     ) -> Decision:
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
-            at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
         with self.path.open("a") as f:
             f.write(decision.model_dump_json() + "\n")
         return decision
 
-    def latest(self, subject_type: str) -> dict[str, Decision]:
+    def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
         """The most recent decision per subject."""
         if not self.path.exists():
             return {}

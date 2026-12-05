@@ -162,6 +162,30 @@ failure to avoid is a report that reads as progress nobody evidenced. The report
 "on track": that depends on the client's pace, which one scan cannot show. The rubric file is
 versioned like the algorithm table and the report names the version and prints the scoring method.
 
+**13d. Findings are rated by kind, origin and route, not by one number alone.**
+A single score mixed two different things: uses that are wrong today (SHA-1, RSA-1024, TLS 1.0) and
+correct uses of algorithms a quantum computer will break. They are now separate kinds. Defects are
+rated like any security finding; quantum exposure is a migration priority and is capped at high while
+no break is public, so a report never shouts "critical" about something no one can yet exploit. The
+cap lifts, and the report leads with containment, only when the knowledge base records a public break.
+Each finding also records its NSA status (by curve and key size, after advisory PP-26-4956), whether it
+is the client's own or inherited from a supplier (reported once per supplier, with the supplier named),
+the route to fix it, and one templated sentence on what an attacker would gain. All of it is computed
+from the knowledge base and the manifest, so it stays reproducible. These ideas were informed by
+Certora's open post-quantum exposure methodology (MIT licence); no text or patterns were copied.
+
+**13e. A fixed checklist of areas, so silence is never read as safety.**
+A scan reports what its targets showed. The coverage-areas list names the thirteen places cryptography
+usually lives and the report marks each examined, examined manually by a named person, agreed absent,
+or not examined. The share settled feeds the rubric, which closes the gap where a manifest listing only
+some systems could score full discovery.
+
+**13f. Probe protocols directly rather than depend on the local TLS library.**
+Python's TLS stack does not report the TLS 1.3 key-exchange group on every version. The TLS collector
+therefore sends its own ClientHello with no key shares; the server must answer with the group it wants.
+This needs no new dependency, sends no key material, and works for post-quantum groups whatever the
+local OpenSSL supports. The SSH collector does the same with the server's first key-exchange message.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -182,8 +206,12 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 
 ## Known gaps in the skeleton
 
-- The active TLS collector cannot see the TLS 1.3 key-exchange group on current Python and
-  reports it as unknown; `zeek_logs` is the way to get it. Load balancer logs do not carry it either.
+- The TLS probe shows the server's own group preference. A client that sends a key share for another
+  supported group may get that group instead; sensor logs show what real clients negotiate.
+- The SSH collector lists what the server offers, not what each client negotiates, and cannot see RSA
+  host-key sizes without authenticating.
+- Coverage areas are coarse: TLS covers internal and external hops alike, so one internet-facing
+  scan marks the area examined. Record internal hops separately until areas can be split per target.
 - Log collectors are tested on hand-written samples in the documented formats, except
   `zeek_logs`, which has also been run on real Zeek output. Azure and GCP audit logs are not parsed.
 - No collector queries a SIEM directly; exported search results can be read by `tls_access_logs`.
@@ -198,7 +226,8 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 - Connection counts are shown in the report but do not yet change the risk score.
 - The Helm chart has not been linted or installed on a cluster (Helm was not available where this
   was built).
-- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter.
+- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter. It does not
+  resolve dependencies, so cryptography inside libraries is not attributed.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
 - The CBOM is not yet validated against the CycloneDX schema.

@@ -3,72 +3,31 @@
 import json
 import tarfile
 import threading
-from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 import pytest
-import yaml
 
+from helpers import REPO, TODAY, FakeLLM, inventory, run, system, write_manifest  # noqa: E402
 from qsentinel import bundle, pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.intel import parse_feed
-from qsentinel.knowledge import load_kb
+from qsentinel.knowledge import load_coverage_areas, load_kb
 from qsentinel.models import IntelItem
-
-REPO = Path(__file__).parent.parent / "examples" / "sample_repo"
-TODAY = date(2026, 12, 3)
-
-
-class FakeLLM:
-    model = "fake"
-
-    def __init__(self, reply):
-        self.reply = reply
-
-    def complete(self, system, prompt):
-        return self.reply(system, prompt) if callable(self.reply) else self.reply
-
-
-def write_manifest(tmp_path, systems, scope_paths=(REPO,)):
-    tmp_path.mkdir(exist_ok=True)
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(yaml.safe_dump({
-        "client_id": "test", "authorized_by": "tester",
-        "scope": {"paths": [str(p) for p in scope_paths]},
-        "systems": systems,
-    }))
-    return manifest
-
-
-def inventory(out):
-    assets = json.loads((out / "inventory.json").read_text())
-    return {(a["algorithm"], a["usage"]): a for a in assets}
-
-
-def run(tmp_path, systems, scope_paths=(REPO,), llm=None):
-    out = tmp_path / "out"
-    coverage = pipeline.collect(write_manifest(tmp_path, systems, scope_paths), out, llm=llm)
-    pipeline.assess(out, llm=llm, today=TODAY)
-    return inventory(out), coverage, out
-
-
-def system(**overrides):
-    base = {
-        "name": "payments", "criticality": 5, "confidentiality_years": 15,
-        "targets": [{"collector": "source_code", "target": str(REPO)}],
-    }
-    return base | overrides
 
 
 def test_long_lived_secrets_behind_quantum_vulnerable_keys_are_top_priority(tmp_path):
-    """The core claim of the product: harvest-now-decrypt-later exposure is what gets fixed first."""
+    """The core claim of the product: harvest-now-decrypt-later exposure is what gets fixed first.
+
+    With no public break, exposure is a migration priority, so it tops out at high, not critical.
+    """
     assets, _, _ = run(tmp_path, [system()])
     rsa = assets[("RSA", "unknown")]
     assert rsa["exposure"] == "vulnerable"
     assert rsa["hndl_exposed"] is True
-    assert rsa["priority"] == "critical"
+    assert rsa["priority"] == "high"
+    exposure = [a for a in assets.values() if a["kind"] == "exposure"]
+    assert rsa["risk_score"] == max(a["risk_score"] for a in exposure)
     assert "ML-KEM" in rsa["recommendation"]
 
 
@@ -145,10 +104,10 @@ def test_evidence_never_contains_source_text(tmp_path):
 # --- LLM discovery and the human gates ---
 
 def jwt_repo(tmp_path):
-    """Cryptography chosen by a config string: invisible to the pattern scanner."""
+    """Cryptography chosen by an unusual config string: invisible to the pattern scanner."""
     repo = tmp_path / "jwt_repo"
     repo.mkdir(parents=True)
-    (repo / "auth.py").write_text('TOKEN_ALGORITHM = "RS256"  # jwt signing key\n')
+    (repo / "auth.py").write_text('TOKEN_SCHEME = "RSASSA-PKCS1-v1_5"  # jwt signing key\n')
     return repo
 
 
@@ -156,7 +115,7 @@ def analyst(system, prompt):
     if "source code" not in system:
         return ""  # other agents get nothing usable and fall back
     return json.dumps([
-        {"line": 1, "quote": "RS256", "algorithm": "RSA", "usage": "signature", "purpose": "signs API tokens"},
+        {"line": 1, "quote": "RSASSA-PKCS1-v1_5", "algorithm": "RSA", "usage": "signature", "purpose": "signs API tokens"},
         {"line": 1, "quote": "DiffieHellman(2048)", "algorithm": "DH", "usage": "key_exchange"},
     ])
 
@@ -233,7 +192,8 @@ def test_planner_proposals_are_scanned_only_after_approval_and_never_outside_sco
     proposals = {p["target"]: p for p in pipeline.plan(manifest, out, [doc], llm=llm)}
     assert set(proposals) == {str(extra), str(outside)}  # the path not in the document was discarded
 
-    scanned = lambda: {c.target for c in pipeline.collect(manifest, out) if c.ok}
+    def scanned():
+        return {c.target for c in pipeline.collect(manifest, out) if c.ok}
     assert str(extra) not in scanned()  # proposed is not approved
 
     with pytest.raises(ValueError, match="outside the authorised scope"):
@@ -271,7 +231,7 @@ def log_run(tmp_path, collector, files):
 def test_sensor_logs_reveal_the_key_exchange_actually_used_and_how_often(tmp_path):
     """The fact that decides harvest-now-decrypt-later exposure, which active probing cannot see."""
     assets, _, _ = log_run(tmp_path, "zeek_logs", {"ssl.log": ZEEK_SSL})
-    classical = assets[("ECDH", "key_exchange")]
+    classical = assets[("X25519", "key_exchange")]
     assert classical["hndl_exposed"] and classical["confidence"] == "high"
     assert classical["observation_count"] == 2  # weighted by real connections
     hybrid = assets[("X25519MLKEM768", "key_exchange")]
@@ -449,7 +409,7 @@ def test_analyst_proposals_must_cite_an_ingested_item(tmp_path):
     assert [p["change_type"] for p in proposals] == ["milestone"]
 
 
-@pytest.mark.parametrize("raw,name", [("ECDHE", "ECDH"), ("x25519", "ECDH"), ("sha1", "SHA-1"), ("Kyber", "ML-KEM")])
+@pytest.mark.parametrize("raw,name", [("ECDHE", "ECDH"), ("x25519", "X25519"), ("prime256v1", "ECDH"), ("sha1", "SHA-1"), ("Kyber", "ML-KEM")])
 def test_scanner_spellings_normalise_to_one_algorithm(raw, name):
     assert load_kb().lookup(raw).name == name
 
@@ -467,7 +427,8 @@ def test_unrated_activity_is_never_credited_towards_a_milestone(tmp_path):
 
 def test_milestone_is_held_back_by_its_weakest_activity(tmp_path):
     # Full discovery and an approved plan do not meet 2028 while suppliers lag.
-    _, _, out = run(tmp_path, [system()])
+    others = {a.id: "not in this estate" for a in load_coverage_areas() if a.id != "application_code"}
+    _, _, out = run(tmp_path, [system()], not_applicable=others)
     review.rate(out, "plan", 4, "alice", "Board-approved plan v1")
     review.rate(out, "suppliers", 1, "alice", "Supplier list only")
     pipeline.assess(out, today=TODAY)

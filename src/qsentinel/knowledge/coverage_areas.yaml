@@ -1,0 +1,50 @@
+# Areas of a typical estate where cryptography lives. Every report states, for each area, whether
+# it was examined: automatically (a listed collector ran on it), manually (`qsentinel cover`), or
+# not at all. An area the client does not have is declared under `not_applicable` in the manifest.
+# A finding-free report is only as good as this list.
+areas:
+  - id: tls
+    name: TLS in transit
+    includes: Internet-facing services, internal APIs, databases, message brokers, CDN-to-origin hops
+    covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs]
+  - id: pki
+    name: Certificates and certificate authorities
+    includes: Web PKI, internal CAs, mutual TLS in service meshes, Kubernetes certificates
+    covered_by: [tls_endpoint, zeek_logs]
+  - id: ssh
+    name: SSH
+    includes: Host keys, user keys, SSH certificate authorities, KexAlgorithms overrides
+    covered_by: [ssh_endpoint, zeek_logs]
+  - id: application_code
+    name: Application cryptography
+    includes: Cryptographic API calls, configuration files and key files in source repositories
+    covered_by: [source_code, code_analyst]
+  - id: key_management
+    name: Key management
+    includes: Cloud KMS keys, HSMs, envelope encryption and key wrapping
+    covered_by: [cloudtrail_kms]
+  - id: data_at_rest
+    name: Long-lived encrypted data
+    includes: Archives and backups encrypted or wrapped under public keys
+    covered_by: [cloudtrail_kms]
+  - id: vpn
+    name: VPN and remote access
+    includes: IPsec and IKEv2 groups, WireGuard, remote-access gateways
+  - id: code_signing
+    name: Code, package and firmware signing
+    includes: Release signing, container signing, update frameworks, secure boot and firmware roots
+  - id: identity
+    name: Identity and tokens
+    includes: SAML and OIDC token signing, JWKS, FIDO2 and passkeys, smart cards
+  - id: dnssec
+    name: DNSSEC
+    includes: Zone signing keys and key-signing keys
+  - id: messaging
+    name: Email and messaging
+    includes: S/MIME, OpenPGP, end-to-end encrypted messaging
+  - id: hardware
+    name: Hardware-held keys
+    includes: TPMs, secure elements, payment HSMs, hardware security keys
+  - id: third_party
+    name: Suppliers and managed services
+    includes: SaaS, outsourced platforms and products whose cryptography the client does not control

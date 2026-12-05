@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync
+      - name: Lint
+        run: uv run ruff check src tests
+      - name: Type check
+        run: uv run mypy
+      - name: Test
+        run: uv run pytest -q
+      - name: Example engagement runs end to end
+        run: |
+          uv run qsentinel run examples/engagement.yaml -o runs/ci
+          head -1 runs/ci/report.md | grep -q DRAFT
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint chart
+        run: helm lint deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml
+      - name: Render as a Job and as a CronJob
+        run: |
+          helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml > /dev/null
+          helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml --set schedule="0 2 * * 0" \
+            | grep -q "kind: CronJob"
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t qsentinel:ci .
+      - name: Runs as an unprivileged user
+        run: test "$(docker run --rm --entrypoint id qsentinel:ci -u)" != "0"
+      - name: CLI starts
+        run: docker run --rm qsentinel:ci --help

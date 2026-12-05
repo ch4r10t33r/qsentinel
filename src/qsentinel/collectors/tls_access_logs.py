@@ -12,7 +12,7 @@ import json
 import re
 from collections import Counter
 
-from ..models import Observation
+from ..models import FixRoute, Observation
 from . import Collector, register
 from .common import log_files, normalise_protocol, open_text, suite_findings
 
@@ -30,6 +30,7 @@ _UNSET = {None, "", "-", "none", "NONE"}
 class TLSAccessLogsCollector(Collector):
     name = "tls_access_logs"
     kind = "path"
+    fix_route = FixRoute.CONFIGURATION
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         fields = {k: [options["fields"][k]] if k in options.get("fields", {}) else v for k, v in DEFAULT_FIELDS.items()}
@@ -45,13 +46,13 @@ class TLSAccessLogsCollector(Collector):
                     if pattern:
                         match = pattern.search(line)
                         row = match.groupdict() if match else None
-                        get = (lambda k: row.get(k)) if row else None
+                        get = (lambda k, r=row: r.get(k)) if row else None
                     else:
                         try:
                             row = json.loads(line)
                         except ValueError:
                             row = None
-                        get = (lambda k: next((row[n] for n in fields[k] if n in row), None)) if isinstance(row, dict) else None
+                        get = (lambda k, r=row: next((r[n] for n in fields[k] if n in r), None)) if isinstance(row, dict) else None
                     if get is None:
                         bad += 1
                         continue

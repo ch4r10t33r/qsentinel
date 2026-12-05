@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -62,7 +62,7 @@ class AgentLog:
 
     def record(self, agent: str, model: str, prompt: str, output: str) -> None:
         entry = {
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
             "model": model,
             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),

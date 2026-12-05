@@ -40,9 +40,11 @@ def propose_targets(manifest: Manifest, documents: dict[str, str], llm: LLM, log
     seen = {(s.name, t.collector, t.target) for s in manifest.systems for t in s.targets}
     proposals = []
     for p in parse_json_list(raw):
-        key = (p.get("system"), p.get("collector"), p.get("target"))
-        system, collector, target = key
-        if system not in systems or collector not in REGISTRY or not isinstance(target, str) or key in seen:
+        system, collector, target = p.get("system"), p.get("collector"), p.get("target")
+        if not (isinstance(system, str) and isinstance(collector, str) and isinstance(target, str)):
+            continue
+        key = (system, collector, target)
+        if system not in systems or collector not in REGISTRY or key in seen:
             continue
         kind = REGISTRY[collector].kind
         named = target.rsplit(":", 1)[0] if kind == "host" else target

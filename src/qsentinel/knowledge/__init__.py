@@ -14,11 +14,20 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel
 
-from ..models import Exposure
+from ..models import Exposure, NSAStatus
 
 
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+class Break(BaseModel):
+    """A public, practical break. Its presence switches the report to containment first."""
+
+    date: str
+    source: str
+    note: str = ""
+    max_bits: int | None = None  # the break applies up to this key size; None means every size
 
 
 class Algorithm(BaseModel):
@@ -26,18 +35,46 @@ class Algorithm(BaseModel):
     family: str
     exposure: Exposure
     aliases: list[str] = []
+    alias_bits: dict[str, int] = {}  # key size implied by a name, e.g. ffdhe3072 -> 3072
     replacement: dict[str, str] = {}  # keyed by usage, with an optional "default"
     note: str = ""
+    nsa: NSAStatus = NSAStatus.UNKNOWN
+    interim_from_bits: int | None = None  # NSA treats this size and above as interim, below as flagged
+    defect_below_bits: int | None = None  # below this size the use is a defect today, quantum aside
+    broken: Break | None = None
+
+    def nsa_status(self, bits: int | None) -> NSAStatus:
+        if self.interim_from_bits is None:
+            return self.nsa
+        if bits is None:
+            return NSAStatus.UNKNOWN
+        return NSAStatus.INTERIM if bits >= self.interim_from_bits else NSAStatus.FLAGGED
+
+    def is_broken(self, bits: int | None) -> bool:
+        if self.broken is None:
+            return False
+        return self.broken.max_bits is None or bits is None or bits <= self.broken.max_bits
 
 
 class KnowledgeBase:
-    def __init__(self, version: str, algorithms: list[Algorithm]):
+    def __init__(
+        self, version: str, algorithms: list[Algorithm], as_of: str = "", nsa_basis: str = "",
+        containment: list[str] | None = None,
+    ):
         self.version = version
+        self.as_of = as_of  # date the classifications were last checked against published guidance
+        self.nsa_basis = nsa_basis
+        self.containment = containment or []
         self.algorithms = algorithms
         self._index = {_key(n): a for a in algorithms for n in [a.name, *a.aliases]}
+        self._bits = {_key(n): bits for a in algorithms for n, bits in a.alias_bits.items()}
 
     def lookup(self, raw: str) -> Algorithm | None:
         return self._index.get(_key(raw))
+
+    def implied_bits(self, raw: str) -> int | None:
+        """Key size a name carries on its own (secp384r1, ffdhe3072), if any."""
+        return self._bits.get(_key(raw))
 
 
 class Profile(BaseModel):
@@ -48,6 +85,9 @@ class Profile(BaseModel):
     confidentiality_years: dict[str, int]
     weights: dict[str, float]
     milestones: list[dict[str, str]] = []
+    # Whether the client must meet CNSA 2.0. Only then do AES-128 and SHA-256 count as findings:
+    # Grover's algorithm does not make them a migration priority on its own.
+    cnsa_alignment: bool = False
 
 
 class Dimension(BaseModel):
@@ -69,13 +109,28 @@ class Rubric(BaseModel):
     dimensions: list[Dimension]
 
 
+class CoverageArea(BaseModel):
+    id: str
+    name: str
+    includes: str
+    covered_by: list[str] = []  # collectors whose successful run counts as covering the area
+
+
+def load_coverage_areas() -> list[CoverageArea]:
+    text = resources.files(__package__).joinpath("coverage_areas.yaml").read_text()
+    return [CoverageArea(**a) for a in yaml.safe_load(text)["areas"]]
+
+
 def load_rubric() -> Rubric:
     return Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
 
 
 def load_kb() -> KnowledgeBase:
     data = yaml.safe_load(resources.files(__package__).joinpath("algorithms.yaml").read_text())
-    return KnowledgeBase(data["version"], [Algorithm(**a) for a in data["algorithms"]])
+    return KnowledgeBase(
+        data["version"], [Algorithm(**a) for a in data["algorithms"]], as_of=data.get("as_of", ""),
+        nsa_basis=data.get("nsa_basis", ""), containment=data.get("containment", []),
+    )
 
 
 def load_profile(name: str) -> Profile:

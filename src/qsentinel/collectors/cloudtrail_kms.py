@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from ..models import Confidence, Observation, Usage
+from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, register
 from .common import log_files, open_text
 
@@ -38,6 +38,7 @@ def _key_spec(spec: str, key_usage: str | None) -> tuple[str, Usage, int | None]
 class CloudTrailKMSCollector(Collector):
     name = "cloudtrail_kms"
     kind = "path"
+    fix_route = FixRoute.KEY_REPLACEMENT
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         seen: Counter = Counter()  # (key, algorithm, usage, bits, evidence) -> calls
@@ -57,7 +58,7 @@ class CloudTrailKMSCollector(Collector):
                 resources = record.get("resources") or [{}]
                 key = f"kms:{params.get('keyId') or resources[0].get('ARN') or 'unknown key'}"
 
-                found = []
+                found: list[tuple[str, Usage, int | None, str]] = []
                 if name := params.get("signingAlgorithm"):
                     found.append((_signing(name), Usage.SIGNATURE, None, name))
                 if name := params.get("keyAgreementAlgorithm"):
@@ -68,9 +69,9 @@ class CloudTrailKMSCollector(Collector):
                 if name:
                     algorithm = "AES-256" if name == "SYMMETRIC_DEFAULT" else "RSA" if name.startswith("RSAES") else name
                     found.append((algorithm, Usage.ENCRYPTION, None, name))
-                if spec := params.get("keySpec") or params.get("customerMasterKeySpec"):
-                    if mapped := _key_spec(spec, params.get("keyUsage")):
-                        found.append((*mapped, spec))
+                spec = params.get("keySpec") or params.get("customerMasterKeySpec")
+                if spec and (mapped := _key_spec(spec, params.get("keyUsage"))):
+                    found.append((*mapped, spec))
                 for algorithm, usage, bits, detail in found:
                     seen[(key, algorithm, usage, bits, f"{event} {detail}")] += 1
 

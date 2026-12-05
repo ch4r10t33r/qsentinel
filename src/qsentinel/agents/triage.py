@@ -47,7 +47,7 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
             fallback_note = f"LLM triage failed ({exc}); manual triage required."
         else:
             log.record("triage", llm.model, prompt, raw)
-            verdicts = {v.get("id"): v for v in parse_json_list(raw)}
+            verdicts = {v["id"]: v for v in parse_json_list(raw) if isinstance(v.get("id"), str)}
             fallback_note = "LLM gave no usable verdict; manual triage required."
 
     allowed = {r.value for r in Review} - {Review.NONE.value}
@@ -60,4 +60,4 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
         asset.review_note = f"[AI] {verdict.get('note', '')}".strip()
         algo = kb.lookup(verdict.get("algorithm") or "")
         if algo and asset.exposure is Exposure.UNKNOWN:
-            classify(asset, algo)  # exposure still comes from the knowledge base, not the model
+            classify(asset, algo, kb)  # exposure still comes from the knowledge base, not the model

@@ -14,7 +14,7 @@ import json
 import tarfile
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
@@ -33,7 +33,7 @@ def pack(out: Path, dest: Path, key: str | None = None) -> Path:
     names = REQUIRED + [n for n in OPTIONAL if (out / n).exists()]
     index = {
         "tool_version": __version__,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "files": {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in names},
     }
     envelope = json.dumps({"index": index, "hmac": _mac(index, key) if key else None}).encode()

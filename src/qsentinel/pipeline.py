@@ -10,7 +10,7 @@ import hashlib
 import json
 import shutil
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import __version__, intel, review
@@ -19,13 +19,15 @@ from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
 from .agents.triage import triage
 from .collectors import REGISTRY
-from .engine.inventory import build_inventory
 from .decisions import DecisionStore
-from .engine.rubric import assess_rubric
+from .engine.areas import area_statuses
+from .engine.context import apply_context
+from .engine.inventory import build_inventory
+from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import dismissed, readiness_score, score
-from .knowledge import load_kb, load_profile, load_rubric
+from .knowledge import load_coverage_areas, load_kb, load_profile, load_rubric
 from .manifest import Manifest, Target, load_manifest
-from .models import Coverage, Exposure, Observation, Review
+from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
 from .report.cbom import to_cbom
 from .report.markdown import render
 
@@ -86,6 +88,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                     continue
                 for o in found:
                     o.system = system.name
+                    if o.fix_route is FixRoute.UNKNOWN:
+                        o.fix_route = collector.fix_route
                 observations += found
                 record.ok, record.observations = True, len(found)
 
@@ -104,6 +108,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     log = AgentLog(out / "agent_log.jsonl")
 
     assets = build_inventory(observations, kb)
+    apply_context(assets, manifest)
     triage(assets, kb, llm, log)
 
     # Human gate. An LLM cannot vouch for an LLM-only finding, and a person's ruling
@@ -123,8 +128,10 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
 
     score(assets, manifest, profile, today or date.today())
     readiness = readiness_score(assets)
+    decisions = DecisionStore(out)
+    areas = area_statuses(load_coverage_areas(), coverage, manifest, decisions.latest("area"))
     rubric = load_rubric()
-    rubric_rows = assess_rubric(rubric, assets, coverage, manifest, DecisionStore(out).latest("rubric"))
+    rubric_rows = assess_rubric(rubric, Evidence(assets, coverage, manifest, areas), decisions.latest("rubric"))
 
     facts = {
         "client": manifest.client_id,
@@ -132,10 +139,13 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "assets": sum(not dismissed(a) for a in assets),
         "readiness_score": readiness,
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in assets),
+        "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in assets),
+        "publicly_broken": sum(a.publicly_broken for a in assets),
         "hndl_exposed": sum(a.hndl_exposed for a in assets),
         "by_priority": dict(Counter(a.priority.value for a in assets)),
         "needs_review": waiting,
         "coverage_gaps": sum(not c.ok for c in coverage),
+        "areas_not_examined": [a.name for a in areas if not a.settled],
         "top_findings": [
             {"system": a.system, "algorithm": a.algorithm, "usage": a.usage.value, "priority": a.priority.value}
             for a in sorted(assets, key=lambda a: -a.risk_score)[:5]
@@ -147,9 +157,12 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     run = {
         "client_id": manifest.client_id,
         "authorized_by": manifest.authorized_by,
-        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool_version": __version__,
         "kb_version": kb.version,
+        "kb_as_of": kb.as_of,
+        "intel_synced": intel.last_synced(intel_dir) if intel_dir else None,
+        "areas": [a.model_dump() for a in areas],
         "profile": profile.name,
         "rubric_version": rubric.version,
         "rubric": rubric_rows,
@@ -166,6 +179,6 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
-        proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows,
+        proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
     ))
     return report

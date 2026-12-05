@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from ..agents import parse_json_list
-from ..models import Observation, Usage
+from ..models import FixRoute, Observation, Usage
 from . import Collector, register
 from .source_code import iter_source_files
 
@@ -36,6 +36,7 @@ Reply with [] if the file uses no cryptography."""
 class CodeAnalystCollector(Collector):
     name = "code_analyst"
     kind = "path"
+    fix_route = FixRoute.CODE_CHANGE
     needs_llm = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:

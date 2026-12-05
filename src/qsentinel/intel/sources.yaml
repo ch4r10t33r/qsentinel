@@ -1,8 +1,11 @@
-# RSS/Atom feeds watched for post-quantum guidance and research. Add a source by adding a line.
+# Publishers watched for post-quantum guidance and research. Add a source by adding a line.
+# kind: feed (RSS or Atom, filtered by keyword; the default) or html (links on a page that match
+# link_pattern, all kept: for publishers with no feed whose every item is relevant).
 sources:
   - {name: UK NCSC, url: "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml"}
   - {name: NSA, url: "https://www.nsa.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=1&Site=920&max=50"}
   - {name: NIST, url: "https://www.nist.gov/news-events/cybersecurity/rss.xml"}
+  - {name: CIRG, url: "https://cirg.org/", kind: html, link_pattern: "statements/\\d+/?$"}
   - {name: IRTF CFRG, url: "https://datatracker.ietf.org/feed/group-changes/cfrg/"}
   - {name: IETF PQUIP, url: "https://datatracker.ietf.org/feed/group-changes/pquip/"}
   - {name: IACR ePrint, url: "https://eprint.iacr.org/rss/rss.xml"}

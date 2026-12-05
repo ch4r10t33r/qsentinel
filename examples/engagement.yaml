@@ -14,15 +14,21 @@ systems:
     criticality: 5                 # 1 (low) to 5 (business-critical)
     data_classification: restricted
     confidentiality_years: 15      # optional; otherwise taken from the profile
+    owner: Payments platform team  # who fixes findings here (default: "<name> team")
     targets:
       - {collector: source_code, target: examples/sample_repo}
   - name: customer-portal
     criticality: 3
     data_classification: confidential
     vendor_managed: true
+    vendor: Example Hosting Ltd    # findings here are reported once, against this supplier
     targets:
       - {collector: tls_endpoint, target: "example.com:443"}
       - {collector: tls_endpoint, target: "not-in-scope.example.org:443"}
+
+# Coverage areas this estate does not have, with the reason (see knowledge/coverage_areas.yaml).
+not_applicable:
+  dnssec: No signed DNS zones
 
 # Off by default: nothing leaves the environment. When on, finding metadata (algorithm names,
 # file paths, hostnames) is sent to the model provider for triage and the summary.

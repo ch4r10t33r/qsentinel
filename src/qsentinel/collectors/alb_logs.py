@@ -9,7 +9,7 @@ from __future__ import annotations
 import csv
 from collections import Counter
 
-from ..models import Observation
+from ..models import FixRoute, Observation
 from . import Collector, register
 from .common import log_files, open_text, suite_findings
 
@@ -21,6 +21,7 @@ ELB, CIPHER, PROTOCOL, DOMAIN = 2, 14, 15, 18
 class ALBLogsCollector(Collector):
     name = "alb_logs"
     kind = "path"
+    fix_route = FixRoute.CONFIGURATION
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         seen: Counter = Counter()  # (where, protocol, cipher) -> connections

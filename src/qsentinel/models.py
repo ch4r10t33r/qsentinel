@@ -54,6 +54,40 @@ class Priority(str, Enum):
     LOW = "low"
 
 
+class FindingKind(str, Enum):
+    """Kept apart because they are rated differently (and mixing them inflates reports)."""
+
+    DEFECT = "defect"  # wrong today, whether or not any algorithm is ever broken
+    EXPOSURE = "exposure"  # correct use of an algorithm a quantum computer (or a future result) breaks
+
+
+class NSAStatus(str, Enum):
+    """Status under NSA's CNSA 2.0 guidance as restated in advisory PP-26-4956 (December 2026)."""
+
+    FLAGGED = "flagged"  # to be inventoried and replaced: e.g. P-256, X25519, Ed25519, RSA below 3072
+    INTERIM = "interim"  # tolerated during transition: P-384, P-521, RSA and DH of 3072 bits or more
+    APPROVED = "approved"  # in CNSA 2.0: AES-256, SHA-384, SHA-512
+    POST_QUANTUM = "post_quantum"
+    BELOW_CNSA = "below_cnsa"  # symmetric or hash choices CNSA does not list; a finding only where CNSA applies
+    UNKNOWN = "unknown"  # depends on a key size or curve that was not observed
+
+
+class Origin(str, Enum):
+    ADDED = "added"  # the client's own choice, fixable by the client
+    INHERITED = "inherited"  # comes with a supplier's product or service; the supplier owns the fix
+
+
+class FixRoute(str, Enum):
+    """What it takes to remediate. Orders the plan: configuration changes come first."""
+
+    CONFIGURATION = "configuration"
+    CERTIFICATE_REISSUE = "certificate_reissue"
+    KEY_REPLACEMENT = "key_replacement"
+    CODE_CHANGE = "code_change"
+    VENDOR = "vendor"
+    UNKNOWN = "unknown"
+
+
 class Observation(BaseModel):
     """One raw finding from one collector. Metadata only: never key material or source text."""
 
@@ -69,6 +103,7 @@ class Observation(BaseModel):
     confidence: Confidence = Confidence.MEDIUM
     evidence: str = ""
     count: int = 1  # connections or occurrences this observation stands for
+    fix_route: FixRoute = FixRoute.UNKNOWN  # left unknown, the pipeline uses the collector's default
 
 
 class Coverage(BaseModel):
@@ -109,6 +144,26 @@ class CryptoAsset(BaseModel):
     risk_score: float = 0.0
     priority: Priority = Priority.LOW
     recommendation: str = ""
+    kind: FindingKind = FindingKind.EXPOSURE
+    nsa_status: NSAStatus = NSAStatus.UNKNOWN
+    publicly_broken: bool = False  # the knowledge base records a public break for this algorithm
+    origin: Origin = Origin.ADDED
+    fix_owner: str = ""
+    fix_route: FixRoute = FixRoute.UNKNOWN
+    attacker_gain: str = ""  # one sentence: what an attacker gets if the assumption fails
+
+
+class AreaStatus(BaseModel):
+    """Whether one area of a typical estate was examined, so silence is never read as safety."""
+
+    id: str
+    name: str
+    status: str  # "covered", "covered_manually", "not_applicable" or "not_covered"
+    detail: str = ""
+
+    @property
+    def settled(self) -> bool:
+        return self.status != "not_covered"
 
 
 class IntelItem(BaseModel):

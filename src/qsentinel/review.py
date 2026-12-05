@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .decisions import Decision, DecisionStore
-from .knowledge import load_rubric
+from .knowledge import load_coverage_areas, load_rubric
 
 DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
 
@@ -66,6 +66,24 @@ def rate(out: Path, dimension_id: str, level: int, by: str, reason: str) -> Deci
     if not reason.strip():
         raise ValueError("a rating needs a reason: say what evidence supports it")
     return DecisionStore(out).add("rubric", dimension_id, True, by, reason, level)
+
+
+def uncovered(out: Path) -> list[str]:
+    """Coverage areas the last assessment found neither examined nor ruled out."""
+    run = Path(out) / "run.json"
+    if not run.exists():
+        return []
+    return [a["id"] for a in json.loads(run.read_text()).get("areas", []) if a["status"] == "not_covered"]
+
+
+def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
+    """Record that a person examined an area no collector reaches, e.g. code signing by interview."""
+    areas = {a.id for a in load_coverage_areas()}
+    if area_id not in areas:
+        raise ValueError(f"unknown area {area_id} (known: {', '.join(sorted(areas))})")
+    if not reason.strip():
+        raise ValueError("a manual review needs a reason: say what was examined and how")
+    return DecisionStore(out).add("area", area_id, True, by, reason)
 
 
 def signoff(out: Path, by: str) -> None:

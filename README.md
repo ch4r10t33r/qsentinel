@@ -4,7 +4,7 @@ Scans an organisation's cryptography and produces a post-quantum (PQ) readiness 
 a cryptographic inventory (CycloneDX CBOM), a prioritised list of quantum-vulnerable findings
 with harvest-now-decrypt-later exposure, and a report that states its own coverage and blind spots.
 
-This is a working skeleton. The pipeline runs end to end with two reference collectors;
+This is a working skeleton. The pipeline runs end to end with eight collectors;
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains every design decision and what to build next.
 
 ## Quick start
@@ -28,6 +28,7 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `qsentinel review <dir>` | Anywhere | Lists proposed targets and findings waiting for a person |
 | `qsentinel decide <dir> <id> approve\|reject --by <name>` | Anywhere | Records a reviewer's ruling |
 | `qsentinel rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Anywhere | Records a reviewer's level for a rubric activity the scan cannot measure |
+| `qsentinel cover <dir> <area> --by <name> --reason <how>` | Anywhere | Records a manual review of a coverage area no collector reaches |
 | `qsentinel signoff <dir> --by <name>` | Anywhere | Issues the report once nothing awaits review |
 | `qsentinel intel sync -o <dir> [--propose]` | Centrally, with internet | Pulls new guidance and research; optionally drafts knowledge-base change proposals |
 
@@ -35,12 +36,13 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 
 | Collector | Target | What it finds | Deployed in client network? |
 |---|---|---|---|
-| `tls_endpoint` | `host:port` | Certificate and negotiated suite from one live handshake | Yes: needs network reach |
+| `tls_endpoint` | `host:port` | Certificate and suite from one live handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
+| `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its software version; never authenticates | Yes: needs network reach |
 | `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, including the key-exchange group, weighted by connections | No: reads the client's existing sensor logs |
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used, weighted by connections | No |
 | `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | Same, plus the key-exchange group where it is logged | No |
 | `cloudtrail_kms` | Directory of AWS CloudTrail log files | Which KMS keys sign, encrypt or agree keys, with which algorithms, weighted by calls | No |
-| `source_code` | Directory | Cryptographic API calls, by pattern | No |
+| `source_code` | Directory | Cryptographic API calls, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL settings, legacy TLS versions, certificate files (parsed) and private-key files (header only), by pattern | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
 
 Log collectors read plain and gzipped files. They never copy client addresses, caller identities,
@@ -136,14 +138,53 @@ qsentinel signoff runs/example --by "A. Reviewer"
 - Only a person's rejection removes a finding from the score; an agent's opinion never does.
 - Sign-off is refused while anything awaits review, and re-running `assess` returns the report to draft.
 
+## How findings are rated
+
+- **Defects** are wrong today, quantum or not: SHA-1, MD5, 3DES, RSA or DH under 2048 bits, TLS 1.0/1.1.
+  They are rated like any security finding and can be critical.
+- **Quantum exposure** is correct use of an algorithm a quantum computer breaks. It is a migration
+  priority, so it is capped at high while no public break exists.
+- A **recorded public break** in the knowledge base (`broken:` on an algorithm) lifts the cap and puts a
+  containment section at the top of the report. Add one only for a published, verified result.
+- **NSA status** (flagged, interim, approved, post-quantum) follows NSA advisory PP-26-4956 and CNSA 2.0,
+  by curve and key size: P-256, X25519 and RSA-2048 are flagged; P-384, P-521 and RSA-3072 are interim.
+- **AES-128 and SHA-256** score 0 unless the profile sets `cnsa_alignment: true`.
+- **Origin and owner.** Findings in a `vendor_managed` system are inherited: reported once per supplier
+  (`vendor:` in the manifest) rather than per finding. Others name the system's `owner`.
+- **Fix route**: configuration, certificate reissue, key replacement, code change or vendor. The report
+  groups findings by route, cheapest first.
+- Every critical or high finding carries one sentence on what an attacker gains if it fails.
+
+## Coverage areas
+
+The report lists thirteen areas where cryptography usually lives (TLS, PKI, SSH, application code, key
+management, long-lived data, VPN, code signing, identity, DNSSEC, messaging, hardware keys, suppliers;
+`src/qsentinel/knowledge/coverage_areas.yaml`) and whether each was examined. An area is examined when a
+collector that reaches it ran, or when a person records a manual review:
+
+```bash
+qsentinel cover runs/example vpn --by "A. Reviewer" --reason "IKEv2 groups read from the gateway config"
+```
+
+Areas the client does not have go in the manifest, with the reason:
+
+```yaml
+not_applicable:
+  dnssec: No signed zones
+```
+
+The share of areas settled is the rubric's "Breadth of discovery" activity, so unexamined areas hold
+back the 2028 milestone.
+
 ## Readiness rubric
 
-Every report scores seven activities from the NCSC migration timeline from 0 to 4 and gives a
+Every report scores eight activities from the NCSC migration timeline from 0 to 4 and gives a
 status for each NCSC date (2028, 2031, 2035). The rubric is data: `src/qsentinel/knowledge/rubric.yaml`.
 
 | Activity | For | Scored by |
 |---|---|---|
 | Discovery and assessment | 2028 | Evidence: share of manifest systems scanned with no failed target |
+| Breadth of discovery | 2028 | Evidence: share of coverage areas examined or agreed not to apply |
 | Initial migration plan | 2028 | Reviewer |
 | Supplier and infrastructure dependencies | 2028 | Reviewer |
 | Highest-priority migrations | 2031 | Evidence: share of critical systems with no harvest-exposed cryptography |
@@ -175,6 +216,18 @@ and install the extra (`uv sync --extra llm`). The LLM then:
 names, file paths, hostnames). Get the client's agreement first. Set `llm.provider` to `bedrock` or
 `vertex` (with `region`, and `project_id` for Vertex) to keep everything inside the client's own
 cloud tenant. On the Anthropic API, calls use Claude Opus 5.5 with server-side refusal fallback.
+
+## Development
+
+```bash
+uv sync
+uv run ruff check src tests
+uv run mypy
+uv run pytest -q
+```
+
+CI (`.github/workflows/ci.yml`) runs the same on Python 3.11 to 3.13, lints and renders the Helm chart,
+and builds the container image.
 
 ## Tests
 
