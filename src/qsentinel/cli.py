@@ -8,10 +8,18 @@ from pathlib import Path
 from . import __version__, bundle, intel, pipeline, review
 from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
+from .decisions import DecisionStore
 from .intel import proposals
 from .knowledge import load_kb
+from .models import CryptoAsset
+from .report import backlog
 
 KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
+# What collect, assess and the review commands read and write in an engagement directory.
+ARTEFACTS = {
+    "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
+    "proposals.json", "decisions.jsonl", "run.json", "inventory.json", "dependencies.json", "cbom.json", "report.md",
+}
 
 
 def main() -> None:
@@ -69,6 +77,12 @@ def main() -> None:
     p.add_argument("area")
     p.add_argument("--by", required=True, help="who examined it")
     p.add_argument("--reason", required=True, help="what was examined and how")
+    p = sub.add_parser("backlog", help="export the findings as migration work items for a tracker")
+    p.add_argument("out", type=Path)
+    p.add_argument("-o", "--file", type=Path, required=True, help="file to write")
+    p.add_argument("--format", choices=["csv", "ado", "json"],
+                   help="csv (Jira), ado (Azure DevOps) or json; default: json for a .json file, else csv")
+    p.add_argument("--force", action="store_true", help="overwrite an existing file")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -167,6 +181,35 @@ def _dispatch(args) -> None:
         names = bundle.unpack(args.file, args.out, os.environ.get(KEY_ENV))
         print(f"verified and extracted {', '.join(names)} into {args.out}"
               + ("" if os.environ.get(KEY_ENV) else f" (hashes only: set {KEY_ENV} to check the signature)"))
+
+    elif args.command == "backlog":
+        inventory = args.out / "inventory.json"
+        if not inventory.exists():
+            raise ValueError(f"{args.out} has no assessment yet: run `qsentinel assess {args.out}` first")
+        # By file identity, not path text: on a case-insensitive filesystem OUT/INVENTORY.json is
+        # out/inventory.json, and a hard link is the artefact under another name.
+        target, engagement = args.file.resolve(), args.out.resolve()
+        inside = [p for p in (target, *target.parents) if p.exists() and p.samefile(engagement)]
+        if (inside and (inside[0] != target.parent or target.name.lower() in ARTEFACTS)) or (target.exists() and any(
+            (engagement / n).exists() and target.samefile(engagement / n) for n in ARTEFACTS
+        )):
+            raise ValueError(f"{args.file} is one of the engagement's own files: write the backlog elsewhere")
+        if args.file.exists() and not args.force:
+            raise ValueError(f"{args.file} already exists: pass --force to overwrite it")
+        if not args.file.parent.is_dir():
+            raise ValueError(f"no directory {args.file.parent} to write {args.file.name} into")
+        assets = [CryptoAsset(**a) for a in json.loads(inventory.read_text())]
+        if stale := backlog.unapplied(assets, DecisionStore(args.out).latest("finding")):
+            raise ValueError(f"{len(stale)} finding ruling(s) are newer than the assessment ({', '.join(stale)}): "
+                             f"run `qsentinel assess {args.out}` first so the backlog reflects them")
+        work = backlog.items(assets)
+        fmt = args.format or ("json" if args.file.suffix.lower() == ".json" else "csv")
+        if fmt == "json":
+            args.file.write_text(backlog.to_json(work), encoding="utf-8")
+        else:
+            args.file.write_text(backlog.to_ado(work) if fmt == "ado" else backlog.to_csv(work),
+                                 encoding="utf-8", newline="")
+        print(f"{len(work)} work item(s) covering {sum(i['findings'] for i in work)} finding(s): {args.file}")
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
