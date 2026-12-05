@@ -25,7 +25,7 @@ jobs:
       - name: Type check
         run: uv run mypy
       - name: Install Semgrep for the semgrep collector tests
-        run: uv tool install semgrep
+        run: uv tool install semgrep==1.188.0  # the version the collector is tested with
       - name: Test
         run: uv run pytest -q
         env:

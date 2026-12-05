@@ -7,12 +7,14 @@ settings are left to ``source_code``; run both on the same tree.
 
 Semgrep must be installed (``pipx install semgrep``) or named with ``options.semgrep``. If it is
 not, the target is reported as not scanned rather than as scanned with nothing found. Runs with
-metrics off, so nothing leaves the machine.
+metrics off, so nothing leaves the machine. Tested with Semgrep 1.188.0, the version CI pins: the
+collector reads Semgrep's JSON output, which can change between releases.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,11 +25,21 @@ import yaml
 
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, register
-from .source_code import SKIP_DIRS, is_non_production
+from .source_code import MAX_BYTES, SKIP_DIRS, is_non_production, iter_source_files
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
 LANGUAGES = "Python, Java, Go, JavaScript and TypeScript"
-_SIZED = re.compile(r"-\d{3,5}$")  # a size-specific copy of a rule
+EXTENSIONS = {".py", ".java", ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+COVERS = ("Rules cover Python's cryptography, PyCryptodome and hashlib (RSA, DSA, DH, EC, Ed25519, X25519, "
+          "hashes, AES); Java's JCA getInstance calls (key pairs, signatures, digests, ciphers, key agreement); "
+          "Go's standard library (RSA, ECDSA, ECDH, X25519, Ed25519, ML-KEM, md5/sha1/sha256/sha512); and Node's "
+          "crypto module (key pairs, hashes, HMAC, ciphers, ECDH). Other libraries, and in-house wrappers around "
+          "these, are not followed.")
+# A key size the code states: an integer literal, or a curve name (SECP384R1, P-256, prime256v1,
+# brainpoolP384r1, elliptic.P521()). Anything else (a conditional, a call, an identifier) is unknown.
+_LITERAL = re.compile(r"^\d{3,5}$")
+_CURVE = re.compile(r"(?i)^(?:[\w.]*\.)?(?:nist ?)?(?:secp(\d{3})[rk]1|sect(\d{3})[rk]1|p-?(\d{3})|prime(\d{3})v1"
+                    r"|brainpoolp(\d{3})[rt]1)(?:\(\))?$")
 _CIPHER = re.compile(r"(?i)^(aes-(?:128|192|256)|des-ede3|chacha20|rc4|des|bf)")
 
 
@@ -48,15 +60,23 @@ def _algorithm(raw: str, parse: str | None) -> str:
         return _signature(raw)
     if parse == "java_cipher":
         return raw.split("/")[0]
+    if parse == "lower":
+        return raw.lower()
     if m := _CIPHER.match(raw):
         return m[1]
     return {"EC": "ECC", "ec": "ECC"}.get(raw, raw)
 
 
 def _bits(raw: str | None) -> int | None:
-    """A key size (2048) or the size in a curve name (SECP384R1, P256, prime256v1, elliptic.P521())."""
-    if raw and (m := re.search(r"(\d{3,5})", raw)):
-        return int(m[1])
+    """A key size (2048) or the size in a curve name (SECP384R1, P256, prime256v1, elliptic.P521()).
+
+    Never a number found elsewhere in an expression: `2048 if a else 1024` or `key2048()` is unknown."""
+    if not raw:
+        return None
+    if _LITERAL.match(raw):
+        return int(raw)
+    if m := _CURVE.match(raw):
+        return int(next(g for g in m.groups() if g))
     return None
 
 
@@ -64,6 +84,11 @@ def _value(result: dict) -> str | None:
     """The metavariable a rule reports, from its message ("value=$VAR", filled in by Semgrep)."""
     message = result["extra"].get("message", "")
     return message.removeprefix("value=").strip("'\"") if message.startswith("value=") else None
+
+
+def _fill(template: str, value: str) -> str:
+    """HMAC-$ALG -> HMAC-sha256. A function replacement: the matched source text is not a regex template."""
+    return re.sub(r"\$\w+", lambda _: value, template)
 
 
 def _substitute(node, old: str, new: str):
@@ -85,8 +110,13 @@ def expanded_rules() -> dict:
         out.append(rule)
         for n in sizes:
             variant = {k: _substitute(v, "$BITS", str(n)) for k, v in rule.items() if k not in ("id", "message")}
-            out.append({"id": f"{rule['id']}-{n}", "message": f"value={n}", **variant})
+            variant["metadata"]["qsentinel"]["variant_of"] = rule["id"]
+            out.append({"id": f"{rule['id']}--bits-{n}", "message": f"value={n}", **variant})
     return {"rules": out}
+
+
+def _meta(result: dict) -> dict:
+    return result["extra"].get("metadata", {}).get("qsentinel", {})
 
 
 @register
@@ -103,17 +133,21 @@ class SemgrepCode(Collector):
         root = Path(target)
         if not root.is_dir():
             raise FileNotFoundError(f"{target} is not a directory")
-        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as rules:
-            yaml.safe_dump(expanded_rules(), rules)
-        command = [binary, "scan", "--config", rules.name, "--json", "--metrics=off", "--disable-version-check",
-                   "--quiet", "--no-git-ignore", "--x-ignore-semgrepignore-files"]
-        for name in sorted(SKIP_DIRS) + list(options.get("exclude", [])):
-            command += ["--exclude", str(name)]
+        handle, name = tempfile.mkstemp(suffix=".yaml")
+        os.close(handle)
+        rules = Path(name)
         try:
+            rules.write_text(yaml.safe_dump(expanded_rules()))
+            # source_code's size limit, stated so the files over it can be counted below.
+            command = [binary, "scan", "--config", str(rules), "--json", "--metrics=off", "--disable-version-check",
+                       "--quiet", "--no-git-ignore", "--x-ignore-semgrepignore-files",
+                       "--max-target-bytes", str(MAX_BYTES)]
+            for name in sorted(SKIP_DIRS) + list(options.get("exclude", [])):
+                command += ["--exclude", str(name)]
             done = subprocess.run([*command, str(root)], capture_output=True, text=True,
                                   timeout=options.get("timeout", 1800))
         finally:
-            Path(rules.name).unlink()
+            rules.unlink()
         if not done.stdout:
             raise RuntimeError(f"semgrep failed (exit {done.returncode}): {done.stderr.strip()[-300:]}")
         report = json.loads(done.stdout)
@@ -122,22 +156,26 @@ class SemgrepCode(Collector):
         fatal = [e for e in errors if e.get("level") == "error" and not e.get("path")]
         if fatal:
             raise RuntimeError("semgrep could not run the rules: " + "; ".join(e.get("message", "")[:200] for e in fatal))
-        scanned = len(report.get("paths", {}).get("scanned", []))
+        scanned = report.get("paths", {}).get("scanned")
+        # Semgrep's JSON does not list the files it skipped for size, so count them here.
+        exclude = frozenset(Path(p) for p in options.get("exclude", []))
+        too_big = sum(1 for p in iter_source_files(root, exclude)
+                      if p.suffix in EXTENSIONS and p.stat().st_size > MAX_BYTES)
 
-        # A size-specific copy of a rule matched where the size is known; drop its unsized twin there.
+        # A size-specific copy of a rule matched where the size is known; drop its unsized twin on that
+        # span. The span, not the line, so a second call on the same line is kept.
         results = report.get("results", [])
-        rule_of = {id(r): r["check_id"].rsplit(".", 1)[-1] for r in results}
-        sized = {(r["path"], r["start"]["line"], _SIZED.sub("", rule_of[id(r)])) for r in results
-                 if _SIZED.search(rule_of[id(r)])}
+        sized = {(r["path"], r["start"]["offset"], r["end"]["offset"], _meta(r)["variant_of"])
+                 for r in results if "variant_of" in _meta(r)}
         out = []
         for r in results:
-            rule = rule_of[id(r)]
-            if not _SIZED.search(rule) and (r["path"], r["start"]["line"], rule) in sized:
+            meta = _meta(r)
+            rule = meta.get("variant_of") or r["check_id"].rsplit(".", 1)[-1]
+            if "variant_of" not in meta and (r["path"], r["start"]["offset"], r["end"]["offset"], rule) in sized:
                 continue
-            meta = r["extra"].get("metadata", {}).get("qsentinel", {})
             algorithm, bits = meta.get("algorithm", "unknown"), None
             if "$" in algorithm:
-                algorithm = re.sub(r"\$\w+", _value(r) or "unknown", algorithm)
+                algorithm = _fill(algorithm, _value(r) or "unknown")
             if meta.get("bits"):
                 bits = _bits(_value(r))
             relative = Path(r["path"]).resolve().relative_to(root.resolve())
@@ -146,17 +184,20 @@ class SemgrepCode(Collector):
                 algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
                 key_bits=bits, confidence=Confidence.MEDIUM,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
-                evidence=f"rule:semgrep/{_SIZED.sub('', rule)}", non_production=is_non_production(relative),
+                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative),
             ))
 
         limitations = [
-            f"Semgrep scanned {scanned} file(s) in {LANGUAGES}.",
+            f"Semgrep scanned {len(scanned)} file(s) in {LANGUAGES}." if scanned is not None
+            else "Semgrep did not report the number of files it scanned.",
             f"Reads {LANGUAGES} code only; configuration, certificates, PEM keys and JWT settings are read by "
             "the source_code collector.",
-            "Matches the standard library and common packages; in-house wrappers around them are not followed "
-            "across files.",
+            COVERS,
             "Shows what code could use, not what runs in production.",
         ]
-        if errors:
-            limitations.append(f"Semgrep could not fully parse or scan {len(errors)} file(s).")
+        if too_big:
+            limitations.append(f"NOT SCANNED: {too_big} file(s) in {LANGUAGES} over {MAX_BYTES} bytes were skipped; "
+                               "cryptography in them is not in this report.")
+        if unparsed := {e["path"] for e in errors if e.get("path")}:
+            limitations.append(f"Semgrep could not fully parse or scan {len(unparsed)} file(s).")
         return out, limitations

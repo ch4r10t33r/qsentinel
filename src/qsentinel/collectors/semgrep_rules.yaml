@@ -4,10 +4,11 @@
 #   algorithm   the algorithm, or "$VAR" to take it from a metavariable (normalised in semgrep.py)
 #   usage       key_exchange, signature, encryption, hash or unknown
 #   bits        optional "$VAR" holding a key size or a curve name such as SECP384R1 or P256
-#   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher)
+#   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher, lower)
 #   sizes       optional: key sizes to try for $BITS. The collector adds one copy of the rule per size
-#               with the number written in; Semgrep's constant propagation then matches a size held in
-#               a variable or constant, which a message cannot report.
+#               with the number written in (id <rule>--bits-<n>, metadata variant_of: <rule>); Semgrep's
+#               constant propagation then matches a size held in a variable or constant, which a message
+#               cannot report.
 # Semgrep's JSON no longer reports metavariables, so a rule that reads one puts it in its message as
 # value=$VAR, which Semgrep fills in. Evidence records the rule id only, never the matched source.
 rules:
@@ -18,8 +19,54 @@ rules:
     message: value=$BITS
     pattern-either:
       - pattern: cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key(..., key_size=$BITS, ...)
+      - pattern: cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key($E, $BITS, ...)
       - pattern: Crypto.PublicKey.RSA.generate($BITS, ...)
+      - pattern: Crypto.PublicKey.RSA.generate(..., bits=$BITS, ...)
     metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: py-dsa-keygen
+    languages: [python]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: cryptography.hazmat.primitives.asymmetric.dsa.generate_private_key(..., key_size=$BITS, ...)
+      - pattern: cryptography.hazmat.primitives.asymmetric.dsa.generate_private_key($BITS, ...)
+      - pattern: cryptography.hazmat.primitives.asymmetric.dsa.generate_parameters(..., key_size=$BITS, ...)
+      - pattern: cryptography.hazmat.primitives.asymmetric.dsa.generate_parameters($BITS, ...)
+      - pattern: Crypto.PublicKey.DSA.generate($BITS, ...)
+      - pattern: Crypto.PublicKey.DSA.generate(..., bits=$BITS, ...)
+    metadata: {qsentinel: {algorithm: DSA, usage: signature, bits: $BITS, sizes: [1024, 2048, 3072]}}
+  - id: py-dh
+    languages: [python]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: cryptography.hazmat.primitives.asymmetric.dh.generate_parameters(..., key_size=$BITS, ...)
+      - pattern: cryptography.hazmat.primitives.asymmetric.dh.generate_parameters($G, $BITS, ...)
+    metadata: {qsentinel: {algorithm: DH, usage: key_exchange, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: py-pycryptodome-ecc
+    languages: [python]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: Crypto.PublicKey.ECC.generate(..., curve=$CURVE, ...)
+      - metavariable-regex: {metavariable: $CURVE, regex: '(?i)^(?!.*(ed25519|ed448|curve25519))'}
+    metadata: {qsentinel: {algorithm: ECC, usage: unknown, bits: $CURVE}}
+  - id: py-pycryptodome-eddsa
+    languages: [python]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: Crypto.PublicKey.ECC.generate(..., curve="$CURVE", ...)
+      - metavariable-regex: {metavariable: $CURVE, regex: '(?i)^(ed25519|ed448)$'}
+    metadata: {qsentinel: {algorithm: $CURVE, usage: signature}}
+  - id: py-rsa-pkcs1v15-encryption
+    languages: [python]
+    severity: INFO
+    message: RSA PKCS#1 v1.5 encryption
+    pattern-either:
+      - pattern: $KEY.encrypt($DATA, cryptography.hazmat.primitives.asymmetric.padding.PKCS1v15())
+      - pattern: Crypto.Cipher.PKCS1_v1_5.new(...)
+    metadata: {qsentinel: {algorithm: RSA, usage: encryption}}
   - id: py-rsa-pss
     languages: [python]
     severity: INFO
@@ -74,8 +121,8 @@ rules:
           - pattern: hashlib.new("$ALG", ...)
       - metavariable-regex:
           metavariable: $ALG
-          regex: ^(md5|sha1|sha224|sha256|sha384|sha512|sha3_256|sha3_384|sha3_512|blake2b|blake2s)$
-    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+          regex: (?i)^(md5|sha-?1|sha-?224|sha-?256|sha-?384|sha-?512|sha3[_-](256|384|512)|blake2[bs])$
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash, parse: lower}}
   - id: py-aes
     languages: [python]
     severity: INFO
