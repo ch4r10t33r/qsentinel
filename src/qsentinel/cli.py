@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from . import __version__, bundle, intel, pipeline, review
+from . import __version__, bundle, history, intel, pipeline, review
 from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
@@ -83,6 +83,11 @@ def main() -> None:
     p.add_argument("--format", choices=["csv", "ado", "json"],
                    help="csv (Jira), ado (Azure DevOps) or json; default: json for a .json file, else csv")
     p.add_argument("--force", action="store_true", help="overwrite an existing file")
+    p = sub.add_parser("diff", help="list findings new, resolved or re-rated between two assessments")
+    p.add_argument("out", type=Path)
+    p.add_argument("--from", dest="frm", help="earlier assessment (a name under history/); default: the one before --to")
+    p.add_argument("--to", help="later assessment; default: the latest")
+    p.add_argument("--json", action="store_true", help="print the changes as JSON")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -210,6 +215,17 @@ def _dispatch(args) -> None:
             args.file.write_text(backlog.to_ado(work) if fmt == "ado" else backlog.to_csv(work),
                                  encoding="utf-8", newline="")
         print(f"{len(work)} work item(s) covering {sum(i['findings'] for i in work)} finding(s): {args.file}")
+    elif args.command == "diff":
+        frm, to, changed = history.compare(args.out, args.frm, args.to)
+        if args.json:
+            print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
+            return
+        print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
+              f"{len(changed['changed'])} re-rated")
+        for kind, detail in (("new", None), ("resolved", "reason"), ("changed", "change")):
+            for item in changed[kind]:
+                print(f"  {kind:8} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
+                      f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
