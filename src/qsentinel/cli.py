@@ -232,7 +232,11 @@ def _dispatch(args) -> None:
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
 
     elif args.command == "dashboard":
-        args.file.write_text(dashboard.render(args.out))
+        page = dashboard.render(args.out)
+        try:
+            args.file.write_text(page, encoding="utf-8")  # the page declares utf-8, whatever the locale
+        except OSError as exc:
+            raise ValueError(f"cannot write {args.file}: {exc}") from exc
         print(f"dashboard: {args.file}")
 
     elif args.command == "signoff":

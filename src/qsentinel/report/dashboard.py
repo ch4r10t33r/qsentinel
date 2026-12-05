@@ -7,6 +7,7 @@ figure comes from the recorded assessments: nothing is computed that the reports
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from html import escape
 from pathlib import Path
@@ -14,11 +15,16 @@ from pathlib import Path
 from .. import history
 from ..engine.scoring import dismissed
 from ..models import CryptoAsset, Priority
+from ..review import ISSUED
 
 _PRIORITY = list(Priority)
-# Status steps for severity; low is neutral so the eye goes to what needs work.
-_COLOR = {Priority.CRITICAL: "#dc3c3d", Priority.HIGH: "#f18a59", Priority.MEDIUM: "#fbb315", Priority.LOW: "#9a9a9a"}
+# Status steps for severity; low is neutral so the eye goes to what needs work. Each is at least 3:1
+# against both page backgrounds, and carries a pattern too, so priority is not told by colour alone.
+_COLOR = {Priority.CRITICAL: "#dc3c3d", Priority.HIGH: "#e0662f", Priority.MEDIUM: "#b47d00", Priority.LOW: "#808080"}
+_MARK = {Priority.CRITICAL: "", Priority.HIGH: '<path d="M-1,1 l2,-2 M0,6 l6,-6 M5,7 l2,-2" stroke="#fff"/>',
+         Priority.MEDIUM: '<circle cx="3" cy="3" r="1.3" fill="#fff"/>', Priority.LOW: '<path d="M0,3 h6" stroke="#fff"/>'}
 W, H, PAD_L, PAD_B, PAD_T = 640, 220, 40, 28, 12
+GLYPH = 6.6  # width of an 11px axis character in viewBox units, generously
 
 CSS = """
 :root{--bg:#fff;--ink:#1f1f1f;--muted:#6b6b6b;--grid:#e6e6e6;--line:#2370cd;--card:#fafafa}
@@ -28,7 +34,8 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px}.muted{colo
 .tiles{display:flex;gap:12px;flex-wrap:wrap}.tile{background:var(--card);border-radius:8px;padding:12px 16px;min-width:140px}
 .tile b{display:block;font-size:26px}table{border-collapse:collapse;width:100%;margin:8px 0}
 td,th{border-bottom:1px solid var(--grid);padding:4px 8px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
-svg text{fill:var(--muted);font-size:11px}.legend span{margin-right:14px}.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+svg text{fill:var(--muted);font-size:11px}.legend span{margin-right:14px}.legend svg{margin-right:4px;vertical-align:-1px}
+.status{border-left:4px solid var(--muted);padding:8px 12px;background:var(--card)}.status.draft{border-color:#dc3c3d}
 details{margin:4px 0}summary{cursor:pointer;color:var(--muted)}
 """
 
@@ -48,12 +55,24 @@ def _y(v: float, top: float) -> float:
 
 
 def _axes(top: float, labels: list[str]) -> str:
+    """Every k-th x label, counted back from the latest, so labels never overlap; each mark keeps its own tooltip."""
     ticks = [round(top * f) for f in (0, 0.5, 1)]
     out = [f'<line x1="{PAD_L}" x2="{W - 10}" y1="{_y(t, top):.1f}" y2="{_y(t, top):.1f}" stroke="var(--grid)"/>'
            f'<text x="{PAD_L - 6}" y="{_y(t, top) + 4:.1f}" text-anchor="end">{t}</text>' for t in ticks]
-    out += [f'<text x="{_x(i, len(labels)):.1f}" y="{H - 8}" text-anchor="middle">{escape(lab)}</text>'
-            for i, lab in enumerate(labels)]
+    n = len(labels)
+    step = math.ceil((max(map(len, labels)) * GLYPH + 8) / ((W - PAD_L - 10) / n))
+    out += [f'<text x="{_x(i, n):.1f}" y="{H - 8}" text-anchor="middle">{escape(lab)}</text>'
+            for i, lab in enumerate(labels) if (n - 1 - i) % step == 0]
     return "".join(out)
+
+
+def _labels(runs: list[dict], snaps: list[Path]) -> list[str]:
+    """The shortest unique label: date, then minute, then second, then the snapshot's same-second suffix."""
+    for width in (10, 16, 19):
+        labels = [r["generated"][:width].replace("T", " ") for r in runs]
+        if len(set(labels)) == len(labels):
+            return labels
+    return [lab + s.name[16:] for lab, s in zip(labels, snaps, strict=True)]  # 20261205T162941Z-002 -> -002
 
 
 def _readiness_chart(points: list[tuple[str, int | None]]) -> str:
@@ -61,10 +80,14 @@ def _readiness_chart(points: list[tuple[str, int | None]]) -> str:
     if not known:
         return "<p class='muted'>No assessment recorded a readiness score.</p>"
     n = len(points)
-    path = " ".join(f"{'M' if k == 0 else 'L'}{_x(i, n):.1f},{_y(v, 100):.1f}" for k, (i, v) in enumerate(known))
+    # The line breaks at an assessment with no score rather than implying a value nobody measured.
+    path = " ".join(f"{'L' if i and points[i - 1][1] is not None else 'M'}{_x(i, n):.1f},{_y(v, 100):.1f}"
+                    for i, v in known)
     dots = "".join(f'<circle cx="{_x(i, n):.1f}" cy="{_y(v, 100):.1f}" r="5" fill="var(--line)" stroke="var(--bg)" '
                    f'stroke-width="2"><title>{escape(points[i][0])}: {v}/100</title></circle>' for i, v in known)
-    return (f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Readiness score by assessment">'
+    latest = "n/a" if points[-1][1] is None else f"{points[-1][1]}/100"
+    return (f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" '
+            f'aria-label="Readiness score by assessment, latest {latest}">'
             f'{_axes(100, [p[0] for p in points])}<path d="{path}" fill="none" stroke="var(--line)" stroke-width="2"/>'
             f"{dots}</svg>")
 
@@ -80,16 +103,55 @@ def _priority_chart(labels: list[str], counts: list[Counter]) -> str:
                 continue
             y0, y1 = _y(base, top), _y(base + c[p], top)
             marks.append(f'<rect x="{_x(i, n) - bar / 2:.1f}" y="{y1:.1f}" width="{bar:.1f}" '
-                         f'height="{max(y0 - y1 - 2, 1):.1f}" rx="2" fill="{_COLOR[p]}">'
+                         f'height="{max(y0 - y1 - 2, 1):.1f}" rx="2" fill="url(#pq-{p.value})">'
                          f"<title>{escape(labels[i])}: {c[p]} {p.value}</title></rect>")
             base += c[p]
-    legend = "".join(f'<span><i class="sw" style="background:{_COLOR[p]}"></i>{p.value}</span>' for p in _PRIORITY)
-    return (f'<div class="legend">{legend}</div><svg viewBox="0 0 {W} {H}" width="100%" role="img" '
-            f'aria-label="Findings by priority per assessment">{_axes(top, labels)}{"".join(marks)}</svg>')
+    defs = "".join(f'<pattern id="pq-{p.value}" width="6" height="6" patternUnits="userSpaceOnUse">'
+                   f'<rect width="6" height="6" fill="{_COLOR[p]}"/>{_MARK[p]}</pattern>' for p in _PRIORITY)
+    legend = "".join(f'<span><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" '
+                     f'fill="url(#pq-{p.value})"/></svg>{p.value}</span>' for p in _PRIORITY)
+    latest = ", ".join(f"{counts[-1][p]} {p.value}" for p in _PRIORITY)
+    return (f'<svg width="0" height="0" aria-hidden="true"><defs>{defs}</defs></svg><div class="legend">{legend}</div>'
+            f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Findings that need work by priority '
+            f'per assessment, latest {latest}">{_axes(top, labels)}{"".join(marks)}</svg>')
+
+
+def _needs_work(a: CryptoAsset) -> bool:
+    """The report's principal risks: shipped code, not dismissed, with some quantum risk."""
+    return not a.non_production and not dismissed(a) and a.risk_score > 0
 
 
 def _live(assets: list[CryptoAsset]) -> Counter:
-    return Counter(a.priority for a in assets if not a.non_production and not dismissed(a) and a.risk_score > 0)
+    return Counter(a.priority for a in assets if _needs_work(a))
+
+
+def _status(out: Path, pending: int) -> str:
+    """Decision 10a: every report is a draft until signed off, and the page handed to a client must say so."""
+    report = Path(out) / "report.md"
+    first = report.read_text(encoding="utf-8").split("\n", 1)[0] if report.is_file() else ""
+    if first.startswith(ISSUED):
+        return f'<p class="status"><b>Issued.</b> {escape(first[len(ISSUED):].strip())}</p>'
+    return (f'<p class="status draft"><b>DRAFT: not signed off.</b> {pending} finding(s) await review; '
+            "the figures may change before the report is issued.</p>")
+
+
+def _changes(before: list[CryptoAsset], after: list[CryptoAsset], coverage, since: str) -> str:
+    """The same population as the priority chart, so a fix never shows as a new finding beside it."""
+    found = history.changes(before, after, coverage)
+    was = {a.id for a in before if _needs_work(a)}
+    now = {a.id for a in after if _needs_work(a)}
+    new = [c for c in found["new"] if c["id"] in now]
+    resolved = [c for c in found["resolved"] if c["id"] in was]
+    unexamined = [c for c in found["unexamined"] if c["id"] in was]
+    changed = [c for c in found["changed"] if c["id"] in was | now]
+    rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"]] for c in new]
+            + [["resolved", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in resolved]
+            + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in unexamined]
+            + [["re-rated", c["priority"], c["system"], c["algorithm"], c["change"]] for c in changed])
+    return (f"<p>Among findings that need work: {len(new)} new, {len(resolved)} resolved, {len(unexamined)} not "
+            f"re-examined because their target was not scanned (not counted as resolved), {len(changed)} re-rated "
+            f"since {escape(since)}. Findings with no quantum risk are left out; the report lists every change.</p>"
+            + (_table(["Change", "Priority", "System", "Algorithm", "Detail"], rows) if rows else ""))
 
 
 def render(out: Path) -> str:
@@ -97,29 +159,16 @@ def render(out: Path) -> str:
     if not snaps:
         raise ValueError(f"{out} has no recorded assessment: run `qsentinel assess {out}` first")
     loaded = [history.load(s) for s in snaps]
-    labels = [run["generated"][:10] for run, _, _ in loaded]
-    if len(set(labels)) < len(labels):  # several assessments on one day: tell them apart by time
-        labels = [run["generated"][:16].replace("T", " ") for run, _, _ in loaded]
+    labels = _labels([run for run, _, _ in loaded], snaps)
     readiness = [run.get("readiness_score") for run, _, _ in loaded]
     counts = [_live(assets) for _, assets, _ in loaded]
     run, assets, coverage = loaded[-1]
 
     trend = _table(["Assessment", "Readiness", *(p.value for p in _PRIORITY)],
-                   [[s.name, "n/a" if r is None else r, *(c[p] for p in _PRIORITY)]
-                    for s, r, c in zip(snaps, readiness, counts, strict=True)])
+                   [[lab, "n/a" if r is None else r, *(c[p] for p in _PRIORITY)]
+                    for lab, r, c in zip(labels, readiness, counts, strict=True)])
     if len(loaded) > 1:
-        found = history.changes(loaded[-2][1], assets, coverage)
-        change_rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"]] for c in found["new"]]
-                       + [["resolved", c["priority"], c["system"], c["algorithm"], c["reason"]]
-                          for c in found["resolved"]]
-                       + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["reason"]]
-                          for c in found["unexamined"]]
-                       + [["re-rated", c["priority"], c["system"], c["algorithm"], c["change"]]
-                          for c in found["changed"]])
-        changes = (f"<p>{len(found['new'])} new, {len(found['resolved'])} resolved, "
-                   f"{len(found['unexamined'])} not re-examined (not counted as resolved), {len(found['changed'])} "
-                   f"re-rated since {escape(labels[-2])}.</p>"
-                   + (_table(["Change", "Priority", "System", "Algorithm", "Detail"], change_rows) if change_rows else ""))
+        changes = _changes(loaded[-2][1], assets, coverage, labels[-2])
     else:
         changes = "<p class='muted'>Only one assessment is recorded; change appears from the second.</p>"
     rubric = _table(["Milestone", "Activity", "Level (0-4)", "Basis"],
@@ -138,7 +187,9 @@ def render(out: Path) -> str:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>qsentinel: {escape(run['client_id'])}</title><style>{CSS}</style></head><body>
 <h1>Post-quantum readiness: {escape(run['client_id'])}</h1>
-<p class="muted">{len(snaps)} assessment(s), latest {escape(run['generated'])}. Profile {escape(run['profile'])},
+{_status(out, run.get("pending_reviews", 0))}
+<p class="muted">{len(snaps)} assessment(s), latest recorded {escape(run['generated'])} (a re-assessment that
+changed nothing is not recorded again). Profile {escape(run['profile'])},
 knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.</p>
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)))}
