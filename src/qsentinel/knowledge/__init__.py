@@ -14,7 +14,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel
 
-from ..models import Exposure, NSAStatus
+from ..models import Exposure, NSAStatus, Usage
 
 
 def _key(name: str) -> str:
@@ -42,6 +42,7 @@ class Algorithm(BaseModel):
     interim_from_bits: int | None = None  # NSA treats this size and above as interim, below as flagged
     defect_below_bits: int | None = None  # below this size the use is a defect today, quantum aside
     broken: Break | None = None
+    usage: Usage | None = None  # what the algorithm can only be used for, if that is fixed
 
     def nsa_status(self, bits: int | None) -> NSAStatus:
         if self.interim_from_bits is None:

@@ -29,7 +29,13 @@ def _name(a: CryptoAsset) -> str:
 
 
 def _seen(a: CryptoAsset) -> str:
-    return a.locations[0] + (f" (+{len(a.locations) - 1})" if len(a.locations) > 1 else "")
+    return a.locations[0] + (f" and {len(a.locations) - 1} more (appendix)" if len(a.locations) > 1 else "")
+
+
+def _refs(scored: list[CryptoAsset], test_code: list[CryptoAsset]) -> dict[str, str]:
+    """Short references (F1, F2, ...) in report order, production first. Each points to its entry
+    in the appendix, which lists every place the finding was seen."""
+    return {a.id: f"F{n}" for n, a in enumerate(_ranked(scored) + _ranked(test_code), 1)}
 
 
 def _ranked(assets: list[CryptoAsset]) -> list[CryptoAsset]:
@@ -79,43 +85,85 @@ def _milestones(profile: Profile, rubric: Rubric, rows: list[dict]) -> list[str]
     ]
 
 
-def _principal_risks(scored: list[CryptoAsset]) -> list[str]:
+def _principal_risks(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     top = [a for a in _ranked(scored) if a.priority in (Priority.CRITICAL, Priority.HIGH)]
     return [
         "## Principal risks",
         "What an attacker gains through each critical or high finding if its cryptography fails.",
-        "\n".join(f"- **{a.priority.value}, {a.system}, {_name(a)}.** {a.attacker_gain}" for a in top) or "None.",
+        "\n".join(f"- **{refs[a.id]}: {a.priority.value}, {a.system}, {_name(a)}.** {a.attacker_gain}"
+                  for a in top) or "None.",
     ]
 
 
-def _defects(scored: list[CryptoAsset]) -> list[str]:
+def _where(scored: list[CryptoAsset], test_code: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
+    """Every place each finding was seen, so an engineer can go straight to the line to change."""
+    parts = ["## Appendix: where each finding was seen",
+             "Every location, in file and line order, with the rule and text that matched. Locations are relative "
+             "to the target shown. The finding id is the one `qsentinel decide` takes."]
+    for a in _ranked(scored) + _ranked(test_code):
+        rows: list[list] = []
+        target = None
+        for o in a.occurrences:
+            if o.target != target:
+                target = o.target
+                rows.append([f"**{target}**", "", ""])
+            rows.append([o.location, o.evidence, o.count])
+        parts.append(f"### {refs[a.id]}: {a.priority.value}, {a.system}, {_name(a)} ({a.usage.value})\n\n"
+                     f"Finding id `{a.id}`. Seen in {len(a.occurrences)} place(s), {a.observation_count:,} time(s)."
+                     + ("" if not a.non_production else " Non-production code."))
+        parts.append(_table(["Location", "Matched", "Times"], rows) if rows else
+                     "Locations: " + ", ".join(a.locations))
+    return parts
+
+
+def _defects(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     defects = [a for a in _ranked(scored) if a.kind is FindingKind.DEFECT]
     return [
         "## Defects",
         "Wrong today, whether or not a quantum computer is ever built. Fix these on the normal security timetable.",
-        _table(["Priority", "Score", "System", "Algorithm", "Usage", "Protocol", "Seen at", "Fix route", "Owner",
-                "Recommendation"],
-               [[a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.protocol or "", _seen(a),
+        _table(["Ref", "Priority", "Score", "System", "Algorithm", "Usage", "Protocol", "Seen at", "Fix route",
+                "Owner", "Recommendation"],
+               [[refs[a.id], a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.protocol or "",
+                 _seen(a),
                  a.fix_route.value, a.fix_owner, a.recommendation] for a in defects]) if defects else "None.",
     ]
 
 
-def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
+def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str]) -> list[str]:
     own = [a for a in _ranked(scored) if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED]
     return [
         "## Quantum exposure",
         f"Correct use of algorithms a quantum computer breaks. Rated as migration priority and capped at "
         f"{EXPOSURE_CAP.value} while no break is public. NSA status follows {kb.nsa_basis}.",
-        _table(["Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "NSA status", "HNDL", "Confidence",
-                "Observed", "Seen at", "Fix route", "Owner", "Recommendation"],
-               [[a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.exposure.value,
-                 a.nsa_status.value, "yes" if a.hndl_exposed else "", a.confidence.value,
+        "HNDL marks data recorded today that must outlast the migration; evidence marks signed records that must "
+        "stay verifiable beyond it.",
+        _table(["Ref", "Priority", "Score", "System", "Algorithm", "Usage", "Exposure", "NSA status", "At risk now",
+                "Confidence", "Observed", "Seen at", "Fix route", "Owner", "Recommendation"],
+               [[refs[a.id], a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.exposure.value,
+                 a.nsa_status.value, _at_risk_now(a), a.confidence.value,
                  f"{a.observation_count:,}x", _seen(a), a.fix_route.value, a.fix_owner, a.recommendation]
                 for a in own]) if own else "None.",
     ]
 
 
-def _suppliers(scored: list[CryptoAsset]) -> list[str]:
+def _at_risk_now(a: CryptoAsset) -> str:
+    return "HNDL" if a.hndl_exposed else "evidence" if a.evidence_exposed else ""
+
+
+def _non_production(found: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
+    if not found:
+        return []
+    return [
+        "## Tests, examples and scripts",
+        "Found in code that does not ship. Listed so the pattern is not copied into production; ranked low and left "
+        "out of the readiness score and principal risks.",
+        _table(["Ref", "System", "Algorithm", "Usage", "Kind", "Observed", "Seen at"],
+               [[refs[a.id], a.system, _name(a), a.usage.value, a.kind.value, f"{a.observation_count:,}x", _seen(a)]
+                for a in _ranked(found)]),
+    ]
+
+
+def _suppliers(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     inherited = [a for a in scored if a.kind is FindingKind.EXPOSURE and a.origin is Origin.INHERITED]
     if not inherited:
         return []
@@ -125,13 +173,14 @@ def _suppliers(scored: list[CryptoAsset]) -> list[str]:
     rows = []
     for (owner, system), found in sorted(groups.items(), key=lambda g: _SEVERITY.index(_ranked(g[1])[0].priority)):
         rows.append([owner, system, len(found), _ranked(found)[0].priority.value,
-                     ", ".join(sorted({_name(a) for a in found})), "yes" if any(a.hndl_exposed for a in found) else ""])
+                     ", ".join(sorted({_name(a) for a in found})), "yes" if any(a.hndl_exposed for a in found) else "",
+                     ", ".join(refs[a.id] for a in _ranked(found))])
     return [
         "## Exposure owned by suppliers",
         "Cryptography inside products and services the client does not control. Reported once per supplier: "
         "the action is to ask each for its post-quantum plan and dates, and to record the answer in the "
         "supplier rubric activity.",
-        _table(["Supplier", "System", "Findings", "Highest priority", "Algorithms", "HNDL"], rows),
+        _table(["Supplier", "System", "Findings", "Highest priority", "Algorithms", "HNDL", "Refs"], rows),
     ]
 
 
@@ -203,12 +252,16 @@ def _method(profile: Profile) -> list[str]:
         f"- Exposure weights: {', '.join(f'{e.value} {v}' for e, v in EXPOSURE_WEIGHT.items())}. "
         f"Reduced-margin algorithms such as AES-128 {margin}.\n"
         "- Urgency = (years the data must stay confidential + migration years) / years to the assumed quantum "
-        "computer, capped at 1. Signatures cannot be harvested, so for them only migration years count.\n"
+        "computer, capped at 1. Signatures cannot be harvested, so for them only migration years count, unless the "
+        "system keeps signed records as evidence: then the years they must stay verifiable count, because a "
+        "forgeable scheme lets an attacker backdate records.\n"
         f"- Priority: {', '.join(f'{p.value} from {floor}' for floor, p in BANDS)}, otherwise low. Quantum exposure "
         f"is capped at {EXPOSURE_CAP.value} while no break is public; critical is kept for defects and for "
         "algorithms with a recorded public break.\n"
         "- Defects are uses that are weak today (for example SHA-1, RSA under 2048 bits, TLS 1.0); exposure is "
         "correct use of an algorithm a quantum computer breaks. Supplier-owned exposure is reported once per supplier.\n"
+        "- Findings in tests, examples and scripts (recognised by path) are ranked low and reported separately; "
+        "they do not count towards the readiness score.\n"
         "- Readiness score = 100 minus the average finding score. It is an average, so read it with the findings "
         "tables: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
@@ -237,8 +290,10 @@ def render(
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
-    scored = [a for a in assets if a.risk_score > 0]
-    exposure = Counter(a.exposure.value for a in assets if not dismissed(a))
+    scored = [a for a in assets if a.risk_score > 0 and not a.non_production]
+    test_code = [a for a in assets if a.risk_score > 0 and a.non_production]
+    exposure = Counter(a.exposure.value for a in assets if not dismissed(a) and not a.non_production)
+    refs = _refs(scored, test_code)
     parts = [
         *_header(run, profile, len(waiting)),
         *_confirmed_break(scored, kb),
@@ -247,16 +302,18 @@ def render(
         f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
         "coverage listed below.",
         *_milestones(profile, rubric, rubric_rows),
-        *_principal_risks(scored),
+        *_principal_risks(scored, refs),
         "## Exposure overview",
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
-        *_defects(scored),
-        *_exposure(scored, kb),
-        *_suppliers(scored),
+        *_defects(scored, refs),
+        *_exposure(scored, kb, refs),
+        *_suppliers(scored, refs),
+        *_non_production(test_code, refs),
         *_routes(scored),
         *_review(waiting, cleared),
         *_coverage(areas, coverage, proposals),
         *_method(profile),
         *_guidance(intel),
+        *_where(scored, test_code, refs),
     ]
     return "\n\n".join(parts) + "\n"

@@ -107,7 +107,7 @@ def jwt_repo(tmp_path):
     """Cryptography chosen by an unusual config string: invisible to the pattern scanner."""
     repo = tmp_path / "jwt_repo"
     repo.mkdir(parents=True)
-    (repo / "auth.py").write_text('TOKEN_SCHEME = "RSASSA-PKCS1-v1_5"  # jwt signing key\n')
+    (repo / "auth.py").write_text('TOKEN_SCHEME = "pkcs1v15/sha256"  # jwt signing key\n')
     return repo
 
 
@@ -115,7 +115,7 @@ def analyst(system, prompt):
     if "source code" not in system:
         return ""  # other agents get nothing usable and fall back
     return json.dumps([
-        {"line": 1, "quote": "RSASSA-PKCS1-v1_5", "algorithm": "RSA", "usage": "signature", "purpose": "signs API tokens"},
+        {"line": 1, "quote": "pkcs1v15/sha256", "algorithm": "RSA", "usage": "signature", "purpose": "signs API tokens"},
         {"line": 1, "quote": "DiffieHellman(2048)", "algorithm": "DH", "usage": "key_exchange"},
     ])
 

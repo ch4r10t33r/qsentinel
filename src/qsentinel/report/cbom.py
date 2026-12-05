@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .. import __version__
-from ..models import CryptoAsset, Exposure, Usage
+from ..models import CryptoAsset, Exposure, Occurrence, Usage
 
 _PRIMITIVE = {
     Usage.KEY_EXCHANGE: "key-agree",
@@ -12,6 +12,15 @@ _PRIMITIVE = {
     Usage.HASH: "hash",
     Usage.UNKNOWN: "unknown",
 }
+
+
+def _occurrence(o: Occurrence) -> dict:
+    """CycloneDX occurrence: file and line kept apart when the location is file:line."""
+    path, _, line = o.location.partition(" ")[0].rpartition(":")
+    # Only a directory target has files and lines; host:443 is a port, not a line.
+    if o.target.startswith(("/", ".")) and path and line.isdigit():
+        return {"location": f"{o.target.rstrip('/')}/{path}", "line": int(line), "additionalContext": o.evidence}
+    return {"location": o.location, "additionalContext": f"{o.target}: {o.evidence}"}
 
 
 def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
@@ -27,7 +36,8 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
             "bom-ref": a.id,
             "name": a.algorithm,
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
-            "evidence": {"occurrences": [{"location": loc} for loc in a.locations]},
+            "evidence": {"occurrences": [_occurrence(o) for o in a.occurrences]
+                         or [{"location": loc} for loc in a.locations]},
             "properties": [
                 {"name": "qsentinel:system", "value": a.system},
                 {"name": "qsentinel:exposure", "value": a.exposure.value},
@@ -38,6 +48,7 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
                 {"name": "qsentinel:nsa_status", "value": a.nsa_status.value},
                 {"name": "qsentinel:origin", "value": a.origin.value},
                 {"name": "qsentinel:fix_route", "value": a.fix_route.value},
+                {"name": "qsentinel:non_production", "value": str(a.non_production).lower()},
             ],
         })
     return {

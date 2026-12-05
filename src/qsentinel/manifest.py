@@ -22,6 +22,9 @@ class System(BaseModel):
     criticality: int = Field(3, ge=1, le=5)
     data_classification: str = "internal"
     confidentiality_years: int | None = None  # overrides the profile default
+    # Years records signed by this system must stay verifiable as evidence (receipts, audit logs,
+    # signed documents). Once a signature scheme can be forged, such records can be backdated.
+    evidence_years: int = Field(0, ge=0)
     vendor_managed: bool = False
     vendor: str = ""  # who owns fixes when vendor_managed
     owner: str = ""  # who owns fixes otherwise; defaults to "<name> team"

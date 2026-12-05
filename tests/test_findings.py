@@ -206,3 +206,223 @@ def test_report_says_when_guidance_was_not_refreshed(tmp_path):
     _, _, out = run(tmp_path, [system()])
     assert "Guidance was not refreshed for this run" in (out / "report.md").read_text()
     assert inventory(out)  # the assessment still runs without an intel pack
+
+
+# --- Signatures in TypeScript and Python, found by what the code calls ---
+
+@pytest.mark.parametrize("files,key", [
+    ({"sign.ts": 'import { sign } from "node:crypto";\n// ed25519 keys\nconst s = sign(null, data, key);\n'},
+     ("Ed25519", None)),
+    ({"web.ts": "await crypto.subtle.sign({ name: 'Ed25519' }, key, data);\n"}, ("Ed25519", None)),
+    ({"k.py": "from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PublicKey\n"}, ("Ed25519", None)),
+])
+def test_edwards_signatures_are_found_and_rated_as_signatures(tmp_path, files, key):
+    """Ed25519 is the default signature in modern code; missing it hides most of a codebase's signing."""
+    _, _, out = code_run(tmp_path, files)
+    found = by_name(out)[key]
+    assert found["usage"] == "signature" and found["exposure"] == "vulnerable"
+
+
+def test_a_null_digest_sign_call_is_low_confidence_unless_the_file_names_the_curve(tmp_path):
+    """sign(null, ...) is Ed25519 or Ed448 only by convention; a reviewer should confirm a bare call."""
+    _, _, out = code_run(tmp_path, {"a.ts": "const s = sign(null, data, key);\n"})
+    assert by_name(out)[("Ed25519", None)]["confidence"] == "low"
+
+
+def test_one_line_is_one_finding_per_algorithm(tmp_path):
+    _, _, out = code_run(tmp_path, {"k.py": 'k = Ed25519PrivateKey.generate()  # "ed25519"\n'})
+    assert by_name(out)[("Ed25519", None)]["observation_count"] == 1
+
+
+# --- Legacy protocol names: a setting in configuration, often just a label in code ---
+
+def test_a_version_lookup_table_in_code_is_not_a_legacy_protocol_finding(tmp_path):
+    """A JA4 fingerprint table naming TLSv1 does not enable TLS 1.0; reporting it as a defect is noise."""
+    _, _, out = code_run(tmp_path, {"ja4.ts": 'const NEGOTIATED = { "10": "TLSv1", "s3": "SSLv3" };\n'})
+    assert ("Legacy TLS", None) not in by_name(out)
+
+
+@pytest.mark.parametrize("line", [
+    "ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)", "tls.Config{MinVersion: tls.VersionTLS10}",
+    "https.createServer({ minVersion: 'TLSv1' })",
+])
+def test_code_that_sets_a_legacy_version_is_still_a_defect(tmp_path, line):
+    _, _, out = code_run(tmp_path, {"srv.ts" if "create" in line else "srv.py": line + "\n"})
+    assert by_name(out)[("Legacy TLS", None)]["kind"] == "defect"
+
+
+# --- Tests, examples and scripts ---
+
+def test_test_code_is_listed_apart_and_never_moves_the_readiness_score(tmp_path):
+    """Test keys protect nothing; counting them would make a codebase look worse, or hide a real finding."""
+    root = repo(tmp_path, {"app.py": "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"})
+    (root / "tests").mkdir()
+    (root / "tests" / "test_keys.py").write_text("rsa.generate_private_key(public_exponent=65537, key_size=1024)\n")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "gen.py").write_text("hashlib.md5(b'x')\n")
+    target = [{"collector": "source_code", "target": str(root)}]
+    _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
+    assets = by_name(out)
+    assert not assets[("RSA", 2048)]["non_production"]
+    assert assets[("RSA", 1024)]["non_production"] and assets[("RSA", 1024)]["priority"] == "low"
+    assert assets[("MD5", None)]["non_production"]
+
+    report = (out / "report.md").read_text()
+    section = report[report.index("## Tests, examples and scripts"):report.index("## Remediation routes")]
+    assert "RSA-1024" in section and "RSA-2048" not in section
+    assert "RSA-1024" not in report[report.index("## Principal risks"):report.index("## Tests, examples")]
+
+    _, _, alone = code_run(tmp_path / "alone", {"app.py": "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"})
+    assert _readiness(report) == _readiness((alone / "report.md").read_text())
+
+
+def _readiness(report: str) -> str:
+    return report.split("**Readiness score: ")[1].split("**")[0]
+
+
+def test_excluded_directories_are_not_read_and_the_report_says_so(tmp_path):
+    root = repo(tmp_path, {"app.py": "x = 1\n"})
+    (root / "third_party").mkdir()
+    (root / "third_party" / "lib.py").write_text("hashlib.md5(b'x')\n")
+    target = [{"collector": "source_code", "target": str(root), "options": {"exclude": ["third_party"]}}]
+    _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
+    assert ("MD5", None) not in by_name(out)
+    assert "third_party" in (out / "report.md").read_text()
+
+
+# --- Signatures kept as evidence ---
+
+def test_signed_records_kept_as_evidence_are_urgent_and_say_why(tmp_path):
+    """A receipt signed with Ed25519 can be forged and backdated once Ed25519 falls, so its shelf life counts."""
+    files = {"r.py": "k = Ed25519PrivateKey.generate()\n"}
+    _, _, plain = code_run(tmp_path / "plain", files)
+    _, _, kept = code_run(tmp_path / "kept", files, evidence_years=10)
+    before, after = by_name(plain)[("Ed25519", None)], by_name(kept)[("Ed25519", None)]
+    assert not before["evidence_exposed"] and after["evidence_exposed"]
+    assert after["risk_score"] > before["risk_score"]
+    assert "backdate" not in before["attacker_gain"] and "10 years" in after["attacker_gain"]
+    assert "| evidence |" in (kept / "report.md").read_text()
+
+
+# --- The report says where: every location, with what matched ---
+
+def test_report_lists_every_location_of_every_finding_in_line_order(tmp_path):
+    """A finding an engineer cannot locate cannot be fixed: no location may be summarised away."""
+    lines = ["x = 1\n"] * 12
+    for n in (2, 9, 10):
+        lines[n - 1] = 'alg = "ES256"\n'
+    _, _, out = code_run(tmp_path, {"jwt.py": "".join(lines), "b.py": 'alg = "ES256"\n'})
+    finding = by_name(out)[("ECDSA", 256)]
+    report = (out / "report.md").read_text()
+    appendix = report[report.index("## Appendix: where each finding was seen"):]
+    entry = appendix[appendix.index(f"Finding id `{finding['id']}`"):]
+    order = [entry.index(f"| jwt.py:{n} |") for n in (2, 9, 10)]
+    assert order == sorted(order)  # 9 before 10, not string order
+    assert "| b.py:1 | rule:jwt-ecdsa match:\"ES256\" | 1 |" in entry
+    exposure = report[report.index("## Quantum exposure"):report.index("## Appendix")]
+    assert "| F1 |" in exposure and "### F1: high" in appendix
+
+
+def test_cbom_occurrences_carry_file_and_line(tmp_path):
+    _, _, out = code_run(tmp_path, {"jwt.py": 'x = 1\nalg = "ES256"\n'})
+    component = next(c for c in json.loads((out / "cbom.json").read_text())["components"] if c["name"] == "ECDSA")
+    occurrence = component["evidence"]["occurrences"][0]
+    assert occurrence["location"].endswith("/jwt.py") and occurrence["line"] == 2
+
+
+# --- More ways code names its cryptography ---
+
+@pytest.mark.parametrize("name,line,key,usage", [
+    ("sso.ts", 'const kty = { RS256: "RSA", ES256: "EC" }[alg];', ("RSA", None), "signature"),
+    ("app.yaml", "jwt:\n  algorithm: RS256", ("RSA", None), "signature"),
+    ("door.php", "$sig = sodium_crypto_sign_detached($msg, $sk);", ("Ed25519", None), "signature"),
+    ("v.go", "ok := ecdsa.VerifyASN1(pub, digest, sig)", ("ECDSA", None), "signature"),
+    ("w.ts", "await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, data);", ("RSA", None), "encryption"),
+    ("c.cs", "using var rsa = RSA.Create(3072);", ("RSA", None), "unknown"),
+    ("k.rs", "let pair = signature::Ed25519KeyPair::from_pkcs8(&doc); verify(&signature::ED25519, m, s)",
+     ("Ed25519", None), "signature"),
+    ("s.java", 'Signature.getInstance("SHA256withRSA")', ("RSA", None), "signature"),
+    ("enc.ts", 'createCipheriv("aes-256-gcm", key, iv)', ("AES-256", None), "encryption"),
+])
+def test_cryptography_is_found_however_the_language_names_it(tmp_path, name, line, key, usage):
+    _, _, out = code_run(tmp_path, {name: line + "\n"})
+    assert by_name(out)[key]["usage"] == usage
+
+
+def test_a_curve_named_beside_its_use_is_one_finding_not_two(tmp_path):
+    _, _, out = code_run(tmp_path, {"sso.ts": 'if (alg === "ES256" && crv === "P-256") verify();\n'})
+    assets = by_name(out)
+    assert ("ECDSA", 256) in assets and ("ECC", 256) not in assets
+
+
+def test_hmac_sha1_is_inventoried_but_not_a_defect_unlike_sha1(tmp_path):
+    """HMAC needs only a pseudo-random hash; calling TOTP's HMAC-SHA1 weak would be a false alarm."""
+    _, _, out = code_run(tmp_path, {"totp.ts": 'createHmac("sha1", key)\ncreateHash("sha1")\n'})
+    assets = by_name(out)
+    assert assets[("HMAC-SHA1", None)]["risk_score"] == 0
+    assert assets[("SHA-1", None)]["kind"] == "defect"
+
+
+@pytest.mark.parametrize("files,legacy", [
+    ({"envoy.yaml": "tls_minimum_protocol_version: TLSv1_2\n"}, False),
+    ({"envoy.yaml": "tls_minimum_protocol_version: TLSv1_0\n"}, True),
+    ({"Caddyfile": "tls {\n  protocols tls1.1 tls1.3\n}\n"}, True),
+])
+def test_legacy_tls_spellings_in_configuration(tmp_path, files, legacy):
+    _, _, out = code_run(tmp_path, files)
+    assert (("Legacy TLS", None) in by_name(out)) is legacy
+
+
+def test_caddy_and_envoy_curve_lists_are_read(tmp_path):
+    _, _, out = code_run(tmp_path, {"Caddyfile": "tls {\n  curves x25519mlkem768 x25519\n}\n",
+                                    "envoy.yaml": "ecdh_curves: [X25519MLKEM768, P-256]\n"})
+    assets = by_name(out)
+    assert assets[("X25519MLKEM768", None)]["risk_score"] == 0 and ("X25519", None) in assets
+
+
+# --- Keys embedded in configuration and data ---
+
+def _public_pem(key) -> str:
+    from cryptography.hazmat.primitives import serialization
+    return key.public_key().public_bytes(serialization.Encoding.PEM,
+                                         serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def test_public_keys_embedded_in_json_and_toml_are_parsed_for_algorithm_and_size(tmp_path):
+    """A pinned verification key in configuration is cryptography in production, whatever the file type."""
+    from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+
+    rsa_pem = _public_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+    ed_pem = _public_pem(ed25519.Ed25519PrivateKey.generate())
+    _, _, out = code_run(tmp_path, {
+        "trust.json": json.dumps({"issuer_key": rsa_pem}) + "\n",  # line breaks escaped as \n
+        "wrangler.toml": f'[vars]\nLOG_KEY = """\n{ed_pem}"""\n',
+    })
+    assets = by_name(out)
+    assert assets[("RSA", 2048)]["fix_route"] == "key_replacement"
+    assert assets[("Ed25519", None)]["locations"] == ["wrangler.toml:3 (public key)"]
+
+
+def test_placeholders_and_pem_patterns_are_not_keys_or_errors(tmp_path):
+    _, _, out = code_run(tmp_path, {
+        "wrangler.toml": "KEY = \"\"\"\n-----BEGIN PUBLIC KEY-----\nREPLACE WITH THE LOG'S PUBLIC KEY\n"
+                         "-----END PUBLIC KEY-----\n\"\"\"\n",
+        "w.ts": "text.matchAll(/-----BEGIN PUBLIC KEY-----[\\s\\S]+?-----END PUBLIC KEY-----/g)\n",
+    })
+    assert "could not be parsed" not in (out / "report.md").read_text()
+
+
+def test_test_vectors_are_not_production(tmp_path):
+    root = repo(tmp_path, {})
+    (root / "vectors").mkdir()
+    (root / "vectors" / "sigs.json").write_text('{"alg": "ES256"}\n')
+    target = [{"collector": "source_code", "target": str(root)}]
+    _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
+    assert by_name(out)[("ECDSA", 256)]["non_production"]
+
+
+def test_a_setting_written_in_code_is_fixed_by_a_code_change(tmp_path):
+    """The fix route decides who is asked to act: an ops team cannot change an algorithm hard-coded in source."""
+    _, _, out = code_run(tmp_path, {"sso.ts": 'const ALG = "RS256";\n', "auth.yaml": "algorithm: RS256\n"})
+    routes = {o["fix_route"] for o in map(json.loads, (out / "observations.jsonl").read_text().splitlines())}
+    assert routes == {"code_change", "configuration"}

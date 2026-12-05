@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter
 
 from ..knowledge import Algorithm, KnowledgeBase
@@ -14,6 +15,7 @@ from ..models import (
     FixRoute,
     NSAStatus,
     Observation,
+    Occurrence,
     Readiness,
     Usage,
 )
@@ -61,27 +63,46 @@ def _fix_route(observations: list[Observation]) -> FixRoute:
     return min(known, key=lambda r: (-known[r], order.index(r)))
 
 
+def _place(location: str) -> tuple:
+    """Sort key that puts file.ts:9 before file.ts:10."""
+    return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", location))
+
+
+def occurrences(obs: list[Observation]) -> list[Occurrence]:
+    counts: Counter = Counter()
+    for o in obs:
+        counts[(o.target, o.location, o.evidence)] += o.count
+    return [Occurrence(target=t, location=loc, evidence=e, count=n)
+            for (t, loc, e), n in sorted(counts.items(), key=lambda kv: (kv[0][0], _place(kv[0][1]), kv[0][2]))]
+
+
 def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[CryptoAsset]:
     groups: dict[tuple, list[Observation]] = {}
     for o in observations:
         algo = kb.lookup(o.algorithm_raw)
         bits = o.key_bits or kb.implied_bits(o.algorithm_raw)
-        key = (o.system, algo.name if algo else o.algorithm_raw, o.usage.value, bits, o.protocol)
+        # An algorithm with only one possible use (Ed25519 signs) fills in a use the collector could not see.
+        use = algo.usage if o.usage is Usage.UNKNOWN and algo and algo.usage else o.usage
+        # Production and test code stay apart, so a test fixture never hides or inflates a real finding.
+        key = (o.system, algo.name if algo else o.algorithm_raw, use.value, bits, o.protocol, o.non_production)
         groups.setdefault(key, []).append(o)
 
     assets = []
     for key, obs in groups.items():
-        system, name, usage, bits, protocol = key
+        system, name, usage, bits, protocol, non_production = key
         asset = CryptoAsset(
-            id=hashlib.sha1("|".join(map(str, key)).encode()).hexdigest()[:12],
+            # Production ids are unchanged from earlier versions, so recorded reviewer rulings still apply.
+            id=hashlib.sha1("|".join(map(str, key if non_production else key[:-1])).encode()).hexdigest()[:12],
             system=system, algorithm=name, usage=Usage(usage), key_bits=bits, protocol=protocol,
             confidence=max((o.confidence for o in obs), key=_RANK.__getitem__),
             discovery_methods=sorted({o.collector for o in obs}),
-            locations=sorted({o.location for o in obs}),
+            locations=sorted({o.location for o in obs}, key=_place),
             evidence=sorted({o.evidence for o in obs}),
             observation_count=sum(o.count for o in obs),
+            occurrences=occurrences(obs),
             llm_derived=all(o.origin == "llm" for o in obs),
             fix_route=_fix_route(obs),
+            non_production=non_production,
         )
         classify(asset, kb.lookup(name), kb)
         assets.append(asset)

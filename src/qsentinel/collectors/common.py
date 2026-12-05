@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import gzip
 import re
+import warnings
 from pathlib import Path
 from typing import IO
 
 from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import dh, dsa, ec, ed448, ed25519, rsa, x448, x25519
 
 from ..models import Confidence, Usage
 
@@ -117,21 +118,30 @@ def ssh_cipher(name: str) -> str:
     return "ChaCha20" if name.startswith("chacha20") else "3DES" if name.startswith("3des") else name
 
 
+def public_key_algorithm(key: object) -> tuple[str, int | None]:
+    """(algorithm, key bits) of a parsed public key. An EC key alone does not say whether it signs
+    or agrees keys, so it is reported as ECC."""
+    if isinstance(key, rsa.RSAPublicKey):
+        return "RSA", key.key_size
+    if isinstance(key, ec.EllipticCurvePublicKey):
+        return "ECC", key.key_size
+    with warnings.catch_warnings():  # the library warns on merely naming DSA and DH
+        warnings.simplefilter("ignore")
+        if isinstance(key, dsa.DSAPublicKey):
+            return "DSA", key.key_size
+        if isinstance(key, dh.DHPublicKey):
+            return "DH", key.key_size
+    for kind, name in ((ed25519.Ed25519PublicKey, "Ed25519"), (ed448.Ed448PublicKey, "Ed448"),
+                       (x25519.X25519PublicKey, "X25519"), (x448.X448PublicKey, "X448")):
+        if isinstance(key, kind):
+            return name, None
+    return type(key).__name__, None
+
+
 def certificate_findings(cert: x509.Certificate) -> list[tuple[str, int | None, str]]:
     """(algorithm, key bits, what) for a certificate's own key and the issuer's signature on it."""
-    key = cert.public_key()
-    if isinstance(key, rsa.RSAPublicKey):
-        own: tuple[str, int | None] = ("RSA", key.key_size)
-    elif isinstance(key, ec.EllipticCurvePublicKey):
-        own = ("ECDSA", key.key_size)
-    elif isinstance(key, ed25519.Ed25519PublicKey):
-        own = ("Ed25519", None)
-    elif isinstance(key, ed448.Ed448PublicKey):
-        own = ("Ed448", None)
-    elif isinstance(key, dsa.DSAPublicKey):
-        own = ("DSA", key.key_size)
-    else:
-        own = (type(key).__name__, None)
+    name, bits = public_key_algorithm(cert.public_key())
+    own = ("ECDSA" if name == "ECC" else name, bits)  # a certificate key signs
     sig = cert.signature_algorithm_oid._name
     lowered = sig.lower()
     issuer = "RSA" if "rsa" in lowered else "ECDSA" if "ecdsa" in lowered else "Ed25519" if "ed25519" in lowered else sig

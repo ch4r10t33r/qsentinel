@@ -104,6 +104,7 @@ class Observation(BaseModel):
     evidence: str = ""
     count: int = 1  # connections or occurrences this observation stands for
     fix_route: FixRoute = FixRoute.UNKNOWN  # left unknown, the pipeline uses the collector's default
+    non_production: bool = False  # found in tests, examples, scripts or similar
 
 
 class Coverage(BaseModel):
@@ -116,6 +117,15 @@ class Coverage(BaseModel):
     observations: int = 0
     limitations: list[str] = []
     error: str | None = None
+
+
+class Occurrence(BaseModel):
+    """One place a finding was seen: the collector target, the location within it and what matched."""
+
+    target: str
+    location: str
+    evidence: str
+    count: int = 1
 
 
 class CryptoAsset(BaseModel):
@@ -135,6 +145,7 @@ class CryptoAsset(BaseModel):
     locations: list[str]
     evidence: list[str]
     observation_count: int
+    occurrences: list[Occurrence] = []  # every place it was seen, in file and line order
     llm_derived: bool = False  # no rule-based collector corroborates it
     review: Review = Review.NONE
     review_note: str = ""
@@ -151,6 +162,8 @@ class CryptoAsset(BaseModel):
     fix_owner: str = ""
     fix_route: FixRoute = FixRoute.UNKNOWN
     attacker_gain: str = ""  # one sentence: what an attacker gets if the assumption fails
+    non_production: bool = False  # every observation came from tests, examples or scripts
+    evidence_exposed: bool = False  # signs records that must stay verifiable beyond the time left
 
 
 class AreaStatus(BaseModel):

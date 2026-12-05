@@ -128,27 +128,30 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
 
     score(assets, manifest, profile, today or date.today())
     readiness = readiness_score(assets)
+    shipped = [a for a in assets if not a.non_production]
     decisions = DecisionStore(out)
     areas = area_statuses(load_coverage_areas(), coverage, manifest, decisions.latest("area"))
     rubric = load_rubric()
-    rubric_rows = assess_rubric(rubric, Evidence(assets, coverage, manifest, areas), decisions.latest("rubric"))
+    rubric_rows = assess_rubric(rubric, Evidence(shipped, coverage, manifest, areas), decisions.latest("rubric"))
 
     facts = {
         "client": manifest.client_id,
         "systems": len(manifest.systems),
-        "assets": sum(not dismissed(a) for a in assets),
+        "assets": sum(not dismissed(a) for a in shipped),
+        "non_production_assets": len(assets) - len(shipped),
         "readiness_score": readiness,
-        "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in assets),
-        "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in assets),
-        "publicly_broken": sum(a.publicly_broken for a in assets),
-        "hndl_exposed": sum(a.hndl_exposed for a in assets),
-        "by_priority": dict(Counter(a.priority.value for a in assets)),
+        "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in shipped),
+        "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in shipped),
+        "publicly_broken": sum(a.publicly_broken for a in shipped),
+        "hndl_exposed": sum(a.hndl_exposed for a in shipped),
+        "evidence_exposed": sum(a.evidence_exposed for a in shipped),
+        "by_priority": dict(Counter(a.priority.value for a in shipped)),
         "needs_review": waiting,
         "coverage_gaps": sum(not c.ok for c in coverage),
         "areas_not_examined": [a.name for a in areas if not a.settled],
         "top_findings": [
             {"system": a.system, "algorithm": a.algorithm, "usage": a.usage.value, "priority": a.priority.value}
-            for a in sorted(assets, key=lambda a: -a.risk_score)[:5]
+            for a in sorted(shipped, key=lambda a: -a.risk_score)[:5]
         ],
     }
     summary, ai_drafted = draft_summary(facts, llm, log)

@@ -21,6 +21,9 @@ BANDS = [(80, Priority.CRITICAL), (60, Priority.HIGH), (30, Priority.MEDIUM)]
 # No public break exists, so exposure is a migration priority and never an emergency.
 # Critical is kept for defects and for exposure after a recorded public break.
 EXPOSURE_CAP = Priority.HIGH
+# Tests, examples and scripts protect nothing in production. They are listed, so the pattern is
+# not copied into shipped code, but never ranked above low or counted in the readiness score.
+NON_PRODUCTION_CAP = Priority.LOW
 # Usages whose compromise exposes recorded traffic. Unknown usage is treated as the worse case.
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION, Usage.UNKNOWN}
 _SEVERITY = list(Priority)  # most severe first
@@ -57,14 +60,18 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         shelf_life = confidentiality_years(system, profile)
         migration = profile.migration_years["vendor_managed" if system.vendor_managed else "default"]
         confidential = asset.usage in CONFIDENTIALITY
+        vulnerable = asset.exposure is Exposure.VULNERABLE
 
         # Mosca's inequality: data recorded today is at risk if it must stay secret for longer
         # than the time left before a quantum computer, less the time needed to migrate.
-        # Signatures cannot be harvested, so only migration lead time drives their urgency.
-        asset.hndl_exposed = (
-            asset.exposure is Exposure.VULNERABLE and confidential and shelf_life + migration > horizon
-        )
-        urgency = min(1.0, ((shelf_life + migration) if confidential else migration) / horizon)
+        asset.hndl_exposed = vulnerable and confidential and shelf_life + migration > horizon
+        # Signatures cannot be harvested, so normally only migration lead time drives their
+        # urgency. Records kept as evidence are the exception: once the scheme can be forged,
+        # a forged record dated in the past is indistinguishable from a genuine one.
+        evidence = system.evidence_years if asset.usage is Usage.SIGNATURE else 0
+        asset.evidence_exposed = vulnerable and evidence > 0 and evidence + migration > horizon
+        lifetime = shelf_life if confidential else evidence
+        urgency = min(1.0, (lifetime + migration) / horizon)
         if asset.publicly_broken:
             urgency = 1.0  # the time left is zero
 
@@ -76,7 +83,9 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         )
         capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
         asset.priority = band(asset.risk_score, capped)
-        asset.attacker_gain = attacker_gain(asset, shelf_life) if asset.risk_score > 0 else ""
+        if asset.non_production:
+            asset.priority = NON_PRODUCTION_CAP
+        asset.attacker_gain = attacker_gain(asset, shelf_life, evidence) if asset.risk_score > 0 else ""
 
 
 def dismissed(asset: CryptoAsset) -> bool:
@@ -85,8 +94,11 @@ def dismissed(asset: CryptoAsset) -> bool:
 
 
 def readiness_score(assets: list[CryptoAsset]) -> int | None:
-    """100 = nothing found carries quantum risk. Only as good as the coverage behind it."""
-    assets = [a for a in assets if not dismissed(a)]
+    """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
+
+    Non-production findings are left out: a test fixture neither lowers nor raises readiness.
+    """
+    assets = [a for a in assets if not dismissed(a) and not a.non_production]
     if not assets:
         return None
     return round(100 - sum(a.risk_score for a in assets) / len(assets))

@@ -186,6 +186,19 @@ therefore sends its own ClientHello with no key shares; the server must answer w
 This needs no new dependency, sends no key material, and works for post-quantum groups whatever the
 local OpenSSL supports. The SSH collector does the same with the server's first key-exchange message.
 
+**13g. Rate what ships, list what does not.**
+A run on a real repository found five times as many observations in tests, examples and scripts as in
+the code that ships. Counting them buries the real findings and lets a fixture key move the readiness
+score. Non-production code is recognised by path, kept apart in the inventory (production finding ids
+are unchanged), capped at low and reported separately rather than dropped, so a pattern in a test is
+still seen before it is copied into production. For the same reason a bare `TLSv1` is a finding only in
+configuration: in code it is as often a lookup table or a log label.
+
+**13h. Signatures that serve as evidence have a shelf life.**
+The usual rule, that signatures cannot be harvested, holds for authentication. It fails for signed
+records kept as evidence: once a scheme can be forged, a record can be backdated and will verify. A
+system's `evidence_years` therefore plays the part confidentiality lifetime plays for encryption.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -197,7 +210,8 @@ to be rewritten, because the bundle is the contract.
   `classically_weak`, `resistant`, `post_quantum`, `unknown`. Unknown is scored, not ignored.
 - Harvest-now-decrypt-later uses Mosca's inequality: a key-exchange or encryption finding is
   exposed when confidentiality lifetime + migration time exceeds the time to the planning horizon.
-  Signatures are vulnerable but cannot be harvested, so only migration lead time drives them.
+  Signatures are vulnerable but cannot be harvested, so only migration lead time drives them, except on
+  systems that keep signed records as evidence, where the years those records must stay verifiable count.
 - Score = exposure weight x (base + criticality + urgency), with weights from the profile.
 - Readiness ladder: vulnerable, PQC-capable (seen in code), PQC-enabled (seen in a live
   handshake), then interoperable and validated, which need testing the skeleton does not do.
@@ -227,7 +241,10 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 - The Helm chart has not been linted or installed on a cluster (Helm was not available where this
   was built).
 - The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter. It does not
-  resolve dependencies, so cryptography inside libraries is not attributed.
+  resolve dependencies, so cryptography inside libraries is not attributed. Node's `sign(null, ...)` is
+  assumed to be Ed25519 (low confidence unless the file names an Edwards curve), and non-production
+  code is recognised by path only. Languages without rules (for example Kotlin-specific libraries, Elixir,
+  Swift CryptoKit) are scanned only for names common to all, such as JWT algorithms and curve names.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
 - The CBOM is not yet validated against the CycloneDX schema.

@@ -11,7 +11,7 @@ from ..models import CryptoAsset, FindingKind, Usage
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION}
 
 
-def attacker_gain(asset: CryptoAsset, confidentiality_years: int) -> str:
+def attacker_gain(asset: CryptoAsset, confidentiality_years: int, evidence_years: int = 0) -> str:
     where = asset.locations[0] if asset.locations else asset.system
     name = asset.algorithm + (f"-{asset.key_bits}" if asset.key_bits else "")
     if asset.publicly_broken:
@@ -25,6 +25,10 @@ def attacker_gain(asset: CryptoAsset, confidentiality_years: int) -> str:
     recorded = "anyone recording it now" if asset.hndl_exposed else "anyone who records it before migration"
     if asset.usage in CONFIDENTIALITY:
         return f"{recorded.capitalize()} can read what {name} protects at {where} once {name} is broken; {lifetime}."
+    if asset.usage is Usage.SIGNATURE and evidence_years:
+        return (f"Once {name} can be forged, an attacker can produce records signed at {where} that verify as "
+                f"genuine and appear to date from any time; {asset.system} records must stand as evidence for "
+                f"{evidence_years} years. Re-sign or timestamp them under a post-quantum scheme before then.")
     if asset.usage is Usage.SIGNATURE:
         return (f"Once {name} can be forged, an attacker can produce signatures that {where} accepts as genuine, "
                 "for example to impersonate a server or approve a change. Data recorded today is not at risk.")

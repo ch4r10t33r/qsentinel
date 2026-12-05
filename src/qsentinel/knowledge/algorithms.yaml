@@ -5,9 +5,10 @@
 # nsa                status under NSA's CNSA 2.0 guidance; interim_from_bits splits it by key size
 # defect_below_bits  below this size the use is a defect today, whatever happens with quantum computers
 # alias_bits         key size a name carries on its own (secp384r1 is 384 bits)
+# usage              what the algorithm can only be used for; fills in an unknown usage
 # broken             a public, practical break: {date, source, note, max_bits}. Switches the report
 #                    to containment first. Add one only on a published, verified result.
-version: "2026.12.2"
+version: "2026.12.4"
 as_of: "2026-12-05"
 nsa_basis: "NSA advisory PP-26-4956 (2 December 2026) and CNSA 2.0"
 
@@ -37,6 +38,7 @@ algorithms:
       default: ML-KEM (FIPS 203) for key establishment, ML-DSA (FIPS 204) for signatures
   - name: ECDSA
     family: ECC
+    usage: signature
     exposure: vulnerable
     aliases: [ES256, ES384, ES512]
     alias_bits: {ES256: 256, ES384: 384, ES512: 521}
@@ -45,12 +47,14 @@ algorithms:
     replacement: {default: "ML-DSA (FIPS 204), or SLH-DSA (FIPS 205) where a hash-based scheme is preferred"}
   - name: Ed25519
     family: ECC
+    usage: signature
     exposure: vulnerable
     aliases: [EdDSA, Ed448]
     nsa: flagged
     replacement: {default: "ML-DSA (FIPS 204)"}
   - name: ECDH
     family: ECC
+    usage: key_exchange
     exposure: vulnerable
     aliases: [ECDHE, secp256r1, secp384r1, secp521r1, prime256v1, P-256, P-384, P-521]
     alias_bits: {secp256r1: 256, prime256v1: 256, P-256: 256, secp384r1: 384, P-384: 384, secp521r1: 521, P-521: 521}
@@ -67,12 +71,14 @@ algorithms:
     replacement: {default: "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key agreement"}
   - name: X25519
     family: ECC
+    usage: key_exchange
     exposure: vulnerable
     aliases: [X448, curve25519]
     nsa: flagged
     replacement: {default: "Hybrid X25519MLKEM768 (supported by current OpenSSL, BoringSSL and Go)"}
   - name: DH
     family: DH
+    usage: key_exchange
     exposure: vulnerable
     aliases: [DHE, DiffieHellman, ffdhe2048, ffdhe3072, ffdhe4096]
     alias_bits: {ffdhe2048: 2048, ffdhe3072: 3072, ffdhe4096: 4096}
@@ -82,6 +88,7 @@ algorithms:
     replacement: {default: "ML-KEM (FIPS 203)"}
   - name: DSA
     family: DSA
+    usage: signature
     exposure: vulnerable
     nsa: flagged
     note: Withdrawn for new signatures by FIPS 186-5.
@@ -90,48 +97,57 @@ algorithms:
   # --- Symmetric and hash: Grover reduces the margin but does not break them ---
   - name: AES-128
     family: AES
+    usage: encryption
     exposure: reduced_margin
     aliases: [AES128]
     nsa: below_cnsa
     replacement: {default: "AES-256 where CNSA 2.0 applies; otherwise no change needed"}
   - name: AES
     family: AES
+    usage: encryption
     exposure: reduced_margin
     nsa: below_cnsa
     note: Key size not determined; treated as AES-128 until confirmed.
     replacement: {default: "Confirm key size; AES-256 where CNSA 2.0 applies"}
   - name: AES-192
     family: AES
+    usage: encryption
     exposure: resistant
     aliases: [AES192]
     nsa: below_cnsa
   - name: AES-256
     family: AES
+    usage: encryption
     exposure: resistant
     aliases: [AES256]
     nsa: approved
   - name: ChaCha20
     family: ChaCha
+    usage: encryption
     exposure: resistant
     aliases: [ChaCha20-Poly1305]
     nsa: below_cnsa
   - name: SHA-256
     family: SHA-2
+    usage: hash
     exposure: resistant
     aliases: [SHA256]
     nsa: below_cnsa
   - name: SHA-384
     family: SHA-2
+    usage: hash
     exposure: resistant
     aliases: [SHA384]
     nsa: approved
   - name: SHA-512
     family: SHA-2
+    usage: hash
     exposure: resistant
     aliases: [SHA512]
     nsa: approved
   - name: SHA-3
     family: SHA-3
+    usage: hash
     exposure: resistant
     aliases: [SHA3-256, SHA3-384, SHA3-512]
     nsa: below_cnsa
@@ -139,21 +155,82 @@ algorithms:
   # --- Weak today, regardless of quantum computers ---
   - name: MD5
     family: MD5
+    usage: hash
     exposure: classically_weak
     nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
   - name: SHA-1
     family: SHA-1
+    usage: hash
     exposure: classically_weak
     aliases: [SHA1]
     nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
   - name: 3DES
     family: DES
+    usage: encryption
     exposure: classically_weak
     aliases: [DES-EDE3, TripleDES, DESede]
     nsa: below_cnsa
     replacement: {default: "AES-256"}
+  - name: DES
+    family: DES
+    usage: encryption
+    exposure: classically_weak
+    aliases: [DES-CBC, DES-ECB]
+    nsa: below_cnsa
+    replacement: {default: "AES-256"}
+  - name: RC4
+    family: RC4
+    usage: encryption
+    exposure: classically_weak
+    aliases: [ARC4, ARCFOUR]
+    nsa: below_cnsa
+    replacement: {default: "AES-256-GCM or ChaCha20-Poly1305"}
+  - name: Blowfish
+    family: Blowfish
+    usage: encryption
+    exposure: classically_weak  # 64-bit block: collision attacks on long sessions
+    aliases: [BF]
+    nsa: below_cnsa
+    replacement: {default: "AES-256"}
+  - name: BLAKE2
+    family: BLAKE2
+    usage: hash
+    exposure: resistant
+    aliases: [BLAKE2b, BLAKE2s]
+    nsa: below_cnsa
+    replacement: {default: "none needed"}
+  # HMAC's security rests on the hash's pseudo-randomness, not its collision resistance, so
+  # HMAC-SHA1 (used by TOTP, RFC 6238) is not weak in the way SHA-1 signatures are.
+  - name: HMAC-SHA256
+    family: HMAC
+    usage: hash
+    exposure: resistant
+    aliases: [HmacSHA256]
+    nsa: below_cnsa
+    replacement: {default: "none needed; HMAC-SHA384 where CNSA 2.0 applies"}
+  - name: HMAC-SHA384
+    family: HMAC
+    usage: hash
+    exposure: resistant
+    aliases: [HMAC-SHA512, HmacSHA384, HmacSHA512]
+    nsa: approved
+    replacement: {default: "none needed"}
+  - name: HMAC-SHA1
+    family: HMAC
+    usage: hash
+    exposure: resistant
+    aliases: [HmacSHA1]
+    nsa: below_cnsa
+    replacement: {default: "HMAC-SHA256 when the protocol allows; HMAC-SHA1 is acceptable for TOTP"}
+  - name: HMAC-MD5
+    family: HMAC
+    usage: hash
+    exposure: classically_weak
+    aliases: [HmacMD5]
+    nsa: below_cnsa
+    replacement: {default: "HMAC-SHA256"}
   - name: Legacy TLS
     family: TLS
     exposure: classically_weak
@@ -164,38 +241,45 @@ algorithms:
   # --- Post-quantum ---
   - name: ML-KEM
     family: ML-KEM
+    usage: key_exchange
     exposure: post_quantum
     aliases: [Kyber, ML-KEM-512, ML-KEM-768, ML-KEM-1024, MLKEM512, MLKEM768, MLKEM1024]
     nsa: post_quantum
   - name: X25519MLKEM768
     family: ML-KEM
+    usage: key_exchange
     exposure: post_quantum
     aliases: [SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519Kyber768Draft00, mlkem768x25519, mlkem768x25519-sha256]
     nsa: post_quantum
     note: Hybrid key exchange; NSA accepts hybrid TLS key exchange as of PP-26-4956.
   - name: sntrup761x25519
     family: NTRU Prime
+    usage: key_exchange
     exposure: post_quantum
     nsa: post_quantum
     note: OpenSSH hybrid key exchange. Post-quantum, but not a NIST-standardised algorithm.
   - name: ML-DSA
     family: ML-DSA
+    usage: signature
     exposure: post_quantum
     aliases: [Dilithium, ML-DSA-44, ML-DSA-65, ML-DSA-87]
     nsa: post_quantum
   - name: SLH-DSA
     family: SLH-DSA
+    usage: signature
     exposure: post_quantum
     aliases: [SPHINCS+]
     nsa: post_quantum
   - name: FN-DSA
     family: FN-DSA
+    usage: signature
     exposure: post_quantum
     aliases: [Falcon, Falcon-512, Falcon-1024]
     nsa: post_quantum
     note: FIPS 206 is a draft; signing is hard to protect against side channels.
   - name: LMS
     family: Stateful hash-based
+    usage: signature
     exposure: post_quantum
     aliases: [XMSS, HSS]
     nsa: post_quantum

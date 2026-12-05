@@ -42,7 +42,7 @@ The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used, weighted by connections | No |
 | `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | Same, plus the key-exchange group where it is logged | No |
 | `cloudtrail_kms` | Directory of AWS CloudTrail log files | Which KMS keys sign, encrypt or agree keys, with which algorithms, weighted by calls | No |
-| `source_code` | Directory | Cryptographic API calls, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL settings, legacy TLS versions, certificate files (parsed) and private-key files (header only), by pattern | No |
+| `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only), by pattern | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
 
 Log collectors read plain and gzipped files. They never copy client addresses, caller identities,
@@ -154,6 +154,22 @@ qsentinel signoff runs/example --by "A. Reviewer"
 - **Fix route**: configuration, certificate reissue, key replacement, code change or vendor. The report
   groups findings by route, cheapest first.
 - Every critical or high finding carries one sentence on what an attacker gains if it fails.
+- **Signatures kept as evidence.** Signatures cannot be harvested, but signed records that must stand as
+  evidence (receipts, audit logs, signed documents) can be forged and backdated once the scheme falls.
+  Set `evidence_years` on such a system: its signature findings then count that lifetime, as confidential
+  data does, and are marked `evidence` in the report.
+- **Tests, examples and scripts** (recognised by directories such as `tests/`, `examples/`, `scripts/`,
+  `fixtures/` and names such as `*.test.ts` or `test_*.py`) are reported in their own section, ranked low
+  and left out of the readiness score. A `source_code` target's `options.exclude` lists directories,
+  relative to the target, not to read at all.
+
+### Where each finding was seen
+
+Every finding in the report has a reference (F1, F2, ...) used in the tables and principal risks. The
+report ends with an appendix that lists, for each finding, every location it was seen at (file and line
+for code, host or key for the other collectors), in line order, with the rule and text that matched and
+the finding id `qsentinel decide` takes. `inventory.json` holds the same list as `occurrences`, and the
+CBOM carries file and line for each occurrence.
 
 ## Coverage areas
 

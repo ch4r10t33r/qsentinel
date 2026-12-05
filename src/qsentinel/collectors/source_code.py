@@ -2,12 +2,20 @@
 
 Deliberately simple. It is the reference implementation of the collector contract; a
 Semgrep- or CodeQL-backed collector should replace it for real engagements. It reads code,
-configuration (sshd, nginx, Apache, OpenSSL, Terraform, JWT settings) and certificate files,
-whose keys it parses. Private key files are recognised by their header and never parsed.
+configuration (sshd, nginx, Apache, OpenSSL, Terraform, JWT settings), and certificates and
+public keys in PEM form wherever they appear (certificate files, JSON, TOML, string literals),
+which it parses for algorithm and key size. Private keys are recognised by their header and
+never parsed.
+
+Tests, examples, scripts and fixtures are marked non-production, so they can be reported apart
+from the code that ships. ``options.exclude`` lists further directories, relative to the target,
+to leave out entirely.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 from collections.abc import Callable, Iterator
@@ -15,17 +23,30 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import load_der_public_key
 
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, register
-from .common import certificate_findings, ssh_host_key, ssh_kex
+from .common import certificate_findings, public_key_algorithm, ssh_host_key, ssh_kex
 
-CODE = {".py", ".java", ".kt", ".go", ".c", ".h", ".cc", ".cpp", ".cs", ".js", ".ts", ".rs", ".rb", ".php", ".swift"}
-CONFIG = {".yaml", ".yml", ".json", ".toml", ".conf", ".cnf", ".cfg", ".ini", ".tf", ".properties", ".xml"}
-CERTIFICATES = {".pem", ".crt", ".cer"}
-CONFIG_NAMES = {"sshd_config", "ssh_config", "Dockerfile"}
+CODE = {".py", ".java", ".kt", ".kts", ".scala", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".cs",
+        ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".rs", ".rb", ".php", ".swift", ".dart",
+        ".ex", ".exs", ".erl", ".lua", ".pl", ".sh", ".bash", ".zsh", ".ps1"}
+CONFIG = {".yaml", ".yml", ".json", ".toml", ".conf", ".cnf", ".cfg", ".ini", ".tf", ".tfvars", ".hcl",
+          ".properties", ".xml", ".plist", ".gradle"}
+CERTIFICATES = {".pem", ".crt", ".cer", ".pub", ".key"}
+CONFIG_NAMES = {"sshd_config", "ssh_config", "Dockerfile", "Caddyfile", "haproxy.cfg", "openssl.cnf"}
+CONFIG_SUFFIX_NAMES = (".Caddyfile", ".dockerfile", "Dockerfile")
 SKIP_DIRS = {".git", "node_modules", "vendor", ".venv", "venv", "dist", "build", "__pycache__", ".terraform"}
 MAX_BYTES = 1_000_000
+# Path segments and file names that mark code as not shipped to production.
+NON_PRODUCTION_DIRS = {"test", "tests", "__tests__", "spec", "examples", "example", "scripts", "fixtures",
+                       "testdata", "docs", "demo", "e2e", "benchmarks", "vectors", "test-vectors",
+                       "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories"}
+NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
+# A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
+PEM = re.compile(r"-----BEGIN (CERTIFICATE|PUBLIC KEY)-----(.*?)-----END \1-----", re.DOTALL)
 COMMENT = re.compile(r"^\s*(#|//|\*|/\*|;)")
 # Key size stated next to an RSA or DH call, e.g. key_size=2048, -b 4096, modulusLength: 3072.
 SIZE = re.compile(r"(?:key_?size|modulusLength|keysize|-b)\s*[=:]?\s*(\d{3,5})\b", re.IGNORECASE)
@@ -34,6 +55,7 @@ CURVE = re.compile(r"(?:SECP|P-?|nistp|prime)(256|384|521)", re.IGNORECASE)
 ALGORITHMS = {
     "rsa": "RSA", "ec": "ECC", "ecdsa": "ECDSA", "ed25519": "Ed25519", "x25519": "X25519",
     "dsa": "DSA", "dh": "DH", "es256": "ES256", "es384": "ES384", "es512": "ES512",
+    "ed448": "Ed448", "x448": "X448",
 }
 
 Hit = tuple[str, str, Usage, int | None, str, FixRoute]  # rule id, algorithm, usage, bits, token, route
@@ -42,22 +64,32 @@ Mapper = Callable[[str], tuple[str, int | None] | None]
 
 @dataclass(frozen=True)
 class Rule:
-    """One pattern. Alternatives inside it may name their groups alg, alg2 (algorithm) and bits, bits2."""
+    """One pattern. Alternatives inside it may name groups starting "alg" (algorithm) and "bits"."""
 
     id: str
-    algorithm: str | None  # None: taken from the "alg" group
+    # None: the "alg" group, mapped through ALGORITHMS. A template such as "HMAC-{alg}": the group
+    # as written, for the knowledge base to resolve. Otherwise a fixed name.
+    algorithm: str | None
     usage: Usage
     pattern: re.Pattern[str]
     route: FixRoute = FixRoute.CODE_CHANGE
+    files: str = "any"  # "code", "config" or "any": a bare word means different things in each
 
     def hits(self, line: str) -> list[Hit]:
         out: list[Hit] = []
         for m in self.pattern.finditer(line):
             groups = {k: v for k, v in m.groupdict().items() if v}
-            algorithm = self.algorithm or ALGORITHMS.get((groups.get("alg") or groups.get("alg2") or "").lower())
+            alg = next((v for k, v in groups.items() if k.startswith("alg")), "")
+            bits = next((v for k, v in groups.items() if k.startswith("bits")), None)
+            if self.algorithm is None:
+                algorithm = ALGORITHMS.get(alg.lower())
+            elif "{alg}" in self.algorithm:
+                algorithm = self.algorithm.format(alg=alg) if alg else None
+            else:
+                algorithm = self.algorithm
             if algorithm is None:
                 continue
-            bits = groups.get("bits") or groups.get("bits2") or _size_hint(algorithm, line)
+            bits = bits or _size_hint(algorithm, line)
             out.append((self.id, algorithm, self.usage, int(bits) if bits else None, m.group(0)[:40], self.route))
         return out
 
@@ -71,6 +103,7 @@ class ListRule:
     separator: str
     mapper: Mapper
     usage: Usage
+    files: str = "config"
 
     def hits(self, line: str) -> list[Hit]:
         m = self.pattern.search(line)
@@ -98,41 +131,102 @@ def _tls_group(name: str) -> tuple[str, int | None] | None:
     return None if name.lower() in ("", "auto") else (name, None)
 
 
-def _r(rid: str, algorithm: str | None, usage: Usage, pattern: str, route: FixRoute = FixRoute.CODE_CHANGE) -> Rule:
-    return Rule(rid, algorithm, usage, re.compile(pattern), route)
+def _r(rid: str, algorithm: str | None, usage: Usage, pattern: str, route: FixRoute = FixRoute.CODE_CHANGE,
+       files: str = "any") -> Rule:
+    return Rule(rid, algorithm, usage, re.compile(pattern), route, files)
 
 
 CFG, KEY = FixRoute.CONFIGURATION, FixRoute.KEY_REPLACEMENT
 RULES: list[Rule | ListRule] = [
     # Library calls
     _r("rsa", "RSA", Usage.UNKNOWN,
-       r"\bRSA\.generate\(|rsa\.generate_private_key|getInstance\(\"RSA|rsa\.GenerateKey|RSA_generate_key"),
-    _r("ecdsa", "ECDSA", Usage.SIGNATURE, r"\becdsa\.(Sign|GenerateKey)|ec\.ECDSA\(|with(ECDSA|ecdsa)|ECDSA_sign"),
-    _r("ecdh", "ECDH", Usage.KEY_EXCHANGE, r"ec\.ECDH\(|getInstance\(\"ECDH|\becdh\.|createECDH\("),
-    _r("x25519", "X25519", Usage.KEY_EXCHANGE, r"X25519PrivateKey|curve25519\.|nacl\.public|crypto_box"),
-    _r("ed25519", "Ed25519", Usage.SIGNATURE, r"Ed25519PrivateKey|ed25519\.(GenerateKey|Sign|NewKeyFromSeed)|nacl\.signing"),
+       r"\bRSA\.generate\(|rsa\.generate_private_key|getInstance\(\"RSA|rsa\.GenerateKey|RSA_generate_key"
+       r"|\bRSA(?:CryptoServiceProvider|\.Create\()|\bR[Ss][Aa](?:Private|Public)Key\b|OPENSSL_KEYTYPE_RSA\b"
+       r"|\bsignature::RSA_|\brsa::"),
+    _r("rsa-sign", "RSA", Usage.SIGNATURE,
+       r"with(?:RSA|RSAandMGF1)\b|\brsa\.(?:Sign|Verify)(?:PKCS1v15|PSS)\b|\bpadding\.PSS\("
+       r"|['\"](?:RSASSA-PKCS1-v1_5|RSA-PSS)['\"]"),
+    _r("rsa-encrypt", "RSA", Usage.ENCRYPTION,
+       r"\brsa\.(?:Encrypt|Decrypt)(?:OAEP|PKCS1v15)\b|\bpadding\.OAEP\(|\b(?:publicEncrypt|privateDecrypt)\("
+       r"|['\"]RSA-OAEP(?:-256)?['\"]|\bopenssl_(?:public_encrypt|private_decrypt)\("),
+    _r("ecdsa", "ECDSA", Usage.SIGNATURE,
+       r"\becdsa\.(?:Sign|GenerateKey|Verify|SignASN1|VerifyASN1)\b|ec\.ECDSA\(|with(?:ECDSA|ecdsa)|ECDSA_(?:sign|verify)"
+       r"|\bECDsa\.Create\(|['\"]ECDSA['\"]|\bsignature::ECDSA_P(?P<bits>256|384)|\bp(?P<bits2>256|384|521)::ecdsa\b"),
+    _r("ecdh", "ECDH", Usage.KEY_EXCHANGE,
+       r"ec\.ECDH\(|getInstance\(\"ECDH|\becdh\.(?!X25519\b)|createECDH\(|\bECDiffieHellman\b|['\"]ECDH['\"]"
+       r"|\bagreement::ECDH_P(?P<bits>256|384)|\becdh\.P(?P<bits2>256|384|521)\(\)"),
+    _r("x25519", "X25519", Usage.KEY_EXCHANGE,
+       r"curve25519\.|nacl\.public|nacl\.box\b|\b(?:sodium_)?crypto_(?:box|kx|scalarmult)\w*|\becdh\.X25519\(\)"
+       r"|\bagreement::X25519\b|\bx25519_dalek\b"),
+    _r("ed25519", "Ed25519", Usage.SIGNATURE,
+       r"ed25519\.(?:GenerateKey|Sign|Verify|NewKeyFromSeed)\b|nacl\.signing|nacl\.sign\b"
+       r"|\b(?:sodium_)?crypto_sign(?:_\w+)?\b|\bsignature::ED25519\b|\bed25519_dalek\b"),
+    _r("dsa-key", "DSA", Usage.SIGNATURE, r"OPENSSL_KEYTYPE_DSA\b|\bdsa\.generate_private_key"),
+    _r("ec-key", "ECC", Usage.UNKNOWN, r"OPENSSL_KEYTYPE_EC\b"),
+    _r("edwards-key", None, Usage.UNKNOWN, r"\b(?P<alg>Ed25519|Ed448|X25519|X448)(?:Private|Public)Key\b"),
+    # Node signs with Ed25519 and Ed448 by passing no digest: sign(null, data, key). Only the key
+    # says which; the collector lowers confidence when the file never names an Edwards curve.
+    _r("node-eddsa", "Ed25519", Usage.SIGNATURE, r"\b(?:sign|verify)(?:Sync)?\(\s*null\s*,", files="code"),
+    # A curve named as a string: WebCrypto {name: "Ed25519"}, key types, algorithm settings.
+    _r("curve-name", None, Usage.UNKNOWN, r"['\"](?P<alg>ed25519|Ed25519|ed448|Ed448|x25519|X25519|x448|X448)['\"]"),
     _r("dh", "DH", Usage.KEY_EXCHANGE, r"getInstance\(\"(DH|DiffieHellman)\"|dh\.generate_parameters|createDiffieHellman\("),
     _r("ec-curve", "ECC", Usage.UNKNOWN, r"ec\.SECP(?P<bits>256|384|521)R1\(|elliptic\.P(?P<bits2>256|384|521)\(\)"),
     _r("keypair", None, Usage.UNKNOWN,
        r"generateKeyPair(?:Sync)?\(\s*['\"](?P<alg>rsa|ec|ed25519|x25519|dsa|dh)['\"]"
        r"|KeyPairGenerator\.getInstance\(\"(?P<alg2>EC)\""),
-    _r("md5", "MD5", Usage.HASH, r"hashlib\.md5\b|getInstance\(\"MD5\"|\bmd5\.New\(|\bMD5_Init|createHash\(['\"]md5"),
-    _r("sha1", "SHA-1", Usage.HASH, r"hashlib\.sha1\b|getInstance\(\"SHA-?1\"|\bsha1\.New\(|createHash\(['\"]sha1"),
-    _r("aes", "AES", Usage.ENCRYPTION, r"algorithms\.AES\(|getInstance\(\"AES|aes\.NewCipher\(|AES\.new\("),
+    _r("md5", "MD5", Usage.HASH, r"getInstance\(\"MD5\"|\bMD5_Init"),
+    _r("sha1", "SHA-1", Usage.HASH, r"getInstance\(\"SHA-?1\""),
+    # Hashes named in the call: kept in the inventory even when sound, so it is complete.
+    _r("hash", "{alg}", Usage.HASH,
+       r"\bhashlib\.(?P<alg>md5|sha1|sha256|sha384|sha512|sha3_256|sha3_384|sha3_512|blake2b|blake2s)\b"
+       r"|\bcreateHash\(\s*['\"](?P<alg2>md5|sha1|sha256|sha384|sha512|sha3-256|sha3-384|sha3-512)['\"]"
+       r"|\bMessageDigest\.getInstance\(\"(?P<alg3>MD5|SHA-?1|SHA-?256|SHA-?384|SHA-?512)\""
+       r"|\b(?P<alg4>md5|sha1|sha256|sha512)\.(?:New|Sum\d*)\("
+       r"|\bsubtle\.digest\(\s*['\"](?P<alg5>SHA-(?:1|256|384|512))['\"]"
+       r"|\bhash(?:_file|_init)?\(\s*['\"](?P<alg6>md5|sha1|sha256|sha384|sha512|sha3-256|sha3-512)['\"]"),
+    _r("hmac", "HMAC-{alg}", Usage.HASH,
+       r"\bcreateHmac\(\s*['\"](?P<alg>md5|sha1|sha256|sha384|sha512)['\"]"
+       r"|\bhmac\.(?:new|digest)\([^)]*?(?:hashlib\.|['\"])(?P<alg2>md5|sha1|sha256|sha384|sha512)\b"
+       r"|\bMac\.getInstance\(\"Hmac(?P<alg3>MD5|SHA1|SHA256|SHA384|SHA512)\""
+       r"|\bhmac\.New\(\s*(?P<alg4>md5|sha1|sha256|sha512)\.New"
+       r"|\bhash_hmac\(\s*['\"](?P<alg5>md5|sha1|sha256|sha384|sha512)['\"]"),
+    _r("aes", "AES", Usage.ENCRYPTION,
+       r"algorithms\.AES\(|getInstance\(\"AES|aes\.NewCipher\(|AES\.new\(|\bAES(?:GCM|CCM|SIV|OCB3)\("),
+    _r("chacha", "ChaCha20", Usage.ENCRYPTION,
+       r"\bChaCha20Poly1305\(|\bchacha20poly1305\.New|\b(?:sodium_)?crypto_aead_x?chacha20poly1305\w*"
+       r"|\b(?:sodium_)?crypto_secretbox\w*|nacl\.secret\b|nacl\.secretbox\b"),
+    _r("aes-sodium", "AES-256", Usage.ENCRYPTION, r"\b(?:sodium_)?crypto_aead_aes256gcm\w*"),
+    _r("cipher", "{alg}", Usage.ENCRYPTION,
+       r"\bcreate(?:Dec|C)ipheriv\(\s*['\"](?P<alg>aes-(?:128|192|256)|des-ede3|chacha20|rc4|des|bf)(?:-[\w-]+)?['\"]"
+       r"|\bgetInstance\(\"(?P<alg2>DESede|DES|RC4|ARCFOUR|Blowfish)[/\"]"),
     _r("ml-kem", "ML-KEM", Usage.KEY_EXCHANGE, r"(?i)\bml[-_]?kem|\bkyber"),
     _r("hybrid-kex", "X25519MLKEM768", Usage.KEY_EXCHANGE, r"(?i)X25519MLKEM768|SecP256r1MLKEM768"),
     _r("ml-dsa", "ML-DSA", Usage.SIGNATURE, r"(?i)\bml[-_]?dsa|\bdilithium"),
     _r("slh-dsa", "SLH-DSA", Usage.SIGNATURE, r"(?i)\bslh[-_]?dsa|\bsphincs"),
     # Tokens and key specifications in code or configuration
-    _r("jwt-rsa", "RSA", Usage.SIGNATURE, r"['\"](?:RS|PS)(?:256|384|512)['\"]", CFG),
-    _r("jwt-ecdsa", None, Usage.SIGNATURE, r"['\"](?P<alg>ES256|ES384|ES512)['\"]", CFG),
-    _r("jwt-eddsa", "Ed25519", Usage.SIGNATURE, r"['\"]EdDSA['\"]", CFG),
+    # JWT algorithm names: quoted, as an object key ({ RS256: ... }) or as an unquoted setting value.
+    _r("jwt-rsa", "RSA", Usage.SIGNATURE,
+       r"['\"](?:RS|PS)(?:256|384|512)['\"]|\b(?:RS|PS)(?:256|384|512)\s*:(?!:)"
+       r"|\balg\w*\s*[:=]\s*\[?\s*(?:RS|PS)(?:256|384|512)\b", CFG),
+    _r("jwt-ecdsa", None, Usage.SIGNATURE,
+       r"['\"](?P<alg>ES256|ES384|ES512)['\"]|\b(?P<alg2>ES256|ES384|ES512)\s*:(?!:)"
+       r"|\balg\w*\s*[:=]\s*\[?\s*(?P<alg3>ES256|ES384|ES512)\b", CFG),
+    _r("jwt-eddsa", "Ed25519", Usage.SIGNATURE,
+       r"['\"]EdDSA['\"]|\bEdDSA\s*:(?!:)|\balg\w*\s*[:=]\s*\[?\s*EdDSA\b", CFG),
+    _r("curve-nist", "ECC", Usage.UNKNOWN,
+       r"['\"](?:P-|secp|prime|nistp)(?P<bits>256|384|521)(?:r1|v1)?['\"]"),
     _r("rsa-size", "RSA", Usage.UNKNOWN, r"(?i)\brsa[:_-]?(?P<bits>1024|2048|3072|4096)\b", KEY),
     _r("kms-ecc", "ECC", Usage.UNKNOWN, r"\bECC_NIST_P(?P<bits>256|384|521)\b", KEY),
     _r("secp256k1", "ECDSA", Usage.SIGNATURE, r"\bECC_SECG_P256K1\b|\bsecp256k1\b", KEY),
     _r("ssh-keygen", None, Usage.SIGNATURE, r"ssh-keygen\b[^\n]*?-t\s+(?P<alg>rsa|ecdsa|ed25519|dsa)\b", KEY),
+    # Bare version names only in configuration: in code they are as often a lookup table or a
+    # log label as a setting. Code is matched on the APIs that set a version.
     _r("legacy-tls", "Legacy TLS", Usage.UNKNOWN,
-       r"\b(?:SSLv3|TLSv1(?:\.[01])?)(?![.\d])|\bVersionTLS1[01]\b|PROTOCOL_TLSv1(?:_1)?\b", CFG),
+       r"\b(?:SSLv3|TLSv1(?:[._][01])?)(?![.\d_])|\btls1[._][01]\b|\bTLS1[01]\b", CFG, files="config"),
+    _r("legacy-tls-api", "Legacy TLS", Usage.UNKNOWN,
+       r"\bVersionTLS1[01]\b|PROTOCOL_(?:TLSv1(?:_1)?|SSLv3)\b|TLSVersion\.(?:TLSv1(?:_1)?|SSLv3)\b"
+       r"|\b(?:min|max)Version\s*:\s*['\"](?:TLSv1(?:\.1)?|SSLv3)['\"]|SSLContext\.getInstance\(\"(?:TLSv1(?:\.1)?|SSLv3)\"",
+       CFG, files="code"),
     # Private keys: the header only. Their presence in a repository is itself worth knowing.
     _r("private-key", None, Usage.UNKNOWN, r"-----BEGIN (?P<alg>RSA|EC|DSA) PRIVATE KEY-----", KEY),
     # Configuration that lists algorithms
@@ -143,21 +237,41 @@ RULES: list[Rule | ListRule] = [
         r"\bssl_ecdh_curve\s+(?P<list>[\w:\-]+)|\bssl_conf_command\s+(?:Groups|Curves)\s+(?P<list2>[\w:\-]+)"
         r"|\bSSLOpenSSLConfCmd\s+(?:Groups|Curves)\s+(?P<list3>[\w:\-]+)|^\s*(?:Groups|Curves)\s*=\s*(?P<list4>[\w:\-]+)"),
         ":", _tls_group, Usage.KEY_EXCHANGE),
+    # Caddy (curves x25519 secp256r1) and Envoy (ecdh_curves: [X25519MLKEM768, X25519]).
+    ListRule("caddy-curves", re.compile(r"^\s*curves\s+(?P<list>[\w ]+?)\s*$"), " ", _tls_group, Usage.KEY_EXCHANGE),
+    ListRule("envoy-curves", re.compile(r"\becdh_curves\s*:\s*\[(?P<list>[^\]]+)\]"), ",",
+             lambda n: _tls_group(n.strip(" '\"")), Usage.KEY_EXCHANGE),
 ]
 
 
-def scan_line(line: str) -> list[Hit]:
-    return [hit for rule in RULES for hit in rule.hits(line)]
+def scan_line(line: str, files: str = "code") -> list[Hit]:
+    """Hits on one line of a "code" or "config" file, one per algorithm (the first rule wins)."""
+    out: dict[str, Hit] = {}
+    for rule in RULES:
+        if rule.files in ("any", files):
+            for hit in rule.hits(line):
+                out.setdefault(hit[1], hit)
+    if "ECC" in out and {"ECDSA", "ECDH", "ES256", "ES384", "ES512"} & out.keys():
+        del out["ECC"]  # the curve named beside a specific use is that use's curve, not another key
+    return list(out.values())
 
 
-def iter_source_files(root: Path) -> Iterator[Path]:
+def is_non_production(relative: Path) -> bool:
+    """Tests, examples, scripts and fixtures, judged by path segments below the target and file name."""
+    return bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
+        bool(NON_PRODUCTION_FILE.search(relative.name))
+
+
+def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset()) -> Iterator[Path]:
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a directory")
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        here = Path(dirpath).relative_to(root)
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and here / d not in exclude]
         for filename in sorted(filenames):
             path = Path(dirpath) / filename
-            if path.suffix in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES:
+            if path.suffix in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
+                    or path.name.endswith(CONFIG_SUFFIX_NAMES):
                 yield path
 
 
@@ -169,47 +283,74 @@ class SourceCodeCollector(Collector):
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         root = Path(target)
+        exclude = frozenset(Path(p) for p in options.get("exclude", []))
         out: list[Observation] = []
         skipped = unreadable = 0
-        for path in iter_source_files(root):
+        for path in iter_source_files(root, exclude):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
                 continue
             relative = path.relative_to(root)
+            non_production = is_non_production(relative)
             text = path.read_text(errors="ignore")
-            if path.suffix in CERTIFICATES and "BEGIN CERTIFICATE" in text:
-                try:
-                    out += self._certificates(target, relative, text)
-                except ValueError:
-                    unreadable += 1
+            found, bad = self._pem(target, relative, text)
+            unreadable += bad
+            out += [o.model_copy(update={"non_production": non_production}) for o in found]
+            files = "code" if path.suffix in CODE else "config"
+            names_edwards = EDWARDS.search(text) is not None
             for lineno, line in enumerate(text.splitlines(), 1):
-                for rule_id, algorithm, usage, bits, token, route in scan_line(line):
+                for rule_id, algorithm, usage, bits, token, route in scan_line(line, files):
+                    guessed = rule_id == "node-eddsa" and not names_edwards
+                    if files == "code" and route is FixRoute.CONFIGURATION:
+                        route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
-                        confidence=Confidence.LOW if COMMENT.match(line) else Confidence.MEDIUM,
+                        confidence=Confidence.LOW if guessed or COMMENT.match(line) else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
-                        evidence=f"rule:{rule_id} match:{token}",
+                        evidence=f"rule:{rule_id} match:{token}", non_production=non_production,
                     ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",
             "Shows what code and configuration could use, not what runs in production.",
             "Dependencies are not resolved: cryptography inside third-party libraries is not attributed.",
+            "Tests, examples and scripts are recognised by path and file name; other non-production code is not.",
         ]
+        if exclude:
+            limitations.append(f"Excluded by the manifest: {', '.join(sorted(map(str, exclude)))}.")
         if skipped:
             limitations.append(f"{skipped} file(s) over {MAX_BYTES} bytes were skipped.")
         if unreadable:
-            limitations.append(f"{unreadable} certificate file(s) could not be parsed.")
+            limitations.append(f"{unreadable} PEM certificate(s) or public key(s) could not be parsed.")
         return out, limitations
 
-    def _certificates(self, target: str, relative: Path, text: str) -> list[Observation]:
-        out = []
-        for n, cert in enumerate(x509.load_pem_x509_certificates(text.encode()), 1):
-            for algorithm, bits, what in certificate_findings(cert):
+    def _pem(self, target: str, relative: Path, text: str) -> tuple[list[Observation], int]:
+        """Certificates and public keys in PEM form, wherever they appear. Returns (found, unparsable)."""
+        out: list[Observation] = []
+        bad = 0
+        for m in PEM.finditer(text):
+            # Inside a JSON or code string the line breaks are the two characters \\n.
+            body = re.sub(r"\s", "", m.group(2).replace("\\n", "").replace("\\r", ""))
+            if not re.fullmatch(r"[A-Za-z0-9+/]{40,}={0,2}", body):
+                continue  # a placeholder, template or pattern that looks for PEM text, not a key
+            where = f"{relative}:{text.count(chr(10), 0, m.start()) + 1}"
+            try:
+                der = base64.b64decode(body, validate=True)
+                if m.group(1) == "CERTIFICATE":
+                    cert = x509.load_der_x509_certificate(der)
+                    found = [(alg, bits, f"certificate {what}", FixRoute.CERTIFICATE_REISSUE,
+                              f"certificate, expires {cert.not_valid_after_utc.date()}")
+                             for alg, bits, what in certificate_findings(cert)]
+                else:
+                    alg, bits = public_key_algorithm(load_der_public_key(der))
+                    found = [(alg, bits, "public key", FixRoute.KEY_REPLACEMENT, "PEM public key")]
+            except (ValueError, binascii.Error, TypeError):
+                bad += 1
+                continue
+            for alg, bits, what, route, evidence in found:
                 out.append(Observation(
-                    collector=self.name, target=target, location=f"{relative} (certificate {n}, {what})",
-                    algorithm_raw=algorithm, usage=Usage.SIGNATURE, key_bits=bits, confidence=Confidence.MEDIUM,
-                    evidence=f"certificate file, expires {cert.not_valid_after_utc.date()}",
-                    fix_route=FixRoute.CERTIFICATE_REISSUE,
+                    collector=self.name, target=target, location=f"{where} ({what})", algorithm_raw=alg,
+                    usage=Usage.SIGNATURE if what.startswith("certificate") else Usage.UNKNOWN,
+                    key_bits=bits, confidence=Confidence.MEDIUM, evidence=evidence, fix_route=route,
                 ))
-        return out
+        return out, bad
