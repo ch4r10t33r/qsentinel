@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..models import Exposure, NSAStatus, Usage
 
@@ -136,7 +136,12 @@ class PQSupport(BaseModel):
     none: bool = False  # researched: no version offers post-quantum algorithms
     from_: str | None = Field(None, alias="from")
     algorithms: list[str] = []
-    tls_default_from: str | None = None
+    tls_default_from: list[str] = []  # one floor per release line; a single version is accepted
+
+    @field_validator("tls_default_from", mode="before")
+    @classmethod
+    def _one_or_more(cls, value: object) -> object:
+        return [value] if isinstance(value, str) else value
 
 
 class Library(BaseModel):

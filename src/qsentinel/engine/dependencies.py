@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from ..knowledge import Libraries, Library
 from ..models import Confidence, DependencyStatus, FixRoute, Observation, Package, Usage
-from ..versions import at_least
+from ..versions import at_least, at_least_on_line
 
 # Most urgent first: no post-quantum version at all, then an upgrade that exists, then unknown.
 STATUS_ORDER = ["no_support", "upgrade", "unknown", "supported", "post_quantum"]
@@ -52,9 +52,10 @@ def merge(observations: list[Observation]) -> list[Declared]:
 
 def status(lib: Library, version: str | None) -> tuple[str, str]:
     """(status, action) for one library at one version."""
-    if lib.pq_native:
-        return "post_quantum", f"Post-quantum library ({', '.join(lib.pq_native)}); no change needed."
     pq = lib.pq
+    if lib.pq_native and not (pq and pq.from_ and not at_least(version, pq.from_)):
+        return "post_quantum", f"Post-quantum library ({', '.join(lib.pq_native)}); no change needed."
+    # An earlier or unpinned version of a post-quantum library is advised like any other below.
     if pq is None or (not pq.none and pq.from_ is None):
         if lib.ecosystem == "runtime":
             return "unknown", f"The {lib.name} version alone does not decide its post-quantum support. {lib.notes}".strip()
@@ -73,7 +74,7 @@ def status(lib: Library, version: str | None) -> tuple[str, str]:
                            f"{pq.from_}; require {lib.name} {pq.from_} or later for {algorithms}.")
     if not ok:
         return "upgrade", f"Upgrade {lib.name} to {pq.from_} or later for {algorithms}, then adopt them."
-    if pq.tls_default_from and at_least(version, pq.tls_default_from):
+    if at_least_on_line(version, pq.tls_default_from):
         return "supported", f"This version offers {algorithms} and uses hybrid key exchange in TLS by default."
     return "supported", f"This version offers {algorithms}; adopt them where it is used."
 
@@ -90,11 +91,12 @@ def expand(observations: list[Observation], libraries: Libraries) -> tuple[list[
         if lib is None:
             continue
         state, action = status(lib, p.version)
-        tls_hybrid = bool(lib.pq and lib.pq.tls_default_from and at_least(p.version, lib.pq.tls_default_from))
+        tls_hybrid = bool(lib.pq and at_least_on_line(p.version, lib.pq.tls_default_from))
         provided = [(x.algorithm, x.usage, x.bits) for x in lib.provides]
         if lib.ecosystem == "runtime" and tls_hybrid:
             provided = [("X25519MLKEM768", Usage.KEY_EXCHANGE, None)]  # the runtime's default TLS key exchange
-        provided += [(a, Usage.UNKNOWN, None) for a in lib.pq_native]
+        if state == "post_quantum":  # an earlier version may offer only drafts such as Kyber
+            provided += [(a, Usage.UNKNOWN, None) for a in lib.pq_native]
         route = FixRoute.CODE_CHANGE if state == "no_support" else FixRoute.DEPENDENCY_UPGRADE
         for algorithm, usage, bits in provided:
             for location in d.locations:

@@ -9,13 +9,14 @@
 # pq          null: post-quantum support not yet researched (reported as unknown, never as absent)
 #             {none: true}: researched, no version offers it
 #             {from, algorithms}: the first version offering them
-#             tls_default_from: for runtimes, the first version whose TLS uses hybrid ML-KEM by default
+#             tls_default_from: for runtimes, the first version whose TLS uses hybrid ML-KEM by default;
+#               a list gives one floor per release line when it shipped on several
 # pq_native   the library is itself post-quantum
 # verified    true only when every version above was read in the cited primary source
 #
 # Only versions read in a primary source are filled in. Everything else stays null until
 # researched: a guessed version would tell a client to upgrade to a release that may not help.
-version: "2026.12.1"
+version: "2026.12.2"
 as_of: "2026-12-05"
 
 libraries:
@@ -32,21 +33,30 @@ libraries:
     ecosystem: runtime
     packages: [node]
     provides: []
-    pq: {from: "24.7.0", algorithms: [ML-KEM, ML-DSA]}
-    sources: [https://nodejs.org/en/blog/release/v24.7.0]
+    pq: {from: "24.7.0", algorithms: [ML-KEM, ML-DSA], tls_default_from: ["22.20.0", "24.5.0"]}
+    sources: [https://nodejs.org/en/blog/release/v24.7.0,
+              https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md,
+              https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V22.md,
+              https://github.com/nodejs/node/blob/v24.5.0/src/crypto/crypto_context.cc,
+              https://github.com/nodejs/node/blob/v22.20.0/src/crypto/crypto_context.cc]
     verified: true
     notes: >-
-      24.7.0 adds ML-KEM (crypto.encapsulate) and ML-DSA to node:crypto and WebCrypto. Whether TLS
-      offers X25519MLKEM768 by default is not confirmed; Node 24.5.0 and 22.20.0 are reported to
-      bundle OpenSSL 3.5 (not read in the release notes).
+      24.7.0 adds ML-KEM (crypto.encapsulate) and ML-DSA to node:crypto and WebCrypto. Official builds
+      bundle OpenSSL 3.5.1 from 24.5.0 and OpenSSL 3.5.2 from 22.20.0; with the default ecdhCurve
+      'auto' Node keeps OpenSSL's default groups, so TLS offers X25519MLKEM768 on both lines. Node 23.x
+      is not marked (its bundled OpenSSL was not read). Node 22.x node:crypto has no
+      ML-KEM or ML-DSA (none in the 22.x changelog). Builds linked to a system OpenSSL follow that OpenSSL.
   - name: Go
     ecosystem: runtime
     packages: [go]
     provides: [{algorithm: X25519, usage: key_exchange}]
     pq: {from: "1.24", algorithms: [ML-KEM, X25519MLKEM768], tls_default_from: "1.24"}
-    sources: [https://go.dev/doc/go1.24]
+    sources: [https://go.dev/doc/go1.24, https://go.dev/doc/go1.27]
     verified: true
-    notes: "crypto/mlkem; crypto/tls offers X25519MLKEM768 by default when CurvePreferences is unset. ML-DSA (crypto/mldsa) is reported for 1.27, not confirmed."
+    notes: >-
+      crypto/mlkem; crypto/tls offers X25519MLKEM768 by default when CurvePreferences is unset.
+      Go 1.27 adds crypto/mldsa (FIPS 204), ML-DSA keys and signatures in crypto/x509, and ML-DSA
+      signatures in TLS 1.3; ML-DSA is not in algorithms because it needs 1.27, not 1.24.
   - name: Java (OpenJDK)
     ecosystem: runtime
     packages: [java]
@@ -104,60 +114,387 @@ libraries:
     ecosystem: cargo
     packages: [rustls]
     provides: [{algorithm: X25519, usage: key_exchange}]
-    pq: {from: "0.23.22", algorithms: [X25519MLKEM768]}
-    sources: [https://github.com/rustls/rustls/releases]
-    verified: false
-    notes: "From 0.23.22 X25519MLKEM768 is offered by default at low priority with the aws-lc-rs provider; not with ring. When it became preferred is not confirmed."
+    pq: {from: "0.23.22", algorithms: [X25519MLKEM768], tls_default_from: "0.23.27"}
+    sources: [https://github.com/rustls/rustls/releases/tag/v%2F0.23.22, https://github.com/rustls/rustls/releases/tag/v%2F0.23.27]
+    verified: true
+    notes: >-
+      0.23.22 offers X25519MLKEM768 by default at low priority with the aws-lc-rs provider (preferred
+      only with the prefer-post-quantum feature); 0.23.27 adds prefer-post-quantum to the default
+      features, so it is the preferred group. Not available with the ring provider.
 
   # --- Post-quantum libraries ---
-  - {name: "@noble/post-quantum", ecosystem: npm, packages: ["@noble/post-quantum"], provides: [], pq_native: [ML-KEM, ML-DSA, SLH-DSA], pq: null, verified: false}
-  - {name: liboqs-python, ecosystem: pypi, packages: [liboqs-python, oqs], provides: [], pq_native: [ML-KEM, ML-DSA], pq: null, verified: false}
-  - {name: CIRCL, ecosystem: golang, packages: [github.com/cloudflare/circl], provides: [], pq_native: [ML-KEM, ML-DSA], pq: null, verified: false}
-  - {name: ml-kem (RustCrypto), ecosystem: cargo, packages: [ml-kem], provides: [], pq_native: [ML-KEM], pq: null, verified: false}
+  - name: "@noble/post-quantum"
+    ecosystem: npm
+    packages: ["@noble/post-quantum"]
+    provides: []
+    pq_native: [ML-KEM, ML-DSA, SLH-DSA]
+    pq: {from: "0.2.0", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
+    sources: [https://github.com/paulmillr/noble-post-quantum/releases/tag/0.2.0]
+    verified: true
+    notes: "0.2.0 updates to the final FIPS 203, 204 and 205; 0.1.0 implemented the drafts and Kyber."
+  - name: liboqs-python
+    ecosystem: pypi
+    packages: [liboqs-python, oqs]
+    provides: []
+    pq_native: [ML-KEM, ML-DSA]
+    pq: {from: "0.12.0", algorithms: [ML-KEM, ML-DSA]}
+    sources: [https://github.com/open-quantum-safe/liboqs-python/blob/main/CHANGES.md]
+    verified: true
+    notes: >-
+      0.12.0 adds the FIPS 204 ML-DSA context API and makes ML-KEM and ML-DSA the defaults; the
+      algorithms come from the liboqs it loads. 0.16.0.2 fixes GHSA-w696-4vrr-x6x3 (short keys allowed
+      ML-DSA forgery and ML-KEM shared-secret recovery).
+  - name: CIRCL
+    ecosystem: golang
+    packages: [github.com/cloudflare/circl]
+    provides: []
+    pq_native: [ML-KEM, ML-DSA]
+    pq: {from: "v1.5.0", algorithms: [ML-KEM, ML-DSA, X25519MLKEM768]}
+    sources: [https://github.com/cloudflare/circl/releases/tag/v1.4.0, https://github.com/cloudflare/circl/releases/tag/v1.5.0]
+    verified: true
+    notes: "ML-KEM (FIPS 203) from v1.4.0; ML-DSA (FIPS 204) and the X25519MLKEM768 KEM from v1.5.0. Earlier versions offer Kyber and Dilithium drafts."
+  - name: ml-kem (RustCrypto)
+    ecosystem: cargo
+    packages: [ml-kem]
+    provides: []
+    pq_native: [ML-KEM]
+    pq: {from: "0.2.0", algorithms: [ML-KEM]}
+    sources: [https://github.com/RustCrypto/KEMs/blob/master/ml-kem/CHANGELOG.md]
+    verified: true
+    notes: "0.2.0 updates to FIPS 203 final; 0.1.x implemented the draft."
 
-  # --- Libraries whose post-quantum support is not yet researched ---
+  # --- Libraries researched for post-quantum support ---
+  # "none" below means no post-quantum API in the current release, checked in its package source and
+  # changelog on 2026-12-05; the notes name the release checked.
   # npm
-  - {name: jsonwebtoken, ecosystem: npm, packages: [jsonwebtoken], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: jose, ecosystem: npm, packages: [jose], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}], pq: null, verified: false}
-  - {name: node-forge, ecosystem: npm, packages: [node-forge], provides: [{algorithm: RSA, usage: unknown}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: "@noble/curves", ecosystem: npm, packages: ["@noble/curves"], provides: [{algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: "@noble/ed25519", ecosystem: npm, packages: ["@noble/ed25519"], provides: [{algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: tweetnacl, ecosystem: npm, packages: [tweetnacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: libsodium-wrappers, ecosystem: npm, packages: [libsodium-wrappers, libsodium-wrappers-sumo, sodium-native], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: elliptic, ecosystem: npm, packages: [elliptic], provides: [{algorithm: ECDSA, usage: signature}, {algorithm: ECDH, usage: key_exchange}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: jsrsasign, ecosystem: npm, packages: [jsrsasign], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: OpenPGP.js, ecosystem: npm, packages: [openpgp], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: ssh2, ecosystem: npm, packages: [ssh2], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}, {algorithm: RSA, usage: signature}], pq: null, verified: false}
+  - name: jsonwebtoken
+    ecosystem: npm
+    packages: [jsonwebtoken]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/auth0/node-jsonwebtoken/blob/master/README.md]
+    verified: true
+    replacement: "jose 6.1.0 or later (ML-DSA)"
+    notes: "No ML-DSA in 9.0.3 (README algorithm table, package source)."
+  - name: jose
+    ecosystem: npm
+    packages: [jose]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature},
+               {algorithm: ECDH, usage: key_exchange}, {algorithm: X25519, usage: key_exchange}]
+    pq: {from: "6.1.0", algorithms: [ML-DSA]}
+    sources: [https://github.com/panva/jose/blob/main/CHANGELOG.md]
+    verified: true
+    notes: "6.1.0 supports the ML-DSA JWS algorithm identifiers and AKP JWKs. No ML-KEM."
+  - name: node-forge
+    ecosystem: npm
+    packages: [node-forge]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/digitalbazaar/forge/blob/main/CHANGELOG.md]
+    verified: true
+    replacement: "node:crypto (Node.js 24.7.0 or later) or @noble/post-quantum"
+    notes: "No post-quantum API in 1.4.4 (changelog, package source)."
+  - name: "@noble/curves"
+    ecosystem: npm
+    packages: ["@noble/curves"]
+    provides: [{algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange},
+               {algorithm: ECDH, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/paulmillr/noble-curves/blob/main/README.md]
+    verified: true
+    replacement: "@noble/post-quantum"
+    notes: "No post-quantum API in 2.4.0; its README points to noble-post-quantum for it."
+  - name: "@noble/ed25519"
+    ecosystem: npm
+    packages: ["@noble/ed25519"]
+    provides: [{algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/paulmillr/noble-ed25519/blob/main/README.md]
+    verified: true
+    replacement: "@noble/post-quantum"
+    notes: "Ed25519 only; its README points to noble-post-quantum."
+  - name: tweetnacl
+    ecosystem: npm
+    packages: [tweetnacl]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/dchest/tweetnacl-js/blob/master/CHANGELOG.md]
+    verified: true
+    replacement: "libsodium-wrappers 0.8.3 or later (ML-KEM, X-Wing) or @noble/post-quantum"
+    notes: "No post-quantum API in 1.0.3 (changelog, package source)."
+  - name: libsodium-wrappers
+    ecosystem: npm
+    packages: [libsodium-wrappers, libsodium-wrappers-sumo]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {from: "0.8.3", algorithms: [ML-KEM, X-Wing]}
+    sources: [https://github.com/jedisct1/libsodium.js/compare/0.8.2...0.8.3, https://www.npmjs.com/package/libsodium-wrappers/v/0.8.3]
+    verified: true
+    notes: "0.8.3 updates to libsodium 1.0.22 and exports crypto_kem_mlkem768_* and crypto_kem_xwing_* (both packages); 0.8.2 does not."
+  - name: sodium-native
+    ecosystem: npm
+    packages: [sodium-native]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/holepunchto/sodium-native]
+    verified: true
+    replacement: "libsodium-wrappers 0.8.3 or later (ML-KEM, X-Wing)"
+    notes: "A separate project from libsodium.js; no ML-KEM or X-Wing binding in 5.2.2 (package source)."
+  - name: elliptic
+    ecosystem: npm
+    packages: [elliptic]
+    provides: [{algorithm: ECDSA, usage: signature}, {algorithm: ECDH, usage: key_exchange}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/indutny/elliptic/blob/master/README.md]
+    verified: true
+    replacement: "@noble/post-quantum"
+    notes: "No post-quantum API in 6.6.1 (README, package source)."
+  - name: jsrsasign
+    ecosystem: npm
+    packages: [jsrsasign]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/kjur/jsrsasign/blob/master/ChangeLog.txt]
+    verified: true
+    notes: "No post-quantum API in 11.1.5 (changelog, package source)."
+  - name: OpenPGP.js
+    ecosystem: npm
+    packages: [openpgp]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: null
+    verified: false
+    notes: >-
+      Type definitions from 6.2.0 list pqc_mlkem_x25519 and pqc_mldsa_ed25519 algorithm IDs, but no
+      release note (6.2.0 to 6.3.3) or README documents post-quantum support, so no version is given.
+  - name: ssh2
+    ecosystem: npm
+    packages: [ssh2]
+    provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: ECDH, usage: key_exchange}, {algorithm: Ed25519, usage: signature},
+               {algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/mscdex/ssh2/blob/master/README.md]
+    verified: true
+    notes: "No mlkem768x25519-sha256 or sntrup761 key exchange in 1.17.0 (README algorithm list, package source)."
   # PyPI
-  - {name: PyJWT, ecosystem: pypi, packages: [pyjwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: python-jose, ecosystem: pypi, packages: [python-jose], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: PyNaCl, ecosystem: pypi, packages: [pynacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: PyCryptodome, ecosystem: pypi, packages: [pycryptodome, pycryptodomex], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: Paramiko, ecosystem: pypi, packages: [paramiko], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}, {algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: python-ecdsa, ecosystem: pypi, packages: [ecdsa], provides: [{algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: python-rsa, ecosystem: pypi, packages: [rsa], provides: [{algorithm: RSA, usage: unknown}], pq: null, verified: false}
-  - {name: pyOpenSSL, ecosystem: pypi, packages: [pyopenssl], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false, notes: "Follows the linked OpenSSL."}
-  - {name: Authlib, ecosystem: pypi, packages: [authlib], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - name: PyJWT
+    ecosystem: pypi
+    packages: [pyjwt]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/jpadilla/pyjwt/blob/master/docs/algorithms.rst, https://github.com/jpadilla/pyjwt/blob/master/CHANGELOG.rst]
+    verified: true
+    notes: "No ML-DSA in 2.15.1 (algorithm docs, changelog, package source)."
+  - name: python-jose
+    ecosystem: pypi
+    packages: [python-jose]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/mpdavis/python-jose/blob/master/CHANGELOG.md]
+    verified: true
+    notes: "No ML-DSA in 3.5.0 (changelog, package source)."
+  - name: PyNaCl
+    ecosystem: pypi
+    packages: [pynacl]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/pyca/pynacl/blob/main/CHANGELOG.rst]
+    verified: true
+    replacement: "cryptography 48.0.0 or later (ML-KEM, ML-DSA)"
+    notes: "No ML-KEM or X-Wing binding in 1.6.2 (changelog, package source)."
+  - name: PyCryptodome
+    ecosystem: pypi
+    packages: [pycryptodome, pycryptodomex]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature},
+               {algorithm: ECDH, usage: key_exchange}, {algorithm: X25519, usage: key_exchange}]
+    pq: {from: "4.2.0", algorithms: [ML-KEM, ML-DSA, X-Wing]}
+    sources: [https://github.com/Legrandin/pycryptodome/blob/master/Changelog.rst]
+    verified: true
+    notes: "ML-DSA from 4.1.0, ML-KEM and X-Wing from 4.2.0, SLH-DSA from 4.6.0. 4.0.0 is a major release after 3.24.x."
+  - name: Paramiko
+    ecosystem: pypi
+    packages: [paramiko]
+    provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: ECDH, usage: key_exchange}, {algorithm: Ed25519, usage: signature},
+               {algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {from: "5.1.0", algorithms: [mlkem768x25519-sha256]}
+    sources: [https://github.com/paramiko/paramiko/blob/main/sites/www/changelog.rst]
+    verified: true
+    notes: "Enabled and preferred automatically when the installed cryptography exposes ML-KEM (OpenSSL 3.5+, AWS-LC or BoringSSL builds)."
+  - name: python-ecdsa
+    ecosystem: pypi
+    packages: [ecdsa]
+    provides: [{algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/tlsfuzzer/python-ecdsa/blob/master/NEWS]
+    verified: true
+    replacement: "cryptography 48.0.0 or later (ML-KEM, ML-DSA)"
+    notes: "No post-quantum API in 0.19.2 (NEWS, package source)."
+  - name: python-rsa
+    ecosystem: pypi
+    packages: [rsa]
+    provides: [{algorithm: RSA, usage: unknown}]
+    pq: {none: true}
+    sources: [https://github.com/sybrenstuvel/python-rsa/blob/main/CHANGELOG.md]
+    verified: true
+    replacement: "cryptography 48.0.0 or later (ML-KEM, ML-DSA)"
+    notes: "RSA only; no post-quantum API in 4.9.1."
+  - name: pyOpenSSL
+    ecosystem: pypi
+    packages: [pyopenssl]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}]
+    pq: null
+    verified: false
+    notes: >-
+      No post-quantum API in 26.5.1 (changelog, package source), but its TLS key exchange follows the
+      OpenSSL that cryptography links, so it is not reported as lacking support. See the cryptography entry.
+  - name: Authlib
+    ecosystem: pypi
+    packages: [authlib]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://pypi.org/project/Authlib/1.9.11/]
+    verified: true
+    notes: "No ML-DSA in 1.9.11 (package source)."
   # Go
-  - {name: golang.org/x/crypto, ecosystem: golang, packages: [golang.org/x/crypto], provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false, notes: "Its ssh package added mlkem768x25519-sha256; the first release tag is not confirmed."}
-  - {name: golang-jwt, ecosystem: golang, packages: [github.com/golang-jwt/jwt/v5, github.com/golang-jwt/jwt/v4, github.com/dgrijalva/jwt-go], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - name: golang.org/x/crypto
+    ecosystem: golang
+    packages: [golang.org/x/crypto]
+    provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: Ed25519, usage: signature}]
+    pq: {from: "v0.38.0", algorithms: [mlkem768x25519-sha256]}
+    sources: [https://go.googlesource.com/crypto/+/c96bba2ced58241e913463bed27fdb1f43ef21f4, https://go.googlesource.com/crypto/+/refs/tags/v0.38.0/ssh/mlkem.go]
+    verified: true
+    notes: "ssh adds mlkem768x25519-sha256 in v0.38.0, first in the default key exchange list, when built with Go 1.24 or later."
+  - name: golang-jwt
+    ecosystem: golang
+    packages: [github.com/golang-jwt/jwt/v5, github.com/golang-jwt/jwt/v4, github.com/dgrijalva/jwt-go]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: null
+    verified: false
+    notes: "ML-DSA signing methods (needing Go 1.27, which adds crypto/mldsa) are merged on main (golang-jwt/jwt#561) but not in any release as of v5.4.0."
   # Java
-  - {name: JJWT, ecosystem: maven, packages: ["io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl"], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: Nimbus JOSE+JWT, ecosystem: maven, packages: ["com.nimbusds:nimbus-jose-jwt"], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}], pq: null, verified: false}
+  - name: JJWT
+    ecosystem: maven
+    packages: ["io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl"]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/jwtk/jjwt/blob/master/CHANGELOG.md]
+    verified: true
+    notes: "No ML-DSA in 0.13.0 (changelog, jjwt-impl jar)."
+  - name: Nimbus JOSE+JWT
+    ecosystem: maven
+    packages: ["com.nimbusds:nimbus-jose-jwt"]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://bitbucket.org/connect2id/nimbus-jose-jwt/src/master/CHANGELOG.txt]
+    verified: true
+    notes: "No ML-DSA or ML-KEM in 10.11 (changelog, jar)."
   # Rust
-  - {name: ring, ecosystem: cargo, packages: [ring], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: ed25519-dalek, ecosystem: cargo, packages: [ed25519-dalek], provides: [{algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: x25519-dalek, ecosystem: cargo, packages: [x25519-dalek], provides: [{algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: rsa (RustCrypto), ecosystem: cargo, packages: [rsa], provides: [{algorithm: RSA, usage: unknown}], pq: null, verified: false}
-  - {name: p256 (RustCrypto), ecosystem: cargo, packages: [p256], provides: [{algorithm: ECDSA, usage: signature, bits: 256}, {algorithm: ECDH, usage: key_exchange, bits: 256}], pq: null, verified: false}
-  - {name: jsonwebtoken (Rust), ecosystem: cargo, packages: [jsonwebtoken], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
+  - name: ring
+    ecosystem: cargo
+    packages: [ring]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature},
+               {algorithm: X25519, usage: key_exchange}, {algorithm: ECDH, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/briansmith/ring/blob/main/src/agreement.rs]
+    verified: true
+    notes: "No post-quantum API in 0.17.14 (crate source). rustls offers X25519MLKEM768 only with its aws-lc-rs provider."
+  - name: ed25519-dalek
+    ecosystem: cargo
+    packages: [ed25519-dalek]
+    provides: [{algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/dalek-cryptography/curve25519-dalek/blob/main/ed25519-dalek/CHANGELOG.md]
+    verified: true
+    notes: "Ed25519 only (3.0.0)."
+  - name: x25519-dalek
+    ecosystem: cargo
+    packages: [x25519-dalek]
+    provides: [{algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/dalek-cryptography/curve25519-dalek/blob/main/x25519-dalek/CHANGELOG.md]
+    verified: true
+    replacement: "ml-kem (RustCrypto) 0.2.0 or later"
+    notes: "X25519 only (3.0.0)."
+  - name: rsa (RustCrypto)
+    ecosystem: cargo
+    packages: [rsa]
+    provides: [{algorithm: RSA, usage: unknown}]
+    pq: {none: true}
+    sources: [https://github.com/RustCrypto/RSA/blob/master/CHANGELOG.md]
+    verified: true
+    notes: "RSA only (0.10.0)."
+  - name: p256 (RustCrypto)
+    ecosystem: cargo
+    packages: [p256]
+    provides: [{algorithm: ECDSA, usage: signature, bits: 256}, {algorithm: ECDH, usage: key_exchange, bits: 256}]
+    pq: {none: true}
+    sources: [https://github.com/RustCrypto/elliptic-curves/blob/master/p256/CHANGELOG.md]
+    verified: true
+    notes: "P-256 only (0.14.0)."
+  - name: jsonwebtoken (Rust)
+    ecosystem: cargo
+    packages: [jsonwebtoken]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/Keats/jsonwebtoken/blob/master/CHANGELOG.md]
+    verified: true
+    notes: "12.0.0 parses ML-DSA AKP JWKs but reports them as unsupported; no ML-DSA signing."
   # .NET
-  - {name: BouncyCastle.Cryptography, ecosystem: nuget, packages: [BouncyCastle.Cryptography, Portable.BouncyCastle], provides: *general, pq: null, verified: false}
-  - {name: System.IdentityModel.Tokens.Jwt, ecosystem: nuget, packages: [System.IdentityModel.Tokens.Jwt, Microsoft.IdentityModel.JsonWebTokens], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
+  - name: BouncyCastle.Cryptography
+    ecosystem: nuget
+    packages: [BouncyCastle.Cryptography, Portable.BouncyCastle]
+    provides: *general
+    pq: {from: "2.5.0", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
+    sources: [https://github.com/bcgit/bc-csharp/blob/master/crypto/ReleaseNotes.md]
+    verified: true
+    notes: >-
+      2.7.0 adds hybrid ECDHE-MLKEM key shares and ML-DSA in its TLS 1.3. Portable.BouncyCastle is the
+      older package (1.9.x): moving to 2.5.0 means switching to BouncyCastle.Cryptography.
+  - name: System.IdentityModel.Tokens.Jwt
+    ecosystem: nuget
+    packages: [System.IdentityModel.Tokens.Jwt, Microsoft.IdentityModel.JsonWebTokens, Microsoft.IdentityModel.Tokens]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {from: "8.19.0", algorithms: [ML-DSA]}
+    sources: [https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/releases/tag/8.19.0]
+    verified: true
+    notes: "ML-DSA (FIPS 204) signatures from 8.19.0, in Microsoft.IdentityModel.Tokens; which .NET runtimes it needs was not read."
   # PHP
-  - {name: firebase/php-jwt, ecosystem: composer, packages: [firebase/php-jwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}], pq: null, verified: false}
-  - {name: phpseclib, ecosystem: composer, packages: [phpseclib/phpseclib], provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
-  - {name: sodium_compat, ecosystem: composer, packages: [paragonie/sodium_compat], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - name: firebase/php-jwt
+    ecosystem: composer
+    packages: [firebase/php-jwt]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/firebase/php-jwt/blob/main/CHANGELOG.md]
+    verified: true
+    notes: "No ML-DSA in v7.2.2 (changelog, package source)."
+  - name: phpseclib
+    ecosystem: composer
+    packages: [phpseclib/phpseclib]
+    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/phpseclib/phpseclib/blob/master/CHANGELOG.md]
+    verified: true
+    notes: "No post-quantum API or SSH key exchange in 4.0.4 (changelog, package source)."
+  - name: sodium_compat
+    ecosystem: composer
+    packages: [paragonie/sodium_compat]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {from: "2.6.0", algorithms: [ML-KEM, ML-DSA, X-Wing]}
+    sources: [https://github.com/paragonie/sodium_compat/releases/tag/v2.6.0, https://github.com/paragonie/sodium_compat/releases/tag/v1.25.0]
+    verified: true
+    notes: "ML-KEM-768, X-Wing and ML-DSA-44 in v2.6.0; backported to the v1.x branch (older PHP) in v1.25.0, which is reported as needing 2.6.0."
   # Ruby
-  - {name: ruby-jwt, ecosystem: gem, packages: [jwt], provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}], pq: null, verified: false}
-  - {name: RbNaCl, ecosystem: gem, packages: [rbnacl], provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}], pq: null, verified: false}
+  - name: ruby-jwt
+    ecosystem: gem
+    packages: [jwt]
+    provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}]
+    pq: {none: true}
+    sources: [https://github.com/jwt/ruby-jwt/blob/main/CHANGELOG.md]
+    verified: true
+    notes: "No ML-DSA in 3.3.2 (changelog, gem source)."
+  - name: RbNaCl
+    ecosystem: gem
+    packages: [rbnacl]
+    provides: [{algorithm: Ed25519, usage: signature}, {algorithm: X25519, usage: key_exchange}]
+    pq: {none: true}
+    sources: [https://github.com/RubyCrypto/rbnacl/blob/main/CHANGES.md]
+    verified: true
+    notes: "No ML-KEM or X-Wing binding in 7.1.2 (changelog, gem source)."

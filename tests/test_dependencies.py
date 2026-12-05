@@ -64,11 +64,38 @@ def test_the_action_depends_on_whether_the_version_in_use_has_post_quantum_algor
     assert found["status"] == state and advice in found["action"]
 
 
+@pytest.mark.parametrize("version,state,advice,has_ml_kem", [
+    ("v1.3.7", "upgrade", "Upgrade CIRCL to v1.5.0 or later", False),
+    ("v1.5.0", "post_quantum", "no change needed", True),
+])
+def test_a_post_quantum_library_counts_only_from_the_version_that_implements_the_standards(
+        tmp_path, version, state, advice, has_ml_kem):
+    """CIRCL before v1.4.0 offers only the Kyber draft: calling it post-quantum would hide a needed upgrade."""
+    out = dep_run(tmp_path, {"go.mod": f"module x\n\ngo 1.24\n\nrequire github.com/cloudflare/circl {version}\n"})
+    found = deps(out)["github.com/cloudflare/circl"]
+    assert found["status"] == state and advice in found["action"]
+    assert ("ML-KEM" in {a["algorithm"] for a in assets(out)}) is has_ml_kem
+
+
 def test_unresearched_libraries_are_unknown_never_reported_as_lacking_support(tmp_path):
     """Saying a library has no post-quantum version, without a source, would send a client to replace it needlessly."""
-    out = dep_run(tmp_path, {"requirements.txt": "pyjwt==2.10.0\n"})
-    found = deps(out)["pyjwt"]
+    out = dep_run(tmp_path, {"requirements.txt": "pyopenssl==26.5.1\n"})
+    found = deps(out)["pyopenssl"]
     assert found["status"] == "unknown" and "not yet established" in found["action"]
+
+
+def test_a_library_researched_to_have_no_post_quantum_version_is_told_what_to_move_to(tmp_path):
+    """Once the source shows no release offers it, upgrading cannot help: the client must replace the library."""
+    out = dep_run(tmp_path, {"requirements.txt": "pynacl==1.6.2\n"})
+    found = deps(out)["pynacl"]
+    assert found["status"] == "no_support" and "replace it with cryptography 48.0.0" in found["action"]
+
+
+def test_every_claim_that_a_library_lacks_post_quantum_support_cites_a_source():
+    """A "replace it" instruction without a source would send a client to rewrite code needlessly."""
+    for lib in load_libraries().libraries:
+        if lib.pq and lib.pq.none:
+            assert lib.sources and lib.verified, lib.name
 
 
 def test_every_version_claim_in_the_library_knowledge_base_cites_a_source():
@@ -86,6 +113,14 @@ def test_a_runtime_contributes_its_default_tls_key_exchange(tmp_path, go, algori
     out = dep_run(tmp_path, {"go.mod": f"module example.com/x\n\ngo {go}\n"})
     found = {a["algorithm"]: a for a in assets(out)}
     assert algorithm in found and (found[algorithm]["risk_score"] == 0) is score_zero
+
+
+@pytest.mark.parametrize("node,hybrid", [("22.19.0", False), ("22.20.0", True), ("23.11.0", False), ("24.4.1", False),
+                                         ("24.5.0", True), ("26.1.0", True)])
+def test_a_tls_default_that_shipped_on_two_release_lines_counts_on_each(tmp_path, node, hybrid):
+    """Node 22.20.0 and 24.5.0 both bundle OpenSSL 3.5: calling 22.20 classical would overstate a client's exposure."""
+    out = dep_run(tmp_path, {"Dockerfile": f"FROM node:{node}-alpine\nRUN npm ci\n"})
+    assert ("X25519MLKEM768" in {a["algorithm"] for a in assets(out)}) is hybrid
 
 
 def test_a_floating_image_tag_is_told_to_require_the_version_not_to_upgrade(tmp_path):
