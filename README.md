@@ -249,6 +249,57 @@ or user agents into the evidence. `tls_access_logs` understands nginx-style `ssl
 Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`. Of the common
 formats, only nginx's `$ssl_curve` records the key-exchange group.
 
+### Code that describes cryptography
+
+`source_code` and `semgrep` report cryptography the code can use, not every place it is named.
+
+- **Comments and docstrings are not use, but they are listed.** `source_code` separates comments
+  (`#`, `//`, `/* */`, `--`, `%`, `;`, `<!-- -->`, by file type) and Python docstrings from code, and
+  keeps reading code on the same line. A match in a comment is not a finding: the coverage section
+  lists each one, with file, line and algorithm, as mentioned in a comment, so a line read wrongly as
+  a comment is still in front of a reviewer. Semgrep matches code only. The splitter fails safe: a
+  comment over several lines is recognised only when it opens at the start of a line; a `/*` later in
+  a line counts only if its `*/` follows on the same line; a comment to the end of a line needs a space
+  before it (so `\//` in a regular expression is code); and strings over several lines are tracked
+  (triple-quoted, backtick, raw strings in C++ and Rust, C# verbatim, Lua long strings, heredocs, YAML
+  block scalars, XML CDATA, and PHP and Rust quotes that span lines). Where it cannot tell, the text is
+  code. As a backstop, a line inside a comment carried from an earlier line that looks like code (a
+  call, `=`, `::`, `->`, a trailing `;`, `new`, `import`, `require`) is reported as a low-confidence
+  finding, not a mention; prose stays a mention.
+- **Markers.** A comment that starts with a marker says the matches it covers describe cryptography
+  rather than use it, as in a lookup table of algorithm names, a detection rule or a knowledge file:
+
+  ```python
+  _CURVE_BITS = {"P-256": 256, "P-384": 384}  # qsentinel: describes-crypto curve names the logs use
+
+  # qsentinel: describes-crypto-begin maps logged algorithm names to knowledge-base names
+  def _algorithm(name): ...
+  # qsentinel: describes-crypto-end
+  ```
+
+  `describes-crypto` covers its own line; `describes-crypto-begin` and `describes-crypto-end` cover the
+  lines from one to the other; `describes-crypto-file`, in the first 10 lines, covers the whole file.
+  A reason is required. A marker without one, a `-begin` that no `-end` closes (an `-end` closes the
+  nearest `-begin` before it), an `-end` without a `-begin` or a `-file` marker further down is not
+  honoured, and the collector's limitations name it. The marker must start the comment: marker text
+  inside a string or a sentence does nothing.
+- **A marker covers exactly its scope.** Whatever is on the lines it covers, real call or not, is
+  treated as a description: the marker is its author's assertion, and qsentinel does not second-guess
+  it. Matches outside its scope, even on the next line, are reported as usual.
+- **Nothing a marker covers is hidden.** Covered matches are not findings and do not count towards
+  the score or towards a library being "used in code", and they are not in the CBOM, which lists
+  assets. The coverage section counts them per target and lists every file, line, algorithm and
+  reason, so a reviewer can check each reason holds; the dashboard shows how many there are. A finding
+  that disappears because a marker now covers it is reported in the changes (report, `qsentinel diff`,
+  dashboard) as marked as describing cryptography, with the reason, never as resolved, even when the
+  marker added a line above the code (it is matched by file and algorithm, not by line). The reason is
+  the one piece of source text qsentinel copies into the evidence, cut at 160 characters, and the
+  report shows it as plain text: markdown and HTML in it are escaped.
+
+A real use that is not a security risk, such as SHA-1 for a non-security identifier, is not a
+description: leave it reported and let a reviewer dismiss it with `qsentinel decide`, which records
+who decided and why.
+
 ---
 
 ## Examples

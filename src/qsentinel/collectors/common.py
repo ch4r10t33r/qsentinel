@@ -37,6 +37,7 @@ def normalise_protocol(protocol: str) -> str:
     return f"{protocol[:5]}.{protocol[5:]}" if re.fullmatch(r"TLSv1\d", protocol) else protocol
 
 
+# qsentinel: describes-crypto-begin classifies algorithm names and parsed keys; nothing here signs, encrypts or agrees keys
 def suite_findings(suite: str, protocol: str, group: str | None = None) -> list[tuple[str, Usage, Confidence]]:
     """Break a negotiated cipher suite (IANA or OpenSSL spelling) into (algorithm, usage, confidence).
 
@@ -146,3 +147,4 @@ def certificate_findings(cert: x509.Certificate) -> list[tuple[str, int | None, 
     lowered = sig.lower()
     issuer = "RSA" if "rsa" in lowered else "ECDSA" if "ecdsa" in lowered else "Ed25519" if "ed25519" in lowered else sig
     return [(own[0], own[1], "certificate key"), (issuer, None, "issuer signature")]
+# qsentinel: describes-crypto-end

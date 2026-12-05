@@ -2,6 +2,8 @@
 
 import hashlib
 
+import oqs
+
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.ciphers import algorithms
@@ -21,6 +23,10 @@ def legacy_checksum(payload):
 
 def cipher(key):
     return algorithms.AES(key)
+
+
+def session_kem():
+    return oqs.KeyEncapsulation("ML-KEM-768")
 
 
 # TODO: move session setup from ec.ECDH( to a hybrid ML-KEM exchange

@@ -27,7 +27,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
 from ..models import Confidence, FixRoute, Observation, Usage
-from . import Collector, register
+from . import Collector, markers, register
 from .common import certificate_findings, public_key_algorithm, ssh_host_key, ssh_kex
 
 CODE = {".py", ".java", ".kt", ".kts", ".scala", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".cs",
@@ -55,10 +55,10 @@ NON_PRODUCTION_DIRS = {"test", "tests", "__tests__", "spec", "examples", "exampl
                        "testdata", "docs", "demo", "e2e", "benchmarks", "vectors", "test-vectors",
                        "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories"}
 NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+# qsentinel: describes-crypto-begin detection rules: patterns and tables of algorithm names, not their use
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
 # A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
 PEM = re.compile(r"-----BEGIN (CERTIFICATE|PUBLIC KEY)-----(.*?)-----END \1-----", re.DOTALL)
-COMMENT = re.compile(r"^\s*(#|//|\*|/\*|;)")
 # Key size stated next to an RSA or DH call, e.g. key_size=2048, -b 4096, modulusLength: 3072.
 SIZE = re.compile(r"(?:key_?size|modulusLength|keysize|-b)\s*[=:]?\s*(\d{3,5})\b", re.IGNORECASE)
 CURVE = re.compile(r"(?:SECP|P-?|nistp|prime)(256|384|521)", re.IGNORECASE)
@@ -265,6 +265,7 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
     if "ECC" in out and {"ECDSA", "ECDH", "ES256", "ES384", "ES512"} & out.keys():
         del out["ECC"]  # the curve named beside a specific use is that use's curve, not another key
     return list(out.values())
+# qsentinel: describes-crypto-end
 
 
 def is_non_production(relative: Path) -> bool:
@@ -303,6 +304,7 @@ class SourceCodeCollector(Collector):
         out: list[Observation] = []
         skipped = unreadable = 0
         unread: Counter[str] = Counter()
+        tally = markers.Tally()
         for path in iter_source_files(root, exclude, unread):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
@@ -315,23 +317,36 @@ class SourceCodeCollector(Collector):
             out += [o.model_copy(update={"non_production": non_production}) for o in found]
             files = "code" if path.suffix in CODE else "config"
             names_edwards = EDWARDS.search(text) is not None
-            for lineno, line in enumerate(text.splitlines(), 1):
-                for rule_id, algorithm, usage, bits, token, route in scan_line(line, files):
-                    guessed = rule_id == "node-eddsa" and not names_edwards
+            lines, marks = markers.read(path, text)
+            tally.add_problems(relative, marks)
+            for lineno, line in enumerate(lines, 1):
+                reason = marks.reason(lineno)
+                # Code; code-like text in a comment carried from an earlier line (maybe a misread string,
+                # so reported, at low confidence); and comment text, listed as mentions.
+                used = [("code", h) for h in scan_line(line.code, files)] + \
+                    [("suspect", h) for h in scan_line(line.suspect, files)]
+                mentions = scan_line(line.comment, files) if line.comment != line.code else []
+                tally.in_comments += len(mentions)
+                tally.suppressed += len(used) if reason is not None else 0
+                for kind, (rule_id, algorithm, usage, bits, token, route) in used + [("comment", h) for h in mentions]:
+                    in_comment = kind == "comment"
+                    guessed = (rule_id == "node-eddsa" and not names_edwards) or kind == "suspect"
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
-                        confidence=Confidence.LOW if guessed or COMMENT.match(line) else Confidence.MEDIUM,
+                        confidence=Confidence.LOW if guessed or in_comment else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
                         evidence=f"rule:{rule_id} match:{token}", non_production=non_production,
+                        suppressed=None if in_comment else reason, in_comment=in_comment,
                     ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",
             "Shows what code and configuration could use, not what runs in production.",
             "Dependencies are not resolved: cryptography inside third-party libraries is not attributed.",
             "Tests, examples and scripts are recognised by path and file name; other non-production code is not.",
+            *tally.limitations(),
         ]
         if unread:
             listed = ", ".join(f"{ext} ({n})" for ext, n in sorted(unread.items(), key=lambda kv: (-kv[1], kv[0])))

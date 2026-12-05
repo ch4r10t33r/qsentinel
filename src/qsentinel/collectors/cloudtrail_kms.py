@@ -16,6 +16,7 @@ from .common import log_files, open_text
 SYMMETRIC_CALLS = {"Encrypt", "Decrypt", "ReEncrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext"}
 
 
+# qsentinel: describes-crypto-begin maps the key specs and signing algorithms KMS logs to knowledge-base names
 def _signing(name: str) -> str:
     return "RSA" if name.startswith("RSASSA") else "ECDSA" if name.startswith("ECDSA") else \
         "ML-DSA" if name.startswith("ML_DSA") else name
@@ -32,6 +33,7 @@ def _key_spec(spec: str, key_usage: str | None) -> tuple[str, Usage, int | None]
     if spec == "SYMMETRIC_DEFAULT":
         return "AES-256", Usage.ENCRYPTION, None
     return None  # HMAC and other key types carry no quantum-relevant algorithm choice
+# qsentinel: describes-crypto-end
 
 
 @register

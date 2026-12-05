@@ -209,6 +209,41 @@ unless the dependency is direct and the system's own code uses the same algorith
 records a post-quantum version only when it was read in a primary source; everything else is reported
 as not yet established, because a wrong version becomes a wrong upgrade instruction.
 
+**13j. Naming an algorithm is not using it, and saying so is a recorded claim.**
+Run on its own repository, qsentinel reported 15 of its 20 high findings from detection tables, name
+matching, key classification, comments and rule and knowledge files, and those matches made the
+`cryptography` library look used in code. Client security tools, SDKs and protocol parsers have the
+same shape. Two rules follow, and both fail safe.
+
+Comments and docstrings are not use. `source_code` separates each line into code and comment by the
+file's comment syntax and matches both, but only matches in code are findings; matches in comments are
+listed in the report as mentioned in a comment. The splitter must never turn code into comment, since
+a hidden call is worse than a noisy one: a comment over several lines is recognised only when it opens
+at the start of a line, a mid-line `/*` without its `*/` leaves the line as code and carries nothing
+over, a comment to the end of a line needs whitespace before it, and strings over several lines
+(triple-quoted, backtick, raw, verbatim, heredoc, YAML block scalar, CDATA, and the PHP and Rust
+quotes that may span lines) are code. Tracking strings cannot be complete (JSX text, for one, is not
+tracked), so a second rule backs it: inside a comment carried from an earlier line, a line that looks
+like code (a call, an assignment, `::`, `->`, a trailing `;`, `new`, `import`, `require`) is kept as
+suspect, and its matches are reported as low-confidence findings rather than mentions. Prose stays a
+mention. A misread that still happens shows in the list of comment mentions.
+
+Everything else that only describes cryptography is marked in the code by its owner, with
+`qsentinel: describes-crypto <reason>` (one line), `-begin`/`-end` (a block) or `-file` (the whole
+file, from the first 10 lines), parsed in `collectors/markers.py` and honoured by every code collector.
+A marker is a claim, so it is treated like a reviewer's ruling (10a) and the coverage statement (6): it
+needs a reason; it covers exactly its scope, as its author asserts, and nothing outside it (a `-begin`
+no `-end` closes, a stray end or a late file marker is reported and covers nothing, and marker text
+inside a string is ignored); and what it covers moves from the findings into the target's coverage
+record, where the report lists every file, line, algorithm and reason and the dashboard counts them.
+Marking a finding is not fixing it: the change history reports it as marked, with the reason, not as
+resolved. It is matched to the earlier finding by system, target, file and evidence (algorithm and
+usage), not by line, because a `-begin` or `-file` marker adds a line above the code it covers. Marked
+matches are not assets, so they are not in the CBOM. The reason is the one piece of
+source text copied into the evidence (5), because its author wrote it to be read there; it is cut at
+160 characters and escaped wherever it is rendered. A real use that is not a risk, such as SHA-1 for an
+identifier, is not a description and is left to a reviewer's ruling.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has

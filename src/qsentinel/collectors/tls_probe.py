@@ -17,6 +17,7 @@ import socket
 import struct
 from dataclasses import dataclass
 
+# qsentinel: describes-crypto-begin TLS group code points and names the probe offers and reports
 GROUPS = {
     0x0017: "secp256r1", 0x0018: "secp384r1", 0x0019: "secp521r1", 0x001D: "X25519", 0x001E: "X448",
     0x0100: "ffdhe2048", 0x0101: "ffdhe3072", 0x0102: "ffdhe4096", 0x0103: "ffdhe6144", 0x0104: "ffdhe8192",
@@ -26,6 +27,7 @@ GROUPS = {
 POST_QUANTUM = [0x11EC, 0x11EB, 0x11ED, 0x0201, 0x0202, 0x0200]
 CLASSICAL = [0x001D, 0x0017, 0x0018, 0x0019, 0x001E, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104]
 X25519MLKEM768 = 0x11EC
+# qsentinel: describes-crypto-end
 
 _HRR_RANDOM = bytes.fromhex("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
 _SUITES = [0x1301, 0x1302, 0x1303]

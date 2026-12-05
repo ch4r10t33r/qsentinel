@@ -20,7 +20,9 @@ from .common import log_files, open_text
 
 SIGN_OPS = {"KeySign", "KeyVerify"}
 ENCRYPT_OPS = {"KeyEncrypt", "KeyDecrypt", "KeyWrap", "KeyUnwrap"}
+# qsentinel: describes-crypto-begin curve names Key Vault logs, mapped to sizes
 _CURVE_BITS = {"P-256": 256, "P-256K": 256, "P-384": 384, "P-521": 521}
+# qsentinel: describes-crypto-end
 
 
 def _records(path) -> list[dict] | None:
@@ -37,6 +39,7 @@ def _records(path) -> list[dict] | None:
         return None
 
 
+# qsentinel: describes-crypto-begin maps the algorithm names Key Vault logs to knowledge-base names
 def _algorithm(name: str) -> tuple[str, Usage, int | None] | None:
     """A JSON Web Algorithm name, as Key Vault uses them, -> (algorithm, usage, key bits)."""
     if name[:2] in ("RS", "PS") and name[2:].isdigit():
@@ -48,6 +51,7 @@ def _algorithm(name: str) -> tuple[str, Usage, int | None] | None:
     if m := re.match(r"(?:CKM_AES|A)(128|192|256)?", name):
         return f"AES-{m.group(1)}" if m.group(1) else "AES", Usage.ENCRYPTION, None
     return None
+# qsentinel: describes-crypto-end
 
 
 def _key(props: dict, operation: str) -> tuple[str, Usage, int | None] | None:
@@ -59,7 +63,9 @@ def _key(props: dict, operation: str) -> tuple[str, Usage, int | None] | None:
         usage = Usage.SIGNATURE if operation in SIGN_OPS else Usage.ENCRYPTION if operation in ENCRYPT_OPS else Usage.UNKNOWN
         return "RSA", usage, bits
     if kind == "EC":
+        # qsentinel: describes-crypto-begin names the key type Key Vault logged
         return "ECDSA", Usage.SIGNATURE, _CURVE_BITS.get(props.get("curve") or props.get("crv") or "")
+        # qsentinel: describes-crypto-end
     if kind == "oct":
         return (f"AES-{bits}" if bits in (128, 192, 256) else "AES"), Usage.ENCRYPTION, None
     return None

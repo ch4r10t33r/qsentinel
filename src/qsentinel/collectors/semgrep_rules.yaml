@@ -1,4 +1,5 @@
 # Semgrep rules for the `semgrep` collector: cryptographic calls in code.
+# qsentinel: describes-crypto-file Semgrep rules that look for cryptographic calls
 #
 # Each rule's metadata.qsentinel says what a match means:
 #   algorithm   the algorithm, or "$VAR" to take it from a metavariable (normalised in semgrep.py)
