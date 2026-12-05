@@ -1,5 +1,5 @@
-# Algorithm knowledge base. Changes here change every client's scores, so they go through
 # qsentinel: describes-crypto-file knowledge base: what each algorithm is and its status
+# Algorithm knowledge base. Changes here change every client's scores, so they go through
 # review and bump the version. Proposed changes come from `qsentinel intel sync --propose`.
 #
 # exposure           quantum exposure class (drives the risk score)

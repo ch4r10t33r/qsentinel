@@ -1,4 +1,3 @@
-# qsentinel: describes-crypto-file detection rules: patterns and tables of algorithm names, not their use
 """Passive discovery: pattern scan of a source tree for cryptography in code, configuration and files.
 
 Deliberately simple. It is the reference implementation of the collector contract; a
@@ -56,6 +55,7 @@ NON_PRODUCTION_DIRS = {"test", "tests", "__tests__", "spec", "examples", "exampl
                        "testdata", "docs", "demo", "e2e", "benchmarks", "vectors", "test-vectors",
                        "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories"}
 NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+# qsentinel: describes-crypto-begin detection rules: patterns and tables of algorithm names, not their use
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
 # A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
 PEM = re.compile(r"-----BEGIN (CERTIFICATE|PUBLIC KEY)-----(.*?)-----END \1-----", re.DOTALL)
@@ -265,6 +265,7 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
     if "ECC" in out and {"ECDSA", "ECDH", "ES256", "ES384", "ES512"} & out.keys():
         del out["ECC"]  # the curve named beside a specific use is that use's curve, not another key
     return list(out.values())
+# qsentinel: describes-crypto-end
 
 
 def is_non_production(relative: Path) -> bool:
@@ -319,21 +320,23 @@ class SourceCodeCollector(Collector):
             lines, marks = markers.read(path, text)
             tally.add_problems(relative, marks)
             for lineno, line in enumerate(lines, 1):
-                if line.comment != line.code and scan_line(line.comment, files):
-                    tally.in_comments.append(f"{relative}:{lineno}")
                 reason = marks.reason(lineno)
-                for rule_id, algorithm, usage, bits, token, route in scan_line(line.code, files):
-                    tally.suppressed += reason is not None
+                used = scan_line(line.code, files)
+                mentions = scan_line(line.comment, files) if line.comment != line.code else []
+                tally.in_comments += len(mentions)
+                tally.suppressed += len(used) if reason is not None else 0
+                for in_comment, (rule_id, algorithm, usage, bits, token, route) in \
+                        [(False, h) for h in used] + [(True, h) for h in mentions]:
                     guessed = rule_id == "node-eddsa" and not names_edwards
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
-                        confidence=Confidence.LOW if guessed else Confidence.MEDIUM,
+                        confidence=Confidence.LOW if guessed or in_comment else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
                         evidence=f"rule:{rule_id} match:{token}", non_production=non_production,
-                        suppressed=reason,
+                        suppressed=None if in_comment else reason, in_comment=in_comment,
                     ))
         limitations = [
             "Pattern-based: misses cryptography reached through wrappers, reflection or configuration.",

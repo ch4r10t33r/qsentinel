@@ -157,6 +157,8 @@ class Observation(BaseModel):
     # Set when a `qsentinel: describes-crypto` marker covers the match: the marker's reason. The pipeline
     # moves such observations to the target's coverage record, so they are listed but never scored.
     suppressed: str | None = None
+    # Set when the match is in a comment or docstring: listed in the report, never scored.
+    in_comment: bool = False
 
 
 class Coverage(BaseModel):
@@ -170,6 +172,7 @@ class Coverage(BaseModel):
     limitations: list[str] = []
     error: str | None = None
     suppressed: list[Observation] = []  # matches a marker says describe cryptography, with its reason
+    in_comments: list[Observation] = []  # matches in comments or docstrings: mentions, not use
 
 
 class Occurrence(BaseModel):

@@ -2,30 +2,42 @@
 
 Code that names an algorithm is not always code that uses one: a comment, a docstring, a lookup
 table of algorithm names or a detection rule describes cryptography. Two things keep those from
-being reported as use.
+being reported as use, and neither hides anything: what they cover is listed in the report.
 
 Comments and docstrings. ``split_lines`` separates each line into the code that can run and the
 comment text beside it, for the comment syntax of the file's language: ``#``, ``//``, ``/* */``,
-``--``, ``%``, ``;`` and ``<!-- -->``, and Python docstrings (a triple-quoted string that starts a
-statement). It tracks string literals so ``"http://..."`` or ``"#fff"`` is not taken for a
-comment. Where it cannot tell (an unbalanced quote, a language it has no syntax for), the text
-stays code: a doubtful line is reported, never hidden.
+``--``, ``%``, ``;`` and ``<!-- -->``, and Python docstrings. It fails safe: a misreading must
+leave code as code, never turn it into comment.
 
-Markers. A comment containing ``qsentinel: describes-crypto <reason>`` says what is matched there
-describes cryptography rather than using it. ``Markers`` reads them:
+- A comment that runs over several lines (``/*``, ``<!--``, a docstring) is recognised only when
+  its opening token is the first thing on the line. A ``/*`` later in a line counts only if its
+  ``*/`` is on the same line; otherwise the whole line stays code and nothing carries over.
+- A Python docstring is a triple-quoted string that is the first statement after a line ending in
+  ``:`` (or the first statement of the file), outside brackets and line continuations. Any other
+  triple-quoted string is code.
+- A comment to the end of the line needs whitespace or the start of the line before its token, so
+  ``\\//`` in a regular expression, ``$%`` in Erlang or ``${v#x}`` in a shell is code.
+- Strings are tracked, including those that span lines: triple-quoted strings (Python, Kotlin,
+  Swift, Java, Scala, Dart), backtick strings (JavaScript, TypeScript, Go), C++ raw strings, C#
+  verbatim strings, Lua long strings, heredocs (shell, Terraform, Ruby, Perl, PHP) and YAML block
+  scalars. Everything inside them is code.
+
+Markers. A comment that starts with ``qsentinel: describes-crypto`` says the matches it covers
+describe cryptography rather than use it. A marker covers exactly its scope, whatever is on the
+lines inside it, and every match it covers is listed in the report with its reason:
 
 - ``qsentinel: describes-crypto <reason>``: the line it is on.
 - ``qsentinel: describes-crypto-begin <reason>`` ... ``qsentinel: describes-crypto-end``: the lines
-  from the first to the second, inclusive. A block never closed is not honoured.
+  from the first to the second, inclusive. An ``-end`` closes the nearest ``-begin`` before it; a
+  ``-begin`` that no ``-end`` closes is not honoured, and covers nothing.
 - ``qsentinel: describes-crypto-file <reason>``: the whole file. Only honoured in the first
   ``FILE_MARKER_LINES`` lines, so it cannot be slipped in at the bottom of a file.
 
-The reason is mandatory. A marker without one, a stray ``-end``, a nested ``-begin`` or a
-misplaced ``-file`` is not honoured, and the collector reports it. A marker only counts at the
+The reason is mandatory. A marker without one, an unclosed ``-begin``, a stray ``-end`` or a
+misplaced ``-file`` is not honoured, and the collector reports it. A marker counts only at the
 start of a comment (in files with no comment syntax, such as JSON, anywhere on the line), so a
 string or a sentence that mentions the marker, such as a test fixture or this docstring, does not
-suppress anything. Nothing a marker
-covers is dropped: collectors report each match with the reason, and the report lists them.
+suppress anything.
 """
 
 from __future__ import annotations
@@ -39,6 +51,11 @@ REASON_LIMIT = 160  # the reason is copied into the report; keep it a sentence, 
 _MARKER = re.compile(r"qsentinel:\s*describes-crypto(?P<scope>-begin|-end|-file)?(?![\w-])(?P<reason>.*)")
 _CLOSERS = re.compile(r"(?:\*/|-->|\"\"\"|''')\s*$")
 _LEADERS = re.compile(r"^(?:\s|#|//|/\*|\*|--|%|;|<!--|\"\"\"|''')*")
+_STRING_PREFIX = re.compile(r"(?i)^(?:[rubf]|rb|br|fr|rf)?$")
+# <<EOF, <<-'EOF', <<~EOS, <<<EOT; with a space only before an upper-case word (`cat << EOF`, not `a << b`).
+_HEREDOC = re.compile(r"<<<?[-~]?(?:(['\"]?)([A-Za-z_]\w*)\1|\s+(['\"]?)([A-Z_][A-Z0-9_]*)\3(?!\w))")
+_YAML_BLOCK = re.compile(r"(?:^|:|^\s*-)\s*[|>][-+0-9]*\s*$")
+_LUA_LONG = re.compile(r"\[(=*)\[")
 
 
 @dataclass(frozen=True)
@@ -46,29 +63,43 @@ class Syntax:
     line: tuple[str, ...] = ()  # tokens that start a comment running to the end of the line
     block: tuple[str, str] | None = None
     full_line: tuple[str, ...] = ()  # tokens that start a comment only at the start of a line
-    docstrings: bool = False  # Python: a triple-quoted string that starts a statement is a docstring
+    docstrings: bool = False  # Python: a triple-quoted string that starts a body is a docstring
+    triple: bool = False  # """...""" is a string that may span lines (Kotlin, Swift, Java, Scala, Dart)
     backtick: bool = False  # `...` is a string that may span lines (JavaScript, TypeScript, Go)
+    heredoc: bool = False  # <<EOF ... EOF is a string (shell, Terraform, Ruby, Perl, PHP)
+    cpp_raw: bool = False  # R"delim( ... )delim"
+    verbatim: bool = False  # C# @"..." with "" as the only escape
+    lua_long: bool = False  # [[ ... ]] and [==[ ... ]==]
+    yaml_block: bool = False  # key: | followed by more-indented lines
+    not_comment: tuple[str, ...] = ()  # prefixes of a line token that are not a comment (PHP #[Attribute])
 
 
 _C = Syntax(line=("//",), block=("/*", "*/"))
+_CPP = Syntax(line=("//",), block=("/*", "*/"), cpp_raw=True)
+_TRIPLE = Syntax(line=("//",), block=("/*", "*/"), triple=True)
 _JS = Syntax(line=("//",), block=("/*", "*/"), backtick=True)
 _HASH = Syntax(line=("#",))
+_SHELL = Syntax(line=("#",), heredoc=True)
+_YAML = Syntax(line=("#",), yaml_block=True)
 _INI = Syntax(line=("#",), full_line=(";",))
 SYNTAX: dict[str, Syntax] = {
     ".py": Syntax(line=("#",), docstrings=True),
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".cs",
-                     ".rs", ".swift", ".dart", ".gradle"), _C),
+    **dict.fromkeys((".c", ".h", ".m", ".rs"), _C),
+    **dict.fromkeys((".cc", ".cpp", ".hpp", ".mm"), _CPP),
+    ".cs": Syntax(line=("//",), block=("/*", "*/"), verbatim=True),
+    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".swift", ".dart", ".gradle"), _TRIPLE),
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".go"), _JS),
-    ".php": Syntax(line=("//", "#"), block=("/*", "*/")),
-    **dict.fromkeys((".rb", ".sh", ".bash", ".zsh", ".pl", ".ex", ".exs", ".ps1", ".yaml", ".yml", ".toml",
-                     ".conf", ".properties"), _HASH),
+    ".php": Syntax(line=("//", "#"), block=("/*", "*/"), heredoc=True, not_comment=("#[",)),
+    **dict.fromkeys((".sh", ".bash", ".zsh", ".rb", ".pl"), _SHELL),
+    **dict.fromkeys((".ex", ".exs", ".ps1", ".toml", ".conf", ".properties"), _HASH),
+    **dict.fromkeys((".yaml", ".yml"), _YAML),
     **dict.fromkeys((".cfg", ".cnf", ".ini"), _INI),
-    **dict.fromkeys((".tf", ".tfvars", ".hcl"), Syntax(line=("#", "//"), block=("/*", "*/"))),
-    ".lua": Syntax(line=("--",)),
+    **dict.fromkeys((".tf", ".tfvars", ".hcl"), Syntax(line=("#", "//"), block=("/*", "*/"), heredoc=True)),
+    ".lua": Syntax(line=("--",), lua_long=True),
     ".erl": Syntax(line=("%",)),
     **dict.fromkeys((".xml", ".plist"), Syntax(block=("<!--", "-->"))),
 }
-_NAMED = {"sshd_config": _HASH, "ssh_config": _HASH, "Dockerfile": _HASH, "Caddyfile": _HASH,
+_NAMED = {"sshd_config": _HASH, "ssh_config": _HASH, "Dockerfile": _SHELL, "Caddyfile": _HASH,
           "haproxy.cfg": _INI, "openssl.cnf": _INI}
 
 
@@ -76,7 +107,9 @@ def syntax_for(path: Path) -> Syntax | None:
     """The comment syntax of a file, or None where it has none this module knows (JSON, PEM)."""
     if path.name in _NAMED:
         return _NAMED[path.name]
-    if path.name.endswith(("Dockerfile", ".dockerfile", ".Caddyfile")):
+    if path.name.endswith(("Dockerfile", ".dockerfile")):
+        return _SHELL
+    if path.name.endswith(".Caddyfile"):
         return _HASH
     return SYNTAX.get(path.suffix)
 
@@ -87,29 +120,61 @@ class Line:
     comment: str  # comment and docstring text on this line, one segment per comment, joined by newlines
 
 
-def split_lines(text: str, syntax: Syntax | None) -> list[Line]:
-    """Each line of ``text`` split into code and comment. With no syntax, every line is both."""
-    if syntax is None:
-        return [Line(line, line) for line in text.splitlines()]
-    out = []
-    depth = 0  # open brackets: a string inside them is an argument or a value, not a docstring
-    state: str | None = None  # an open block comment, docstring or multi-line string, by its closing token
-    in_comment = False  # whether that open construct is a comment (block or docstring) or code (a string)
-    for raw in text.splitlines():
+def _close_verbatim(raw: str, i: int) -> int:
+    """Index just past the quote closing a C# verbatim string that runs from ``i``, or -1."""
+    while (j := raw.find('"', i)) >= 0:
+        if raw[j + 1:j + 2] == '"':
+            i = j + 2
+            continue
+        return j + 1
+    return -1
+
+
+class _Splitter:
+    """Line-by-line state. ``carry`` is what is open at the end of a line: a comment (only if it opened
+    at the start of a line, see the module docstring) or a string (always code)."""
+
+    def __init__(self, syntax: Syntax):
+        self.s = syntax
+        self.carry: tuple[str, str] | None = None  # (kind, closing token); kind "comment", "string", "verbatim"
+        self.heredoc: str | None = None  # the word that ends an open heredoc
+        self.yaml_indent: int | None = None  # indentation of the line that opened a YAML block scalar
+        self.depth = 0  # open brackets (Python), so a string inside them is never a docstring
+        # The last code line ended with ":" (or there was none): a docstring may follow. A line continued
+        # with a backslash never ends with ":", so a string on the next line is never a docstring.
+        self.after_colon = True
+
+    def split(self, raw: str) -> Line:
+        if self.heredoc is not None:
+            if raw.strip() == self.heredoc:
+                self.heredoc = None
+            return Line(raw, "")
+        if self.yaml_indent is not None:
+            if not raw.strip() or len(raw) - len(raw.lstrip()) > self.yaml_indent:
+                return Line(raw, "")
+            self.yaml_indent = None
         code: list[str] = []
         comment: list[str] = []
-        i = 0
         quote: str | None = None
+        saw_doc = False  # a docstring opened, continued or closed on this line
+        i = 0
+        if self.carry and self.carry[0] == "quote":
+            quote, self.carry = self.carry[1], None
         while i < len(raw):
-            if state is not None:  # inside something opened on an earlier line or earlier on this one
-                end = raw.find(state, i)
-                stop = len(raw) if end < 0 else end + len(state)
-                (comment if in_comment else code).append(raw[i:stop] + ("\n" if in_comment else ""))
+            if self.carry is not None:  # inside a comment or string opened earlier
+                kind, close = self.carry
+                end = _close_verbatim(raw, i) if kind == "verbatim" else raw.find(close, i)
+                stop = len(raw) if end < 0 else (end if kind == "verbatim" else end + len(close))
+                if kind == "comment":
+                    comment.append(raw[i:stop] + "\n")
+                    saw_doc = saw_doc or close in ('"""', "'''")
+                else:
+                    code.append(raw[i:stop])
                 i = stop
                 if end >= 0:
-                    state = None
+                    self.carry = None
                 continue
-            ch = raw[i]
+            ch, rest = raw[i], raw[i:]
             if quote is not None:
                 code.append(ch)
                 if ch == "\\" and i + 1 < len(raw):
@@ -119,43 +184,96 @@ def split_lines(text: str, syntax: Syntax | None) -> list[Line]:
                     quote = None
                 i += 1
                 continue
-            rest = raw[i:]
-            if syntax.docstrings and rest[:3] in ('"""', "'''"):
-                before = raw[:i].strip()
-                in_comment = depth == 0 and before in ("", "r", "u", "b", "R", "U", "B")
-                if in_comment and before:
-                    code.pop()  # the string prefix belongs to the docstring
-                state = rest[:3]
-                (comment if in_comment else code).append(rest[:3])
+            at_start = not raw[:i].strip()
+            if rest[:3] in ('"""', "'''") and (self.s.docstrings or (self.s.triple and rest[:3] == '"""')):
+                before = "".join(code).rstrip()
+                prefix = re.search(r"[A-Za-z]*$", before).group(0)  # type: ignore[union-attr]
+                docstring = (self.s.docstrings and self.depth == 0 and self.after_colon
+                             and not before[:len(before) - len(prefix)].strip() and _STRING_PREFIX.match(prefix))
+                if docstring:
+                    del code[len(code) - len(prefix):]  # one character per entry before the first token
+                    comment.append(rest[:3])
+                    saw_doc = True
+                    self.carry = ("comment", rest[:3])
+                else:
+                    code.append(rest[:3])
+                    self.carry = ("string", rest[:3])
                 i += 3
                 continue
-            if syntax.block and rest.startswith(syntax.block[0]):
-                state, in_comment = syntax.block[1], True
-                comment.append(syntax.block[0])
-                i += len(syntax.block[0])
-                continue
-            if any(rest.startswith(t) for t in syntax.line) and (
-                    not rest.startswith("#") or i == 0 or raw[i - 1].isspace()):
+            if self.s.block and rest.startswith(self.s.block[0]):
+                shut = raw.find(self.s.block[1], i + len(self.s.block[0]))
+                if shut >= 0:  # opens and closes on this line: a comment, and the code after it is read
+                    stop = shut + len(self.s.block[1])
+                    comment.append(raw[i:stop] + "\n")
+                    i = stop
+                    continue
+                if at_start:  # a comment over several lines, recognised only from the start of a line
+                    comment.append(rest + "\n")
+                    self.carry = ("comment", self.s.block[1])
+                    break
+                # Mid-line and unclosed: could be a regular expression, a glob or a string this does not
+                # track. The line stays code and nothing carries over.
+                return Line(raw, "")
+            if any(rest.startswith(t) for t in self.s.line) and (at_start or raw[i - 1].isspace()) \
+                    and not any(rest.startswith(t) for t in self.s.not_comment):
                 comment.append(rest)
                 break
-            if not raw[:i].strip() and any(rest.startswith(t) for t in syntax.full_line):
+            if at_start and any(rest.startswith(t) for t in self.s.full_line):
                 comment.append(rest)
                 break
-            if syntax.backtick and ch == "`":
-                state, in_comment = "`", False
+            if self.s.backtick and ch == "`":
                 code.append(ch)
+                self.carry = ("string", "`")
                 i += 1
+                continue
+            if self.s.cpp_raw and (m := re.match(r'R"([^()\\\s]{0,16})\(', rest)) and \
+                    (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] == "_")):
+                code.append(m.group(0))
+                self.carry = ("string", f'){m.group(1)}"')
+                i += len(m.group(0))
+                continue
+            if self.s.verbatim and (m := re.match(r'(?:\$@|@\$|@)"', rest)):
+                code.append(m.group(0))
+                self.carry = ("verbatim", '"')
+                i += len(m.group(0))
+                continue
+            if self.s.lua_long and (m := _LUA_LONG.match(rest)):
+                code.append(m.group(0))
+                self.carry = ("string", f"]{m.group(1)}]")
+                i += len(m.group(0))
+                continue
+            if self.s.heredoc and (m := _HEREDOC.match(rest)):
+                self.heredoc = m.group(2) or m.group(4)
+                code.append(m.group(0))
+                i += len(m.group(0))
                 continue
             if ch in "\"'":
                 quote = ch
-            elif syntax.docstrings and ch in "([{":
-                depth += 1
-            elif syntax.docstrings and ch in ")]}":
-                depth = max(0, depth - 1)
+            elif self.s.docstrings and ch in "([{":
+                self.depth += 1
+            elif self.s.docstrings and ch in ")]}":
+                self.depth = max(0, self.depth - 1)
             code.append(ch)
             i += 1
-        out.append(Line("".join(code), "".join(comment)))
-    return out
+        if quote is not None and raw.endswith("\\"):
+            self.carry = ("quote", quote)  # a string continued onto the next line
+        text = "".join(code)
+        if self.s.docstrings and text.strip():
+            stripped = text.rstrip()
+            self.after_colon = stripped.endswith(":")
+        elif saw_doc:
+            self.after_colon = False  # a docstring was the statement; another string after it is code
+        if self.s.yaml_block and _YAML_BLOCK.search(text):
+            self.yaml_indent = len(raw) - len(raw.lstrip())
+        return Line(text, "".join(comment))
+
+
+def split_lines(text: str, syntax: Syntax | None) -> list[Line]:
+    """Each line of ``text`` split into code and comment. With no syntax, every line is both."""
+    if syntax is None:
+        return [Line(line, line) for line in text.splitlines()]
+    splitter = _Splitter(syntax)
+    return [splitter.split(raw) for raw in text.splitlines()]
 
 
 @dataclass
@@ -192,10 +310,10 @@ class Markers:
                 elif found.file_reason is None:
                     found.file_reason = reason
             elif scope == "-begin":
-                if opened is not None:
-                    found.problems.append((n, "describes-crypto-begin inside another block; not honoured"))
-                else:
-                    opened = (n, reason)
+                if opened is not None:  # the earlier begin was never closed: it alone is refused
+                    found.problems.append((opened[0], "describes-crypto-begin never closed (another begin follows "
+                                                      f"at line {n}); not honoured"))
+                opened = (n, reason)
             elif scope == "-end":
                 if opened is None:
                     found.problems.append((n, "describes-crypto-end without a begin"))
@@ -223,7 +341,7 @@ def read(path: Path, text: str) -> tuple[list[Line], Markers]:
 class Tally:
     """What a collector left out of its findings because of comments and markers, for its limitations."""
 
-    in_comments: list[str] = field(default_factory=list)  # locations of matches in comments or docstrings
+    in_comments: int = 0
     suppressed: int = 0
     problems: list[str] = field(default_factory=list)  # "file:line: why the marker is not honoured"
 
@@ -233,12 +351,12 @@ class Tally:
     def limitations(self) -> list[str]:
         out = []
         if self.in_comments:
-            out.append(f"{len(self.in_comments)} match(es) in comments or docstrings were not counted as use, "
-                       f"for example at {', '.join(self.in_comments[:3])}.")
+            out.append(f"{self.in_comments} match(es) in comments or docstrings were not counted as use; the report "
+                       "lists each as mentioned in a comment.")
         if self.suppressed:
             out.append(f"{self.suppressed} match(es) on lines marked `qsentinel: describes-crypto` were not counted "
                        "as use; the report lists each with the marker's reason.")
         if self.problems:
-            out.append(f"{len(self.problems)} describes-crypto marker(s) not honoured, so what they cover is "
+            out.append(f"{len(self.problems)} describes-crypto marker(s) not honoured, so what they would cover is "
                        f"reported: {'; '.join(self.problems)}.")
         return out

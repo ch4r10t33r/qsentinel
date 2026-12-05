@@ -164,11 +164,13 @@ def _test_files(assets: list[CryptoAsset]) -> dict[tuple, set[tuple[str, str]]]:
 
 def changes(before: list[CryptoAsset], after: list[CryptoAsset],
             coverage: list[Coverage] | None) -> dict[str, list[dict]]:
-    """New, resolved, not re-examined and re-rated findings between two assessments.
+    """New, resolved, marked, not re-examined and re-rated findings between two assessments.
 
     ``coverage`` is the later assessment's. A finding that is gone counts as resolved only if the
     later assessment scanned every target it was seen on: a failed scan is not a fix. With no
-    coverage recorded, nothing that is gone can be called resolved.
+    coverage recorded, nothing that is gone can be called resolved. A finding that is gone because a
+    ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not resolved:
+    someone asserted it describes cryptography, and the change says so with their reason.
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
@@ -185,7 +187,12 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
                 "priority": a.priority.value, "exposure": a.exposure.value,
                 "location": next(iter(a.locations), ""), **extra}
 
-    resolved, unexamined = [], []
+    marks = {(c.system, o.target, o.location): o.suppressed for c in coverage or [] for o in c.suppressed}
+
+    def marked_reason(a: CryptoAsset) -> str | None:
+        return next((r for o in a.occurrences if (r := marks.get((a.system, o.target, o.location)))), None)
+
+    resolved, unexamined, marked = [], [], []
     for fid in sorted(old.keys() - new.keys()):
         a = old[fid]
         if fid in dismissed_now:
@@ -195,6 +202,8 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
             unexamined.append(row(a, reason="not re-examined (coverage of the later assessment not recorded)"))
         elif gap := _unscanned(a, coverage):
             unexamined.append(row(a, reason=f"not re-examined ({gap})"))
+        elif why := marked_reason(a):
+            marked.append(row(a, reason=f"marked as describing cryptography ({why})"))
         elif moved(a):
             resolved.append(row(a, reason="moved to test or example code"))
         else:
@@ -210,6 +219,7 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     return {
         "new": [row(new[i]) for i in sorted(new.keys() - old.keys())],
         "resolved": resolved,
+        "marked": marked,
         "unexamined": unexamined,
         "changed": changed,
     }

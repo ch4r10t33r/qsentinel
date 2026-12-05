@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 
 from ..engine.rubric import MAX_LEVEL, milestone_status
@@ -307,8 +308,10 @@ def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list
         _table(
             ["System", "Collector", "Target", "Result", "Limitations"],
             [[c.system, c.collector, c.target,
-              (f"{c.observations} observation(s)" + (f", {len(c.suppressed)} marked as describing cryptography"
-                                                     if c.suppressed else "")) if c.ok else f"NOT SCANNED: {c.error}",
+              (f"{c.observations} observation(s)"
+               + (f", {len(c.suppressed)} marked as describing cryptography" if c.suppressed else "")
+               + (f", {len(c.in_comments)} mentioned in comments" if c.in_comments else ""))
+              if c.ok else f"NOT SCANNED: {c.error}",
               " ".join(c.limitations)] for c in coverage],
         ),
         *_described(coverage),
@@ -321,40 +324,60 @@ def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list
     ]
 
 
+def _plain(text: str) -> str:
+    """Text from the scanned code (a marker's reason, a file name), shown as written: no markdown or HTML."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_\[\]()#!~])", r"\\\1", text)
+
+
+def _not_use(rows_by: dict[tuple, list], last: str) -> str:
+    rows = [[_plain(system), _plain(file),
+             ", ".join(sorted({ln for ln, _, _ in hits}, key=lambda n: int(n) if n.isdigit() else 0)),
+             ", ".join(sorted({a for _, a, _ in hits})), ", ".join(sorted({c for _, _, c in hits})),
+             *([_plain(why)] if last else [])]
+            for (system, file, why), hits in sorted(rows_by.items(), key=lambda kv: kv[0][:2])]
+    return _table(["System", "File", "Lines", "Algorithms named", "Found by", *([last] if last else [])], rows)
+
+
 def _described(coverage: list[Coverage]) -> list[str]:
-    """Matches a `qsentinel: describes-crypto` marker covers: not findings, but never out of sight."""
-    groups: dict[tuple, list] = defaultdict(list)
+    """Matches in comments, and matches a `qsentinel: describes-crypto` marker covers: not findings, but
+    never out of sight, so a misread comment or a wrong marker can still be caught."""
+    marked: dict[tuple, list] = defaultdict(list)
+    mentioned: dict[tuple, list] = defaultdict(list)
     for c in coverage:
-        for o in c.suppressed:
+        for o in c.suppressed + c.in_comments:
             file, _, line = o.location.partition(":")
-            groups[(c.system, file, o.suppressed)].append((line.split(" ")[0], o.algorithm_raw, c.collector))
-    if not groups:
-        return []
-    rows = [[system, file, ", ".join(sorted({ln for ln, _, _ in hits}, key=lambda n: int(n) if n.isdigit() else 0)),
-             ", ".join(sorted({a for _, a, _ in hits})), ", ".join(sorted({c for _, _, c in hits})), reason]
-            for (system, file, reason), hits in sorted(groups.items(), key=lambda kv: kv[0][:2])]
-    return [
-        "Matches marked as describing cryptography rather than using it. A `qsentinel: describes-crypto` marker "
-        "in the code says why; they are not findings and do not count towards the score. Check each reason holds:",
-        _table(["System", "File", "Lines", "Algorithms named", "Found by", "Reason given"], rows),
-    ]
+            into = mentioned if o.in_comment else marked
+            into[(c.system, file, "" if o.in_comment else o.suppressed or "")].append(
+                (line.split(" ")[0], o.algorithm_raw, c.collector))
+    out = []
+    if mentioned:
+        out += ["Mentioned in a comment or docstring, not used: these are not findings and do not count towards "
+                "the score. A line misread as a comment would show here:", _not_use(mentioned, "")]
+    if marked:
+        out += ["Marked as describing cryptography rather than using it. A `qsentinel: describes-crypto` marker "
+                "in the code says why; these are not findings and do not count towards the score. Check each "
+                "reason holds:", _not_use(marked, "Reason given")]
+    return out
 
 
 def _changes(changes: dict | None) -> list[str]:
     if changes is None:
         return []
     new, resolved, changed = changes["new"], changes["resolved"], changes["changed"]
-    unexamined = changes["unexamined"]
+    unexamined, marked = changes["unexamined"], changes.get("marked", [])
     gap = (f", {len(unexamined)} not re-examined because what found them did not re-scan cleanly (not counted as "
            "resolved)" if unexamined else "")
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
-            f"resolved{gap}, {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            f"resolved{gap}, {len(marked)} marked as describing cryptography (not resolved), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
             "with `qsentinel diff <dir>`.")
-    if not (new or resolved or unexamined or changed):
+    if not (new or resolved or marked or unexamined or changed):
         return [head]
     rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"], ""] for c in new]
             + [["resolved", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in resolved]
+            + [["marked", c["priority"], c["system"], c["algorithm"], c["location"], _plain(c["reason"])]
+               for c in marked]
             + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]]
                for c in unexamined]
             + [["re-rated", c["priority"], c["system"], c["algorithm"], c["location"], c["change"]] for c in changed])
