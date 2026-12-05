@@ -13,6 +13,8 @@ import hmac
 import io
 import json
 import tarfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
@@ -126,13 +128,23 @@ def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
     return sorted(contents)
 
 
-def ship(bundle: Path, url: str) -> None:
-    """Upload with an HTTP PUT. HTTPS only, except to localhost for testing."""
+def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> None:
+    """Upload with an HTTP PUT. HTTPS only, except to localhost for testing.
+
+    A 503 (the intake is busy with this engagement) is retried after its Retry-After. Sending the same
+    bundle again is safe: the intake answers 200 for the bundle it last accepted.
+    """
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
         raise ValueError("refusing to ship evidence over an unencrypted connection")
-    request = urllib.request.Request(
-        url, data=Path(bundle).read_bytes(), method="PUT", headers={"Content-Type": "application/gzip"}
-    )
-    with urllib.request.urlopen(request, timeout=120):
-        pass
+    data = Path(bundle).read_bytes()
+    for attempt in range(attempts):
+        request = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": "application/gzip"})
+        try:
+            with urllib.request.urlopen(request, timeout=120):
+                return
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503 or attempt == attempts - 1:
+                raise
+            wait = exc.headers.get("Retry-After", "")
+            time.sleep(min(float(wait) if wait.isdigit() else 30, max_wait))

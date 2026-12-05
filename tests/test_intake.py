@@ -4,6 +4,7 @@ reviewer decisions or audit log already recorded there. The port faces client ne
 reaches it is assumed hostile: one connection must not stall the rest, and nothing may cost memory or
 disk in proportion to what an unauthenticated sender chooses."""
 
+import contextlib
 import gzip
 import io
 import shutil
@@ -13,6 +14,7 @@ import sys
 import tarfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
@@ -22,7 +24,7 @@ import pytest
 import yaml
 
 from helpers import TODAY, run, system
-from qsentinel import bundle, cli, intake, pipeline
+from qsentinel import bundle, cli, history, intake, pipeline
 from qsentinel.decisions import DecisionStore
 
 KEYS = {"test": "key-for-test", "other": "key-for-other"}
@@ -44,6 +46,14 @@ def _start(tmp_path, on_received=None, **limits):
 
 @pytest.fixture
 def server(tmp_path):
+    httpd, root, base = _start(tmp_path)
+    yield root, base, []
+    httpd.shutdown()
+
+
+@pytest.fixture
+def assessing(tmp_path):
+    """A delivery right after one that is being assessed gets 503, so only tests about that use this."""
     assessed = []
     httpd, root, base = _start(tmp_path, assessed.append)
     yield root, base, assessed
@@ -73,9 +83,11 @@ def _put(base, path, body, length=None, timeout=5):
     """A raw request, so the headers can be whatever a hostile client sends."""
     host, port = base.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port)), timeout=timeout) as s:
-        s.sendall(f"PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body) if length is None else length}\r\n"
-                  "Connection: close\r\n\r\n".encode() + body)
-        s.shutdown(socket.SHUT_WR)
+        # The server may answer and close before taking the whole body; its reply is still readable.
+        with contextlib.suppress(OSError):
+            s.sendall(f"PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body) if length is None else length}"
+                      "\r\nConnection: close\r\n\r\n".encode() + body)
+            s.shutdown(socket.SHUT_WR)
         reply = b""
         while chunk := s.recv(4096):
             reply += chunk
@@ -84,13 +96,13 @@ def _put(base, path, body, length=None, timeout=5):
 
 def _wait(predicate, seconds=5.0):
     deadline = time.monotonic() + seconds
-    while not predicate() and time.monotonic() < deadline:
+    while not (done := predicate()) and time.monotonic() < deadline:
         time.sleep(0.02)
-    return predicate()
+    return done
 
 
-def test_a_signed_bundle_lands_in_its_engagement_and_keeps_earlier_decisions(tmp_path, collected, server):
-    root, base, assessed = server
+def test_a_signed_bundle_lands_in_its_engagement_and_keeps_earlier_decisions(tmp_path, collected, assessing):
+    root, base, assessed = assessing
     engagement = root / "test"
     engagement.mkdir(parents=True)
     DecisionStore(engagement).add("finding", "abc123", False, "Asha Rao", reason="not deployed")
@@ -104,8 +116,8 @@ def test_a_signed_bundle_lands_in_its_engagement_and_keeps_earlier_decisions(tmp
 
 
 @pytest.mark.parametrize("key", [None, "wrong-key", KEYS["other"]])
-def test_unsigned_altered_or_foreign_bundles_are_refused_and_nothing_is_written(tmp_path, collected, server, key):
-    root, base, assessed = server
+def test_unsigned_altered_or_foreign_bundles_are_refused_and_nothing_is_written(tmp_path, collected, assessing, key):
+    root, base, assessed = assessing
     assert _status(_bundle(tmp_path, collected, key), f"{base}/test/nightly.tar.gz") == 400
     assert not (root / "test").exists() and not assessed
 
@@ -117,7 +129,7 @@ def test_one_clients_key_cannot_deliver_into_another_clients_engagement(tmp_path
     assert not (root / "other").exists() and not (root / "test").exists()
 
 
-@pytest.mark.parametrize("path,code", [("/stranger/b.tar.gz", 403), ("/test/../escape.tar.gz", 404),
+@pytest.mark.parametrize("path,code", [("/stranger/b.tar.gz", 400), ("/test/../escape.tar.gz", 404),
                                        ("/test/b.zip", 404)])
 def test_unknown_clients_and_odd_paths_are_refused(tmp_path, collected, server, path, code):
     root, base, _ = server
@@ -268,7 +280,7 @@ def test_replaying_an_old_bundle_cannot_roll_the_evidence_back(tmp_path, collect
     new = _bundle(tmp_path, collected, KEYS["test"])
     assert _status(new, f"{base}/test/nightly.tar.gz") == 201
     assert _status(old, f"{base}/test/nightly.tar.gz") == 409
-    assert _status(new, f"{base}/test/nightly.tar.gz") == 409
+    assert _put(base, "/test/nightly.tar.gz", new.read_bytes())[0] == 200  # a retry, not a replay
     assert len(list((root / "test" / "inbox").iterdir())) == 1
 
 
@@ -350,7 +362,9 @@ def test_assessing_a_delivery_ignores_the_llm_settings_it_arrived_with(tmp_path,
     monkeypatch.setattr(sys, "argv", ["qsentinel", "intake", "--root", str(tmp_path), "--keys",
                                       str(tmp_path / "keys.yaml"), "--assess"])
     cli.main()
+    shutil.rmtree(engagement / history.HISTORY, ignore_errors=True)
     captured["on_received"](engagement)  # assesses without a model, rather than raising
+    assert len(history.runs(engagement)) == 1  # and is recorded like any other assessment
 
 
 # --- Configuration ---
@@ -374,3 +388,112 @@ def test_the_intake_listens_on_ipv6_localhost(tmp_path):
         assert answered.value.code == 405
     finally:
         httpd.shutdown()
+
+
+# --- Second review ---
+
+def test_a_bundle_dated_in_the_future_is_refused_so_it_cannot_lock_the_client_out(tmp_path, collected, server,
+                                                                                  monkeypatch):
+    root, base, _ = server
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2099, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(bundle, "datetime", Later)
+    future = _bundle(tmp_path, collected, KEYS["test"])
+    monkeypatch.undo()
+    assert _status(future, f"{base}/test/a.tar.gz") == 400
+    assert _status(_bundle(tmp_path, collected, KEYS["test"]), f"{base}/test/b.tar.gz") == 201
+
+
+def test_a_connection_that_trickles_bytes_is_cut_at_the_deadline(tmp_path):
+    httpd, _, base = _start(tmp_path, timeout=5, deadline=0.5)
+    port = int(base.rsplit(":", 1)[1])
+    try:
+        with socket.create_connection(("127.0.0.1", port)) as s:
+            s.sendall(b"PUT /test/b.tar.gz HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")
+            s.settimeout(0.1)
+            started, open_ = time.monotonic(), True
+            while open_ and time.monotonic() - started < 4:
+                try:
+                    s.sendall(b"x")  # well inside the idle timeout every time
+                    open_ = s.recv(4096) != b""
+                except TimeoutError:
+                    continue
+                except OSError:
+                    open_ = False
+            assert not open_ and time.monotonic() - started < 3
+    finally:
+        httpd.shutdown()
+
+
+def test_a_delivery_during_an_assessment_is_told_to_retry_and_a_retry_of_a_landed_bundle_is_not_a_failure(
+        tmp_path, collected):
+    release = threading.Event()
+    httpd, root, base = _start(tmp_path, lambda engagement: release.wait(10))
+    try:
+        first, second = (_bundle(tmp_path, collected, KEYS["test"]) for _ in range(2))
+        assert _put(base, "/test/a.tar.gz", first.read_bytes())[0] == 202
+        assert _wait(lambda: httpd.RequestHandlerClass.locks("test").locked())  # assessment under way
+        started = time.monotonic()
+        code, reply = _put(base, "/test/b.tar.gz", second.read_bytes())
+        assert code == 503 and "Retry-After: 30" in reply and time.monotonic() - started < 2  # no waiting
+        release.set()
+        assert _wait(lambda: _put(base, "/test/b.tar.gz", second.read_bytes())[0] == 202)
+        assert _put(base, "/test/b.tar.gz", second.read_bytes())[0] == 200  # the retry after a lost reply
+        assert _put(base, "/test/a.tar.gz", first.read_bytes())[0] == 409  # an older one is still a replay
+        assert len(list((root / "test" / "inbox").iterdir())) == 2
+    finally:
+        release.set()
+        httpd.shutdown()
+
+
+def test_the_collector_retries_while_its_engagement_is_busy(tmp_path, collected, monkeypatch):
+    release = threading.Event()
+    httpd, root, base = _start(tmp_path, lambda engagement: release.wait(10))
+    waited = []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        release.set()
+        assert _wait(lambda: not httpd.RequestHandlerClass.locks("test").locked())
+
+    try:
+        assert _status(_bundle(tmp_path, collected, KEYS["test"]), f"{base}/test/a.tar.gz") == 201
+        assert _wait(lambda: httpd.RequestHandlerClass.locks("test").locked())
+        monkeypatch.setattr(bundle, "time", types.SimpleNamespace(sleep=sleep))
+        bundle.ship(_bundle(tmp_path, collected, KEYS["test"]), f"{base}/test/b.tar.gz")
+        assert waited == [30] and len(list((root / "test" / "inbox").iterdir())) == 2
+    finally:
+        release.set()
+        httpd.shutdown()
+
+
+def test_an_oversized_upload_is_answered_413_rather_than_reset(tmp_path):
+    httpd, root, base = _start(tmp_path, max_bytes=100)
+    try:
+        for _ in range(5):
+            assert _put(base, "/test/b.tar.gz", bytes(16 << 20))[0] == 413
+    finally:
+        httpd.shutdown()
+
+
+def test_an_unreadable_intake_record_is_the_operators_fault(tmp_path, collected, server):
+    root, base, _ = server
+    (root / "test").mkdir(parents=True)
+    (root / "test" / intake.STATE).write_text("not json")
+    code, reply = _put(base, "/test/b.tar.gz", _bundle(tmp_path, collected, KEYS["test"]).read_bytes())
+    assert code == 500 and "intake_state" not in reply
+
+
+def test_each_server_has_its_own_locks(tmp_path):
+    first, _, _ = _start(tmp_path / "a")
+    second, _, _ = _start(tmp_path / "b")
+    try:
+        with first.RequestHandlerClass.locks("test"):
+            assert not second.RequestHandlerClass.locks("test").locked()
+    finally:
+        first.shutdown()
+        second.shutdown()
