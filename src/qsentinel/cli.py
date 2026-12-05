@@ -12,7 +12,7 @@ from .decisions import DecisionStore
 from .intel import proposals
 from .knowledge import load_kb
 from .models import CryptoAsset
-from .report import backlog
+from .report import backlog, dashboard
 
 KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 # What collect, assess and the review commands read and write in an engagement directory.
@@ -88,6 +88,9 @@ def main() -> None:
     p.add_argument("--from", dest="frm", help="earlier assessment (a name under history/); default: the one before --to")
     p.add_argument("--to", help="later assessment; default: the latest")
     p.add_argument("--json", action="store_true", help="print the changes as JSON")
+    p = sub.add_parser("dashboard", help="write a self-contained HTML dashboard of every recorded assessment")
+    p.add_argument("out", type=Path)
+    p.add_argument("-o", "--file", type=Path, required=True)
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -227,6 +230,10 @@ def _dispatch(args) -> None:
             for item in changed[kind]:
                 print(f"  {kind:10} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
+
+    elif args.command == "dashboard":
+        args.file.write_text(dashboard.render(args.out))
+        print(f"dashboard: {args.file}")
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
