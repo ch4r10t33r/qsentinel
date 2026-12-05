@@ -162,6 +162,11 @@ def _test_files(assets: list[CryptoAsset]) -> dict[tuple, set[tuple[str, str]]]:
     return found
 
 
+def _file(location: str) -> str:
+    """src/app.py:12 (certificate key) -> src/app.py"""
+    return re.sub(r":\d+(?: .*)?$", "", location)
+
+
 def changes(before: list[CryptoAsset], after: list[CryptoAsset],
             coverage: list[Coverage] | None) -> dict[str, list[dict]]:
     """New, resolved, marked, not re-examined and re-rated findings between two assessments.
@@ -187,10 +192,14 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
                 "priority": a.priority.value, "exposure": a.exposure.value,
                 "location": next(iter(a.locations), ""), **extra}
 
-    marks = {(c.system, o.target, o.location): o.suppressed for c in coverage or [] for o in c.suppressed}
+    # Matched by file and by what matched (rule and token), not by line: adding a -begin or -file marker
+    # adds a line above the code, which moves it.
+    marks = {(c.system, o.target, _file(o.location), o.evidence): o.suppressed
+             for c in coverage or [] for o in c.suppressed}
 
     def marked_reason(a: CryptoAsset) -> str | None:
-        return next((r for o in a.occurrences if (r := marks.get((a.system, o.target, o.location)))), None)
+        return next((r for o in a.occurrences for evidence in o.evidence.split("; ")
+                     if (r := marks.get((a.system, o.target, _file(o.location), evidence)))), None)
 
     resolved, unexamined, marked = [], [], []
     for fid in sorted(old.keys() - new.keys()):

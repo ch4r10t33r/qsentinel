@@ -321,13 +321,16 @@ class SourceCodeCollector(Collector):
             tally.add_problems(relative, marks)
             for lineno, line in enumerate(lines, 1):
                 reason = marks.reason(lineno)
-                used = scan_line(line.code, files)
+                # Code; code-like text in a comment carried from an earlier line (maybe a misread string,
+                # so reported, at low confidence); and comment text, listed as mentions.
+                used = [("code", h) for h in scan_line(line.code, files)] + \
+                    [("suspect", h) for h in scan_line(line.suspect, files)]
                 mentions = scan_line(line.comment, files) if line.comment != line.code else []
                 tally.in_comments += len(mentions)
                 tally.suppressed += len(used) if reason is not None else 0
-                for in_comment, (rule_id, algorithm, usage, bits, token, route) in \
-                        [(False, h) for h in used] + [(True, h) for h in mentions]:
-                    guessed = rule_id == "node-eddsa" and not names_edwards
+                for kind, (rule_id, algorithm, usage, bits, token, route) in used + [("comment", h) for h in mentions]:
+                    in_comment = kind == "comment"
+                    guessed = (rule_id == "node-eddsa" and not names_edwards) or kind == "suspect"
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(

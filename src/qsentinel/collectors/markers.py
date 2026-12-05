@@ -18,9 +18,15 @@ leave code as code, never turn it into comment.
 - A comment to the end of the line needs whitespace or the start of the line before its token, so
   ``\\//`` in a regular expression, ``$%`` in Erlang or ``${v#x}`` in a shell is code.
 - Strings are tracked, including those that span lines: triple-quoted strings (Python, Kotlin,
-  Swift, Java, Scala, Dart), backtick strings (JavaScript, TypeScript, Go), C++ raw strings, C#
-  verbatim strings, Lua long strings, heredocs (shell, Terraform, Ruby, Perl, PHP) and YAML block
+  Swift, Java, Scala, Dart, C# 11), backtick strings (JavaScript, TypeScript, Go), C++ raw strings
+  with or without an encoding prefix, Rust raw strings, C# verbatim strings, PHP and Rust quoted
+  strings, Lua long strings, heredocs (shell, Terraform, Ruby, Perl, PHP), XML CDATA and YAML block
   scalars. Everything inside them is code.
+- Last line of defence, for strings it does not track (JSX text, a language's rarer forms): inside a
+  comment carried from an earlier line, other than a docstring, a line that looks like code (a call,
+  an assignment, ``::``, ``->``, a trailing ``;``, ``new``, ``import``, ``require``) is kept as
+  ``Line.suspect``, and collectors report matches there as low-confidence use. Prose in a real block
+  comment, such as "uses RSA", stays a mention.
 
 Markers. A comment that starts with ``qsentinel: describes-crypto`` says the matches it covers
 describe cryptography rather than use it. A marker covers exactly its scope, whatever is on the
@@ -56,6 +62,8 @@ _STRING_PREFIX = re.compile(r"(?i)^(?:[rubf]|rb|br|fr|rf)?$")
 _HEREDOC = re.compile(r"<<<?[-~]?(?:(['\"]?)([A-Za-z_]\w*)\1|\s+(['\"]?)([A-Z_][A-Z0-9_]*)\3(?!\w))")
 _YAML_BLOCK = re.compile(r"(?:^|:|^\s*-)\s*[|>][-+0-9]*\s*$")
 _LUA_LONG = re.compile(r"\[(=*)\[")
+# A line that looks like code: a call, an assignment, a path (::), an arrow, a statement end, new, import.
+_CODE_LIKE = re.compile(r"\b[A-Za-z_]\w*\(|(?<![=!<>:])=(?![=>])|::|->|;\s*$|\bnew\s|\b(?:import|require)\b")
 
 
 @dataclass(frozen=True)
@@ -64,10 +72,12 @@ class Syntax:
     block: tuple[str, str] | None = None
     full_line: tuple[str, ...] = ()  # tokens that start a comment only at the start of a line
     docstrings: bool = False  # Python: a triple-quoted string that starts a body is a docstring
-    triple: bool = False  # """...""" is a string that may span lines (Kotlin, Swift, Java, Scala, Dart)
+    strings: tuple[tuple[str, str], ...] = ()  # (open, close) of strings that may span lines: """...""", CDATA
+    carry_quotes: str = ""  # quotes whose strings may span lines without a backslash (PHP, Rust)
+    rust_raw: bool = False  # r"...", r#"..."#, br#"..."#
     backtick: bool = False  # `...` is a string that may span lines (JavaScript, TypeScript, Go)
     heredoc: bool = False  # <<EOF ... EOF is a string (shell, Terraform, Ruby, Perl, PHP)
-    cpp_raw: bool = False  # R"delim( ... )delim"
+    cpp_raw: bool = False  # R"delim( ... )delim", also with an encoding prefix (u8R, uR, UR, LR)
     verbatim: bool = False  # C# @"..." with "" as the only escape
     lua_long: bool = False  # [[ ... ]] and [==[ ... ]==]
     yaml_block: bool = False  # key: | followed by more-indented lines
@@ -76,7 +86,8 @@ class Syntax:
 
 _C = Syntax(line=("//",), block=("/*", "*/"))
 _CPP = Syntax(line=("//",), block=("/*", "*/"), cpp_raw=True)
-_TRIPLE = Syntax(line=("//",), block=("/*", "*/"), triple=True)
+_DQ3 = ('"""', '"""')
+_TRIPLE = Syntax(line=("//",), block=("/*", "*/"), strings=(_DQ3,))
 _JS = Syntax(line=("//",), block=("/*", "*/"), backtick=True)
 _HASH = Syntax(line=("#",))
 _SHELL = Syntax(line=("#",), heredoc=True)
@@ -84,12 +95,14 @@ _YAML = Syntax(line=("#",), yaml_block=True)
 _INI = Syntax(line=("#",), full_line=(";",))
 SYNTAX: dict[str, Syntax] = {
     ".py": Syntax(line=("#",), docstrings=True),
-    **dict.fromkeys((".c", ".h", ".m", ".rs"), _C),
+    **dict.fromkeys((".c", ".h", ".m"), _C),
+    ".rs": Syntax(line=("//",), block=("/*", "*/"), carry_quotes='"', rust_raw=True),
     **dict.fromkeys((".cc", ".cpp", ".hpp", ".mm"), _CPP),
-    ".cs": Syntax(line=("//",), block=("/*", "*/"), verbatim=True),
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".swift", ".dart", ".gradle"), _TRIPLE),
+    ".cs": Syntax(line=("//",), block=("/*", "*/"), verbatim=True, strings=(_DQ3,)),
+    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".swift", ".gradle"), _TRIPLE),
+    ".dart": Syntax(line=("//",), block=("/*", "*/"), strings=(_DQ3, ("'''", "'''"))),
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".go"), _JS),
-    ".php": Syntax(line=("//", "#"), block=("/*", "*/"), heredoc=True, not_comment=("#[",)),
+    ".php": Syntax(line=("//", "#"), block=("/*", "*/"), heredoc=True, not_comment=("#[",), carry_quotes="\"'"),
     **dict.fromkeys((".sh", ".bash", ".zsh", ".rb", ".pl"), _SHELL),
     **dict.fromkeys((".ex", ".exs", ".ps1", ".toml", ".conf", ".properties"), _HASH),
     **dict.fromkeys((".yaml", ".yml"), _YAML),
@@ -97,7 +110,7 @@ SYNTAX: dict[str, Syntax] = {
     **dict.fromkeys((".tf", ".tfvars", ".hcl"), Syntax(line=("#", "//"), block=("/*", "*/"), heredoc=True)),
     ".lua": Syntax(line=("--",), lua_long=True),
     ".erl": Syntax(line=("%",)),
-    **dict.fromkeys((".xml", ".plist"), Syntax(block=("<!--", "-->"))),
+    **dict.fromkeys((".xml", ".plist"), Syntax(block=("<!--", "-->"), strings=(("<![CDATA[", "]]>"),))),
 }
 _NAMED = {"sshd_config": _HASH, "ssh_config": _HASH, "Dockerfile": _SHELL, "Caddyfile": _HASH,
           "haproxy.cfg": _INI, "openssl.cnf": _INI}
@@ -118,6 +131,10 @@ def syntax_for(path: Path) -> Syntax | None:
 class Line:
     code: str  # what can run: comments and docstrings removed
     comment: str  # comment and docstring text on this line, one segment per comment, joined by newlines
+    # Text of a comment carried from an earlier line that looks like code (a call, an assignment, ...).
+    # The comment may be a misread string the splitter does not track, so a match here is reported as
+    # low-confidence use, never only as a mention.
+    suspect: str = ""
 
 
 def _close_verbatim(raw: str, i: int) -> int:
@@ -155,6 +172,7 @@ class _Splitter:
             self.yaml_indent = None
         code: list[str] = []
         comment: list[str] = []
+        suspect: list[str] = []
         quote: str | None = None
         saw_doc = False  # a docstring opened, continued or closed on this line
         i = 0
@@ -166,8 +184,10 @@ class _Splitter:
                 end = _close_verbatim(raw, i) if kind == "verbatim" else raw.find(close, i)
                 stop = len(raw) if end < 0 else (end if kind == "verbatim" else end + len(close))
                 if kind == "comment":
-                    comment.append(raw[i:stop] + "\n")
-                    saw_doc = saw_doc or close in ('"""', "'''")
+                    doc = close in ('"""', "'''")
+                    looks_like_code = not doc and _CODE_LIKE.search(raw[i:end if end >= 0 else len(raw)])
+                    (suspect if looks_like_code else comment).append(raw[i:stop] + "\n")
+                    saw_doc = saw_doc or doc
                 else:
                     code.append(raw[i:stop])
                 i = stop
@@ -185,7 +205,12 @@ class _Splitter:
                 i += 1
                 continue
             at_start = not raw[:i].strip()
-            if rest[:3] in ('"""', "'''") and (self.s.docstrings or (self.s.triple and rest[:3] == '"""')):
+            if (pair := next((p for p in self.s.strings if rest.startswith(p[0])), None)) is not None:
+                code.append(pair[0])
+                self.carry = ("string", pair[1])
+                i += len(pair[0])
+                continue
+            if self.s.docstrings and rest[:3] in ('"""', "'''"):
                 before = "".join(code).rstrip()
                 prefix = re.search(r"[A-Za-z]*$", before).group(0)  # type: ignore[union-attr]
                 docstring = (self.s.docstrings and self.depth == 0 and self.after_colon
@@ -226,7 +251,13 @@ class _Splitter:
                 self.carry = ("string", "`")
                 i += 1
                 continue
-            if self.s.cpp_raw and (m := re.match(r'R"([^()\\\s]{0,16})\(', rest)) and \
+            if self.s.rust_raw and (m := re.match(r'b?r(#*)"', rest)) and \
+                    (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] == "_")):
+                code.append(m.group(0))
+                self.carry = ("string", '"' + m.group(1))
+                i += len(m.group(0))
+                continue
+            if self.s.cpp_raw and (m := re.match(r'(?:u8|[uUL])?R"([^()\\\s]{0,16})\(', rest)) and \
                     (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] == "_")):
                 code.append(m.group(0))
                 self.carry = ("string", f'){m.group(1)}"')
@@ -255,7 +286,7 @@ class _Splitter:
                 self.depth = max(0, self.depth - 1)
             code.append(ch)
             i += 1
-        if quote is not None and raw.endswith("\\"):
+        if quote is not None and (raw.endswith("\\") or quote in self.s.carry_quotes):
             self.carry = ("quote", quote)  # a string continued onto the next line
         text = "".join(code)
         if self.s.docstrings and text.strip():
@@ -265,7 +296,7 @@ class _Splitter:
             self.after_colon = False  # a docstring was the statement; another string after it is code
         if self.s.yaml_block and _YAML_BLOCK.search(text):
             self.yaml_indent = len(raw) - len(raw.lstrip())
-        return Line(text, "".join(comment))
+        return Line(text, "".join(comment), "".join(suspect))
 
 
 def split_lines(text: str, syntax: Syntax | None) -> list[Line]:
@@ -294,7 +325,7 @@ class Markers:
             if line.code == line.comment:  # a file with no comment syntax: anywhere on the line
                 m = _MARKER.search(line.comment)
             else:
-                m = next((m for segment in line.comment.split("\n")
+                m = next((m for segment in (line.comment + "\n" + line.suspect).split("\n")
                           if (m := _MARKER.match(_LEADERS.sub("", segment)))), None)
             if m is None:
                 continue

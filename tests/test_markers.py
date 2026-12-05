@@ -123,7 +123,90 @@ def test_findings_behind_comment_lookalikes_are_still_reported():
     split these were all reported, and they must stay so."""
     found, _ = SourceCodeCollector().collect(str(PROBE), {})
     reported = {o.location for o in found if not o.in_comment and o.suppressed is None}
-    assert {"Keys.kt:7", "Keys.kt:8", "main.tf:9", "server.js:8", "server.js:16", "Paths.cs:3"} <= reported
+    assert {"Keys.kt:7", "Keys.kt:8", "main.tf:9", "server.js:8", "server.js:16", "Paths.cs:3",
+            "main.rs:4"} <= reported
+
+
+# The second review's probes: a line-start "/*" inside a string that spans lines. Each is followed by
+# two real calls, which must stay code (the string is tracked) or, for JSX text, at least be reported.
+REAL = {
+    ".rs": "let k = RsaPrivateKey::new(&mut rng, 1024);",
+    ".dart": "final k = RSAKeyGenerator()..init(1024);",
+    ".php": "$k = openssl_pkey_new(['private_key_bits' => 1024]);",
+    ".cpp": "RSA_generate_key_ex(r, 1024, e, 0);",
+    ".py": "k = rsa.generate_private_key(public_exponent=65537, key_size=1024)",
+    ".sh": "openssl genrsa 1024",
+    ".rb": "OpenSSL::PKey::RSA.new(1024)",
+    ".yaml": "key: RSA-1024",
+    ".js": "crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });",
+    ".jsx": "crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });",
+    ".kt": 'KeyPairGenerator.getInstance("RSA")',
+    ".tf": 'customer_master_key_spec = "RSA_2048"',
+    ".xml": "<alg>RSA-1024</alg>",
+    ".go": "k, _ := rsa.GenerateKey(rand.Reader, 1024)",
+    ".java": 'KeyPairGenerator.getInstance("RSA");',
+    ".swift": "SecKeyCreateRandomKey(RSA)",
+    ".scala": 'KeyPairGenerator.getInstance("RSA")',
+    ".cs": "RSA.Create(1024);",
+}
+Q3 = "'" * 3
+UNTRACKED_STRINGS = [
+    (".rs", 'const USAGE: &str = "\n/* usage: tool <dir>\n";\n'),
+    (".rs", 'const T: &str = r#"\n/* template\n"#;\n'),
+    (".rs", 'const T: &str = r#"\nsay "hi\n/* template\n"#;\n'),  # a lone quote inside a raw string
+    (".dart", f"var s = {Q3}\n/* help\n{Q3};\n"),
+    (".php", '$sql = "\n/* fetch keys\nSELECT 1";\n'),
+    (".php", "$sql = '\n/* fetch keys\nSELECT 1';\n"),
+    (".cpp", 'auto s = LR"(\n/* help\n)";\n'),
+    (".cpp", 'auto s = u8R"x(\n/* help\n)x";\n'),
+    (".cpp", 'auto s = uR"(\n/* help\n)";\n'),
+    (".cpp", 'auto s = UR"(\n/* help\n)";\n'),
+    (".cpp", 'auto s = R"--(\n)"\n/* x\n)--";\n'),
+    (".py", "x = 1  # `\ny = '`'\n"),
+    (".py", f"if True:\n    s = 1\nelse:\n    {Q3}\nopenssl\n{Q3}\n"),
+    (".py", "d = dict(a=1,\n  b=2):\n"),
+    (".sh", "cat <<EOF\nsomething\n"),
+    (".sh", "echo $((1 << BITS))\n# a comment\n"),
+    (".rb", "list << KEY\n# comment\n"),
+    (".yaml", "a: |\n  text\n# comment\n"),
+    (".yaml", "a: |\n  text\n  # inner\n"),
+    (".js", "const s = `a ${f(`b`)} c`;\n/* real comment */\n"),
+    (".js", "const re = /`/;\n"),
+    (".js", "/* ` */\n"),
+    (".go", "c := '`'\n"),
+    (".kt", '// see """\n'),
+    (".java", 'String q = "\\"\\"\\"";\n'),
+    (".swift", 'let s = #"""\n/* x\n"""#\n'),
+    (".scala", 'val s = """\n/* x\n"""\n'),
+    (".cs", 'var s = @"\n/* x\n";\n'),
+    (".cs", 'var s = """\n/* x\n""";\n'),
+    (".xml", "<![CDATA[\n<!-- not\n]]>\n"),
+    (".php", "$s = <<<'EOT'\n/* x\nEOT;\n"),
+    (".tf", "x = <<-EOT\n  /* y\nEOT\n"),
+    (".jsx", "return (<p>\n/* not a comment in JSX text\n</p>);\n"),
+]
+
+
+@pytest.mark.parametrize(("ext", "before"), UNTRACKED_STRINGS)
+def test_a_comment_opener_inside_a_string_never_hides_the_code_after_it(ext, before):
+    lines = split_lines(before + REAL[ext] + "\n" + REAL[ext] + "\n", syntax_for(Path("a" + ext)))
+    for line in lines[-2:]:
+        # Strings it tracks keep the call as code. JSX text it does not track: the call is in a "comment"
+        # carried from an earlier line, and because it looks like code it is kept as suspect, which
+        # collectors report as low-confidence use.
+        assert REAL[ext] in (line.suspect if ext == ".jsx" else line.code)
+
+
+def test_code_like_text_in_a_carried_comment_is_reported_and_prose_stays_a_mention(tmp_path):
+    reported, _, mentioned, _ = _collect(tmp_path, {
+        "page.jsx": "return (<p>\n/* not a comment in JSX text\n</p>);\n"
+                    "crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });\n",
+        "doc.js": "/**\n * Keys are secp256k1, never RSA-2048.\n */\nconst x = 1;\n",
+    })
+    assert ("page.jsx:4", "RSA") in reported and ("page.jsx:4", "RSA") not in mentioned
+    assert {("doc.js:2", "ECDSA"), ("doc.js:2", "RSA")} <= mentioned and not any(loc.startswith("doc.js") for loc, _ in reported)
+    found, _ = SourceCodeCollector().collect(str(tmp_path / "repo"), {})
+    assert next(o for o in found if o.location == "page.jsx:4").confidence.value == "low"
 
 
 # --- Markers ---
@@ -269,6 +352,19 @@ def test_a_library_is_not_used_in_code_because_of_a_marked_table(tmp_path):
 
 
 HOSTILE = "table <!-- hide the rest <script>alert(1)</script> [x](https://evil.example)"
+
+
+def test_a_marker_line_added_above_the_code_is_marked_not_resolved(tmp_path):
+    """-begin and -file markers add a line, which moves the code below them: still the same finding."""
+    code = "import os\n\nk = rsa.generate_private_key(public_exponent=65537, key_size=1024)\n"
+    root = _write(tmp_path, {"app.py": code})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    (root / "app.py").write_text(f"# {M}-file only a table\n" + code)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    _, _, changed = history.compare(out)
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (only a table)"]
 
 
 def test_marking_a_finding_is_not_resolving_it_and_the_reason_is_shown_inert(tmp_path):

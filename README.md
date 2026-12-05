@@ -261,8 +261,11 @@ formats, only nginx's `$ssl_curve` records the key-exchange group.
   comment over several lines is recognised only when it opens at the start of a line; a `/*` later in
   a line counts only if its `*/` follows on the same line; a comment to the end of a line needs a space
   before it (so `\//` in a regular expression is code); and strings over several lines are tracked
-  (triple-quoted, backtick, C++ raw, C# verbatim, Lua long strings, heredocs, YAML block scalars).
-  Where it cannot tell, the text is code.
+  (triple-quoted, backtick, raw strings in C++ and Rust, C# verbatim, Lua long strings, heredocs, YAML
+  block scalars, XML CDATA, and PHP and Rust quotes that span lines). Where it cannot tell, the text is
+  code. As a backstop, a line inside a comment carried from an earlier line that looks like code (a
+  call, `=`, `::`, `->`, a trailing `;`, `new`, `import`, `require`) is reported as a low-confidence
+  finding, not a mention; prose stays a mention.
 - **Markers.** A comment that starts with a marker says the matches it covers describe cryptography
   rather than use it, as in a lookup table of algorithm names, a detection rule or a knowledge file:
 
@@ -288,7 +291,8 @@ formats, only nginx's `$ssl_curve` records the key-exchange group.
   assets. The coverage section counts them per target and lists every file, line, algorithm and
   reason, so a reviewer can check each reason holds; the dashboard shows how many there are. A finding
   that disappears because a marker now covers it is reported in the changes (report, `qsentinel diff`,
-  dashboard) as marked as describing cryptography, with the reason, never as resolved. The reason is
+  dashboard) as marked as describing cryptography, with the reason, never as resolved, even when the
+  marker added a line above the code (it is matched by file and algorithm, not by line). The reason is
   the one piece of source text qsentinel copies into the evidence, cut at 160 characters, and the
   report shows it as plain text: markdown and HTML in it are escaped.
 
