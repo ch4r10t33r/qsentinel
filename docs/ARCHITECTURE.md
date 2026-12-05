@@ -246,8 +246,9 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 - No collector queries a SIEM directly; exported search results can be read by `tls_access_logs`.
 - The passive sensor rotates its logs hourly and deletes them after `RETENTION_DAYS` (default 30), so
   it can run permanently. It was tested as a container beside live traffic, not on a mirror port.
-- Bundle shipping uses a shared-secret signature and a single HTTPS PUT. Pre-signed URLs expire,
-  so a scheduled collector needs a long-lived upload endpoint, which does not exist yet.
+- Bundle shipping uses a shared-secret signature and a single HTTPS PUT. A scheduled collector ships
+  to `qsentinel intake`, which holds one key per client; keys are a YAML file the operator protects,
+  not a secrets manager, and the intake has no rate limiting of its own.
 - The rubric's discovery level measures the systems listed in the manifest; it cannot tell whether
   the manifest lists the whole estate. Its thresholds and level wording are a first draft; profiles
   can override them per dimension, but no vertical profile ships calibrated values yet.

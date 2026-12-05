@@ -161,6 +161,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 |---|---|
 | `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
 | `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it; refuses a bundle that does not match |
+| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key) and its manifest names the same client, keeps it under `<root>/<client_id>/inbox/` and unpacks it into `<root>/<client_id>/`. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Plain HTTP only on localhost, behind a TLS proxy |
 
 ### Guidance intelligence
 
