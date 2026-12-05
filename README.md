@@ -148,6 +148,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 |---|---|
 | `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
 | `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding |
+| `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk. It is listed under "Accepted risks" (who, when, why) and in the CBOM, and left out of readiness, principal risks, the backlog and the dashboard's open counts |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
@@ -381,6 +382,7 @@ The collector makes one outbound HTTPS upload and opens nothing inbound. In an a
 ```bash
 qsentinel review runs/acme
 qsentinel decide runs/acme 3f9a2c1b7e40 reject --by "A. Reviewer" --reason "test fixture"
+qsentinel decide runs/acme 9b1e5d07c2f4 accept --by "A. Reviewer" --reason "one-off probe keys, protect no data"
 qsentinel rate runs/acme plan 2 --by "A. Reviewer" --reason "Draft plan v0.3, dated 2026-11-20"
 qsentinel cover runs/acme vpn --by "A. Reviewer" --reason "IKEv2 groups read from the gateway config"
 qsentinel assess runs/acme
@@ -390,6 +392,9 @@ qsentinel signoff runs/acme --by "A. Reviewer"
 - A proposed target is scanned only after approval, and never if it is outside the scope.
 - A finding made only by the LLM is held until a person confirms or rejects it.
 - Only a person's rejection removes a finding from the score; an agent's opinion never does.
+- `accept` is for a finding that is real but deliberately tolerated. It needs a reason, only a person can
+  record it, and it never disappears: the report lists it under "Accepted risks" and `diff` shows it as
+  accepted, not resolved.
 - Sign-off is refused while anything awaits review; re-running `assess` returns the report to draft.
 
 ### With the container image

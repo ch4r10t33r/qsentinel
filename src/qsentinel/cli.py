@@ -63,12 +63,13 @@ def main() -> None:
 
     p = sub.add_parser("review", help="list proposed targets and findings waiting for a person")
     p.add_argument("out", type=Path)
-    p = sub.add_parser("decide", help="approve or reject a proposed target or a finding")
+    p = sub.add_parser("decide", help="approve or reject a proposed target or a finding, or accept a finding's risk")
     p.add_argument("out", type=Path)
     p.add_argument("id")
-    p.add_argument("verdict", choices=["approve", "reject"])
+    p.add_argument("verdict", choices=["approve", "reject", "accept"],
+                   help="accept: the finding is real but its risk is accepted; it stays listed, apart from open work")
     p.add_argument("--by", required=True, help="who is deciding")
-    p.add_argument("--reason", default="")
+    p.add_argument("--reason", default="", help="why; required for accept")
     p = sub.add_parser("rate", help="record a reviewer's level (0-4) for a rubric dimension")
     p.add_argument("out", type=Path)
     p.add_argument("dimension")
@@ -184,9 +185,12 @@ def _dispatch(args) -> None:
         print(f"Coverage areas not examined: {', '.join(review.uncovered(args.out)) or 'none'}")
 
     elif args.command == "decide":
-        d = review.decide(args.out, args.id, args.verdict == "approve", args.by, args.reason)
+        if args.verdict == "accept":
+            d = review.accept(args.out, args.id, args.by, args.reason)
+        else:
+            d = review.decide(args.out, args.id, args.verdict == "approve", args.by, args.reason)
         follow_up = "collect" if d.subject_type == "target" else "assess"
-        print(f"recorded: {d.subject_type} {d.subject_id} {args.verdict}d by {d.by}; re-run `{follow_up}` to apply")
+        print(f"recorded: {d.subject_type} {d.subject_id} {args.verdict.removesuffix('e')}ed by {d.by}; re-run `{follow_up}` to apply")
 
     elif args.command == "rate":
         d = review.rate(args.out, args.dimension, args.level, args.by, args.reason)
@@ -239,11 +243,12 @@ def _dispatch(args) -> None:
             print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
             return
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
+              f"{len(changed['accepted'])} accepted as a risk (not resolved), "
               f"{history.marked_counts([c['reason'] for c in changed['marked']])} (not resolved), "
               f"{len(changed['unexamined'])} not re-examined (not re-scanned cleanly; not resolved), "
               f"{len(changed['changed'])} re-rated")
-        for kind, detail in (("new", None), ("resolved", "reason"), ("marked", "reason"), ("unexamined", "reason"),
-                             ("changed", "change")):
+        for kind, detail in (("new", None), ("resolved", "reason"), ("accepted", "reason"), ("marked", "reason"),
+                             ("unexamined", "reason"), ("changed", "change")):
             for item in changed[kind]:
                 print(f"  {kind:10} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))

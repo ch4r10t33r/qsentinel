@@ -45,6 +45,7 @@ class Review(str, Enum):
     NEEDS_HUMAN = "needs_human"
     CONFIRMED = "confirmed"
     FALSE_POSITIVE = "false_positive"
+    ACCEPTED = "accepted"  # real, but a person accepted the risk: listed, never counted as open work
 
 
 class Priority(str, Enum):

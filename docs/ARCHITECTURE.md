@@ -110,7 +110,7 @@ by an append-only `decisions.jsonl` recording who decided, when and why:
 | Gate | Rule |
 |---|---|
 | Target approval | An agent-proposed target is scanned only after a person approves it. Approval is refused if the target is outside the manifest scope, because scope is a contractual matter. |
-| Finding review | LLM-only findings and weak or unrecognised findings wait for a ruling. Only a person's rejection removes a finding from the score; an LLM cannot vouch for an LLM. |
+| Finding review | LLM-only findings and weak or unrecognised findings wait for a ruling. Only a person's rejection removes a finding from the score; an LLM cannot vouch for an LLM. A person may instead accept a real finding's risk (13m). |
 | Sign-off | Every report is a draft. Sign-off is refused while anything awaits review, is recorded against a hash of the report, and any re-assessment returns the report to draft. |
 
 Rulings are keyed on stable finding ids, so they survive re-scans and the same question is not
@@ -317,6 +317,19 @@ the common ones. A server holding only such a certificate refuses a ClientHello 
 the negotiated group before 3.15. Bundle keys
 must be 256 bits, so that HMAC-SHA256 keeps 128-bit security against Grover's search. Older bundles
 with shorter keys still verify, with a warning, so that earlier evidence stays readable.
+
+**13m. An accepted risk is a third ruling, neither a fix nor a false positive.**
+Some findings are real and deliberately tolerated, such as the SSH probe's own one-off key exchange.
+Approving keeps them counting against readiness; rejecting misreports them as false positives. `decide
+... accept` records a third ruling, under the rules of 10a: only a person can make it (the triage agent
+may not even propose it, and the state counts only with a named person behind it), and it needs a reason.
+An accepted finding keeps its score and stays in the inventory and CBOM with its review state; the
+report lists it under "Accepted risks" with who, when and why, and `diff` shows it as accepted, never as
+resolved. It is left out of readiness, principal risks, the executive summary's top findings, the
+backlog and the dashboard's open counts, because accepting a risk is a decision about it, not progress.
+The decision store stays as it was: `approved` is kept and an optional `verdict` is written only for an
+acceptance, with `approved` true, so older stores load unchanged and a version that predates `accept`
+reads it as a confirmed finding, which still counts, rather than as a cleared one.
 
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants

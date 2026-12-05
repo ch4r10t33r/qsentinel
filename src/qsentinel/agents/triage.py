@@ -51,7 +51,8 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
             verdicts = {v["id"]: v for v in parse_json_list(raw) if isinstance(v.get("id"), str)}
             fallback_note = "LLM gave no usable verdict; manual triage required."
 
-    allowed = {r.value for r in Review} - {Review.NONE.value}
+    # Accepting a risk is a person's call, like dismissing a finding; an agent may not even propose it.
+    allowed = {r.value for r in Review} - {Review.NONE.value, Review.ACCEPTED.value}
     for asset in queue:
         verdict = verdicts.get(asset.id)
         if not verdict or verdict.get("verdict") not in allowed:

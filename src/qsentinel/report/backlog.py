@@ -3,7 +3,8 @@
 One work item per system, fix route and owner: findings that one change fixes belong in one
 ticket, and supplier-owned findings go to that supplier. Items are ordered by their most urgent
 finding, then by route, cheapest first. Only findings that carry risk in shipped code are
-included; a finding still awaiting a person's ruling is included and labelled so.
+included; a finding still awaiting a person's ruling is included and labelled so, and one a person
+accepted as a risk is left out.
 """
 
 from __future__ import annotations
@@ -15,8 +16,8 @@ import json
 from collections import defaultdict
 
 from ..decisions import Decision
-from ..engine.scoring import dismissed
-from ..models import CryptoAsset, FixRoute, Priority, Review
+from ..engine.scoring import accepted, dismissed
+from ..models import CryptoAsset, FixRoute, Priority
 
 _PRIORITY = list(Priority)
 _ROUTE = list(FixRoute)
@@ -42,7 +43,7 @@ def unapplied(assets: list[CryptoAsset], rulings: dict[str, Decision]) -> list[s
     by_id = {a.id: a for a in assets}
     return sorted(
         fid for fid, d in rulings.items() if fid in by_id and (
-            by_id[fid].review is not (Review.CONFIRMED if d.approved else Review.FALSE_POSITIVE)
+            by_id[fid].review is not d.review
             or by_id[fid].decided_by != d.by
         )
     )
@@ -68,7 +69,7 @@ def _summary(system: str, route: FixRoute, algorithms: list[str]) -> str:
 
 
 def _actionable(a: CryptoAsset) -> bool:
-    return a.risk_score > 0 and not a.non_production and not dismissed(a)
+    return a.risk_score > 0 and not a.non_production and not dismissed(a) and not accepted(a)
 
 
 def items(assets: list[CryptoAsset]) -> list[dict]:

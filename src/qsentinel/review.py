@@ -47,6 +47,17 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
     raise ValueError(f"no proposed target or finding with id {subject_id}")
 
 
+def accept(out: Path, finding_id: str, by: str, reason: str) -> Decision:
+    """Record that a person accepts a real finding's risk. It stays listed in the report and the CBOM, apart from
+    open work. Only a finding can be accepted: a target is in scope or it is not."""
+    if not reason.strip():
+        raise ValueError("accepting a risk needs a reason: say why it is acceptable")
+    inventory = Path(out) / "inventory.json"
+    if not (inventory.exists() and any(a["id"] == finding_id for a in json.loads(inventory.read_text()))):
+        raise ValueError(f"no finding with id {finding_id}; only a finding can be accepted")
+    return DecisionStore(out).add("finding", finding_id, True, by, reason, verdict="accept")
+
+
 def unrated(out: Path) -> list[str]:
     """Reviewer-rated rubric dimensions nobody has rated yet."""
     rated = DecisionStore(out).latest("rubric")

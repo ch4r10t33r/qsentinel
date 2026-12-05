@@ -25,7 +25,7 @@ from .engine.context import apply_context
 from .engine.dependencies import expand
 from .engine.inventory import build_inventory
 from .engine.rubric import Evidence, assess_rubric
-from .engine.scoring import dismissed, readiness_score, score
+from .engine.scoring import accepted, dismissed, readiness_score, score
 from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import Manifest, Target, load_manifest
@@ -134,7 +134,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         if a.llm_derived:
             a.review, a.review_note = Review.NEEDS_HUMAN, "Found by LLM analysis only; a reviewer must confirm it."
         if ruling := rulings.get(a.id):
-            a.review = Review.CONFIRMED if ruling.approved else Review.FALSE_POSITIVE
+            a.review = ruling.review
             a.decided_by = ruling.by
             a.review_note = f"{ruling.by}, {ruling.at[:10]}: {ruling.reason}".rstrip(": ")
         a.awaiting_review = a.review is Review.NEEDS_HUMAN or (
@@ -173,14 +173,15 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
                                 for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
         "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)
                                          for d in alerted),
-        "by_priority": dict(Counter(a.priority.value for a in rated)),
+        "by_priority": dict(Counter(a.priority.value for a in rated if not accepted(a))),
+        "accepted_risks": sum(accepted(a) for a in assets),
         "needs_review": waiting,
         "tls_set_up_in_code_to_confirm": sum(a.kind is FindingKind.RUNTIME and not dismissed(a) for a in shipped),
         "coverage_gaps": sum(not c.ok for c in coverage),
         "areas_not_examined": [a.name for a in areas if not a.settled],
         "top_findings": [
             {"system": a.system, "algorithm": a.algorithm, "usage": a.usage.value, "priority": a.priority.value}
-            for a in sorted(rated, key=lambda a: -a.risk_score)[:5]
+            for a in sorted((a for a in rated if not accepted(a)), key=lambda a: -a.risk_score)[:5]
         ],
     }
     summary, ai_drafted = draft_summary(facts, llm, log)
