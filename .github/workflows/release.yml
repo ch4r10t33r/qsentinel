@@ -1,0 +1,144 @@
+name: Release
+
+# Push a tag vX.Y.Z matching __version__ in src/qsentinel/__init__.py. The workflow tests, builds the
+# Python package, standalone executables and a container image, and publishes a GitHub release.
+# PyPI publishing runs only when the repository variable PUBLISH_PYPI is "true" and PyPI trusted
+# publishing is set up for this workflow (environment "pypi").
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - id: version
+        name: Tag matches the package version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/qsentinel/__init__.py)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: uv sync
+      - run: uv run ruff check src tests
+      - run: uv run mypy
+      - run: uv run pytest -q
+
+  python:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv build
+      - name: The wheel installs and runs on its own
+        run: |
+          uv venv /tmp/w && VIRTUAL_ENV=/tmp/w uv pip install dist/*.whl
+          /tmp/w/bin/qsentinel --version
+          /tmp/w/bin/qsentinel run examples/engagement.yaml -o /tmp/run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python
+          path: dist/*
+
+  executables:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: linux-x86_64}
+          - {os: ubuntu-24.04-arm, target: linux-arm64}
+          - {os: macos-latest, target: macos-arm64}
+          - {os: windows-latest, target: windows-x86_64}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --group build
+      - name: Build
+        run: >
+          uv run pyinstaller --onefile --name qsentinel --collect-data qsentinel --copy-metadata qsentinel
+          --noconfirm packaging/entry.py
+      - name: The executable runs the example engagement
+        run: |
+          exe=dist/qsentinel; [ -f dist/qsentinel.exe ] && exe=dist/qsentinel.exe
+          "$exe" --version
+          "$exe" run examples/engagement.yaml -o run-check
+          head -1 run-check/report.md | grep -q DRAFT
+      - name: Package
+        run: |
+          name=qsentinel-${{ needs.check.outputs.version }}-${{ matrix.target }}
+          mkdir "$name" && cp dist/qsentinel* README.md "$name/"
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name" > /dev/null; else tar czf "$name.tar.gz" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-${{ matrix.target }}
+          path: qsentinel-*.*z*
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build, check and push
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          version=${{ needs.check.outputs.version }}
+          docker build -t "$image:$version" -t "$image:latest" .
+          test "$(docker run --rm --entrypoint id "$image:$version" -u)" != "0"
+          docker run --rm "$image:$version" --version
+          docker push "$image:$version" && docker push "$image:latest"
+
+  release:
+    needs: [check, python, executables, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd artifacts && sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "qsentinel ${{ needs.check.outputs.version }}" \
+            --notes "Executables for Linux, macOS and Windows, the Python package, and the image ghcr.io/${GITHUB_REPOSITORY,,}:${{ needs.check.outputs.version }}. Verify downloads against SHA256SUMS." \
+            ./*
+
+  pypi:
+    needs: [check, python]
+    if: vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

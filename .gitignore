@@ -9,3 +9,5 @@ uv.lock
 /runs/
 /engagements/
 /intel/
+build/
+*.spec

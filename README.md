@@ -1,144 +1,356 @@
 # qsentinel
 
-Scans an organisation's cryptography and produces a post-quantum (PQ) readiness assessment:
-a cryptographic inventory (CycloneDX CBOM), a prioritised list of quantum-vulnerable findings
-with harvest-now-decrypt-later exposure, and a report that states its own coverage and blind spots.
+qsentinel scans an organisation's cryptography and produces a post-quantum (PQ) readiness assessment:
 
-This is a working skeleton. The pipeline runs end to end with eight collectors;
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains every design decision and what to build next.
+- a cryptographic inventory, exported as a CycloneDX CBOM;
+- a prioritised list of quantum-vulnerable findings, with harvest-now-decrypt-later exposure and the
+  file and line, host or key where each was seen;
+- an assessment of dependencies and runtimes: which libraries bring vulnerable algorithms and which
+  version adds post-quantum ones;
+- a report that states its own coverage and blind spots, scored against the NCSC migration milestones.
 
-## Quick start
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains every design decision and the known gaps.
+
+**Contents:** [Getting started](#getting-started) · [Command reference](#command-reference) ·
+[Engagement manifest](#engagement-manifest) · [Collectors](#collectors) · [Examples](#examples) ·
+[Reading the report](#reading-the-report) · [How findings are rated](#how-findings-are-rated) ·
+[Deployment](#deployment) · [LLM use](#llm-use) · [Development and releases](#development-and-releases)
+
+---
+
+## Getting started
+
+### 1. Install
+
+Pick one. Every option gives the same `qsentinel` command.
+
+**Standalone executable** (no Python needed). Each [release](https://github.com/ch4r10t33r/qsentinel/releases)
+has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). The repository is
+private, so download with the GitHub CLI:
 
 ```bash
-uv sync
-uv run qsentinel run examples/engagement.yaml -o runs/example
+gh release download --repo ch4r10t33r/qsentinel --pattern 'qsentinel-*-linux-x86_64.tar.gz'
 ```
 
-The run directory then holds `report.md`, `inventory.json`, `cbom.json`, the raw evidence
-(`observations.jsonl`, `coverage.json`) and `run.json` (versions and hashes for audit).
+```bash
+tar xzf qsentinel-*-linux-x86_64.tar.gz && sudo mv qsentinel-*/qsentinel /usr/local/bin/
+```
 
-## Commands
+Check the download against `SHA256SUMS` in the same release. On macOS, the first run may need
+`xattr -d com.apple.quarantine qsentinel`, because the executable is not notarised.
+
+**Python package** (Python 3.11 or later), from the wheel in a release:
+
+```bash
+gh release download --repo ch4r10t33r/qsentinel --pattern 'qsentinel-*.whl'
+```
+
+```bash
+pipx install ./qsentinel-*.whl
+```
+
+Use `pipx install './qsentinel-*.whl[llm]'` for the optional LLM features ([LLM use](#llm-use)).
+
+**Container image:**
+
+```bash
+docker pull ghcr.io/ch4r10t33r/qsentinel:latest
+```
+
+**From source:**
+
+```bash
+git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && uv sync
+```
+
+Then prefix commands with `uv run`, for example `uv run qsentinel --version`.
+
+### 2. Run the example
+
+From a clone of the repository:
+
+```bash
+qsentinel run examples/engagement.yaml -o runs/example
+```
+
+Open `runs/example/report.md`. The example scans a small sample repository and its dependencies,
+and makes one TLS handshake with `example.com`.
+
+### 3. Scan your own code
+
+Write a manifest, `engagement.yaml`, naming what you are authorised to scan:
+
+```yaml
+client_id: acme
+authorized_by: "A. Owner, Head of Security"
+scope:
+  paths: [/src/acme-api]
+systems:
+  - name: acme-api
+    criticality: 4                  # 1 (low) to 5 (business-critical)
+    data_classification: confidential
+    targets:
+      - {collector: source_code, target: /src/acme-api}
+      - {collector: dependencies, target: /src/acme-api}
+```
+
+```bash
+qsentinel run engagement.yaml -o runs/acme
+```
+
+The report starts as a draft. Work through [human review](#review-and-sign-off), then sign it off.
+
+### What a run writes
+
+| File | Contents |
+|---|---|
+| `report.md` | The readiness report |
+| `inventory.json` | Every finding, with score, priority, recommendation and every place it was seen |
+| `cbom.json` | The inventory as a CycloneDX 1.6 CBOM |
+| `dependencies.json` | Cryptographic dependencies with their post-quantum status, and every supply-chain alert |
+| `observations.jsonl`, `coverage.json` | The raw evidence, and what each collector did and could not see |
+| `run.json` | Tool, knowledge-base and rubric versions, and hashes of the evidence and manifest, for audit |
+| `decisions.jsonl` | Reviewer rulings; kept across runs in the same directory |
+
+---
+
+## Command reference
+
+`<dir>` is an engagement directory. Reuse it across runs: reviewer decisions in it carry over.
+
+### Global options
+
+| Option | Effect |
+|---|---|
+| `--version` | Print the version and exit |
+| `-h`, `--help` | Help for qsentinel or for any command (`qsentinel run --help`) |
+
+### Scanning and assessing
 
 | Command | Where it runs | What it does |
 |---|---|---|
-| `qsentinel plan <manifest> -o <dir> --docs <files>` | Anywhere | Planner agent reads client documents and proposes extra targets |
-| `qsentinel collect <manifest> -o <dir>` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals |
-| `qsentinel assess <dir> [--intel <dir>]` | Anywhere | Classifies, triages, scores and writes a draft report |
-| `qsentinel run <manifest> -o <dir>` | Either | Collect, then assess |
-| `qsentinel review <dir>` | Anywhere | Lists proposed targets and findings waiting for a person |
-| `qsentinel decide <dir> <id> approve\|reject --by <name>` | Anywhere | Records a reviewer's ruling |
-| `qsentinel rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Anywhere | Records a reviewer's level for a rubric activity the scan cannot measure |
-| `qsentinel cover <dir> <area> --by <name> --reason <how>` | Anywhere | Records a manual review of a coverage area no collector reaches |
-| `qsentinel signoff <dir> --by <name>` | Anywhere | Issues the report once nothing awaits review |
-| `qsentinel intel sync -o <dir> [--propose]` | Centrally, with internet | Pulls new guidance and research; optionally drafts knowledge-base change proposals |
+| `run <manifest> -o <dir> [--intel <pack>]` | Anywhere with access to the targets | `collect`, then `assess` |
+| `collect <manifest> -o <dir> [--ship]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
+| `assess <dir> [--intel <pack>]` | Anywhere | Classifies, scores and writes the report from the evidence |
+| `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
+
+| Option | Commands | Meaning |
+|---|---|---|
+| `-o`, `--out <dir>` | `run`, `collect`, `plan` | Engagement directory to write (created if missing) |
+| `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
+| `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
+| `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
+
+### Review and sign-off
+
+| Command | What it does |
+|---|---|
+| `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
+| `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding |
+| `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
+| `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
+| `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review |
+
+### Moving evidence
+
+| Command | What it does |
+|---|---|
+| `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
+| `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it; refuses a bundle that does not match |
+
+### Guidance intelligence
+
+| Command | What it does |
+|---|---|
+| `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
+
+### Environment variables
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles |
+| `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
+| `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
+
+---
+
+## Engagement manifest
+
+One YAML file per engagement. [examples/engagement.yaml](examples/engagement.yaml) is a complete example.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `client_id` | yes | Name used in the report and CBOM |
+| `authorized_by` | yes | Who authorised the scan; printed in the report |
+| `profile` | no | `default`, `financial_services`, `telecom`, or a path to your own profile YAML (planning horizon, migration years, data lifetimes, weights) |
+| `scope.hosts`, `scope.paths` | no | Allow-list. A target outside it is reported as not scanned and never touched |
+| `systems` | yes | The systems to assess (below) |
+| `not_applicable` | no | Coverage areas the estate does not have, each with the reason, e.g. `dnssec: No signed zones` |
+| `llm` | no | `enabled` (default `false`), `provider` (`anthropic`, `bedrock`, `vertex`), `model`, `region`, `project_id` |
+
+Each system:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | | Name used throughout the report |
+| `criticality` | 3 | 1 (low) to 5 (business-critical) |
+| `data_classification` | `internal` | Looks up how long its data must stay confidential in the profile |
+| `confidentiality_years` | from profile | Overrides that lifetime |
+| `evidence_years` | 0 | Years records it signs must stay verifiable as evidence (receipts, audit logs) |
+| `owner` | `<name> team` | Who fixes its findings |
+| `vendor_managed`, `vendor` | `false`, `""` | Findings belong to a supplier and are reported once per supplier |
+| `targets` | | `{collector, target, options}` entries; see [Collectors](#collectors) |
+
+---
 
 ## Collectors
 
-| Collector | Target | What it finds | Deployed in client network? |
+| Collector | Target | What it finds | Runs in the client network? |
 |---|---|---|---|
-| `tls_endpoint` | `host:port` | Certificate and suite from one live handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
-| `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its software version; never authenticates | Yes: needs network reach |
-| `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, including the key-exchange group, weighted by connections | No: reads the client's existing sensor logs |
-| `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used, weighted by connections | No |
-| `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | Same, plus the key-exchange group where it is logged | No |
-| `cloudtrail_kms` | Directory of AWS CloudTrail log files | Which KMS keys sign, encrypt or agree keys, with which algorithms, weighted by calls | No |
-| `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only), by pattern | No |
-| `code_analyst` | Directory | Cryptography that patterns miss, by LLM; held for review | No |
-| `dependencies` | Directory | Every package and runtime declared in lockfiles (npm, pnpm, Yarn, uv, Poetry, Pipenv, Go, Cargo, Bundler, Composer, NuGet), manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `pom.xml`, Gradle, `.csproj`), runtime pins (`engines`, `.nvmrc`, `.python-version`, `.tool-versions`, `go.mod`, Dockerfile `FROM`) and CycloneDX or SPDX SBOMs, each with the line that declares it | No |
-| `socket_report` | A Socket full-scan export (`socket scan view <id> --json --stream`, or the full-scan API) | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation) | No: reads a file the client exports |
+| `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only) | No |
+| `dependencies` | Directory | Every package and runtime declared in lockfiles (npm, pnpm, Yarn, uv, Poetry, Pipenv, Go, Cargo, Bundler, Composer, NuGet), manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `pom.xml`, Gradle, `.csproj`), runtime pins (`engines`, `.nvmrc`, `.python-version`, `.tool-versions`, `go.mod`, Dockerfile `FROM`) and CycloneDX or SPDX SBOMs, each with the line declaring it | No |
+| `socket_report` | A Socket full-scan export file | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation) | No: reads a file the client exports |
+| `code_analyst` | Directory | Cryptography that patterns miss, found by the LLM and held for review | No |
+| `tls_endpoint` | `host:port` | Certificate and suite from one handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
+| `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its version; never authenticates | Yes |
+| `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, weighted by connections | No: reads existing sensor logs |
+| `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used | No |
+| `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | The same, plus the key-exchange group where it is logged | No |
+| `cloudtrail_kms` | Directory of AWS CloudTrail logs | Which KMS keys sign, encrypt or agree keys, with which algorithms | No |
 
-Log collectors read plain and gzipped files. They never copy client addresses, caller identities,
-URLs or user agents into the evidence.
+### Collector options
 
-`tls_access_logs` reads JSON lines using common field names (nginx-style `ssl_protocol`,
-`ssl_cipher`, `ssl_curve`, `host`; Envoy-style `downstream_tls_version`, `downstream_tls_cipher`;
-Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`). Rename fields with
-`options.fields`, or give `options.pattern` (a regular expression with named groups `protocol`,
-`cipher`, and optionally `host` and `group`) for text formats:
+Set under a target's `options`.
+
+| Collector | Option | Meaning |
+|---|---|---|
+| `source_code`, `dependencies` | `exclude: [dir, ...]` | Directories, relative to the target, not to read |
+| `tls_endpoint` | `probe_groups: false` | Skip the TLS 1.3 key-exchange probes (default: on) |
+| `tls_endpoint` | `timeout: <seconds>` | Connection timeout (default 5) |
+| `tls_access_logs` | `fields: {protocol: ..., cipher: ..., host: ..., group: ...}` | Rename JSON fields |
+| `tls_access_logs` | `pattern: <regex>` | For text logs: a regular expression with named groups `protocol`, `cipher`, and optionally `host` and `group` |
+
+Log collectors read plain and gzipped files and never copy client addresses, caller identities, URLs
+or user agents into the evidence. `tls_access_logs` understands nginx-style `ssl_protocol`,
+`ssl_cipher`, `ssl_curve`, `host`; Envoy-style `downstream_tls_version`, `downstream_tls_cipher`; and
+Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`. Of the common
+formats, only nginx's `$ssl_curve` records the key-exchange group.
+
+---
+
+## Examples
+
+### A repository, its dependencies and Socket alerts
 
 ```yaml
-targets:
-  - collector: tls_access_logs
-    target: /logs/haproxy
-    options: {pattern: '(?P<protocol>TLSv[\d.]+) (?P<cipher>\S+) (?P<host>\S+)$'}
+systems:
+  - name: receipts
+    criticality: 5
+    data_classification: confidential
+    evidence_years: 10              # signed receipts must stay verifiable for 10 years
+    targets:
+      - {collector: source_code, target: /src/repo/packages/receipts, options: {exclude: [vendor]}}
+      - {collector: dependencies, target: /src/repo}   # the root, so the workspace lockfile is read
+      - {collector: socket_report, target: /exports/socket-scan.ndjson}
 ```
 
-Log formats that produce these fields: nginx `$ssl_protocol $ssl_cipher $ssl_curve $host`;
-HAProxy `%sslv %sslc`; Envoy `%DOWNSTREAM_TLS_VERSION% %DOWNSTREAM_TLS_CIPHER%`. Only nginx's
-`$ssl_curve` records the key-exchange group.
+Export the Socket file with `socket scan view <scan-id> --json --stream > socket-scan.ndjson`, or
+from the full-scan API. qsentinel never calls Socket itself.
 
-## Deployment
+### Live TLS and SSH endpoints
 
-One container image runs every command.
-
-```bash
-docker build -t qsentinel:0.1.0 .
-docker run --rm -v "$PWD/engagement:/work/engagement:ro" -v "$PWD/out:/work/out" \
-  qsentinel:0.1.0 run engagement/engagement.yaml -o out
+```yaml
+scope:
+  hosts: [api.acme.example, bastion.acme.example]
+systems:
+  - name: public-api
+    targets:
+      - {collector: tls_endpoint, target: "api.acme.example:443"}
+      - {collector: ssh_endpoint, target: "bastion.acme.example:22"}
 ```
 
-On Kubernetes, the Helm chart in [deploy/helm/qsentinel](deploy/helm/qsentinel) runs the collector
-as a one-off Job, or as a CronJob when `schedule` is set. The engagement directory lives on a
-persistent volume so decisions survive between runs.
+Only hosts in `scope.hosts` are contacted. The TLS probe sends no key material.
 
-```bash
-helm install acme deploy/helm/qsentinel --set-file manifest=engagement.yaml --set schedule="0 2 * * 0"
+### Logs the client already has
+
+```yaml
+scope:
+  paths: [/logs]
+systems:
+  - name: edge
+    targets:
+      - {collector: zeek_logs, target: /logs/zeek}
+      - {collector: alb_logs, target: /logs/alb}
+      - collector: tls_access_logs
+        target: /logs/haproxy
+        options: {pattern: '(?P<protocol>TLSv[\d.]+) (?P<cipher>\S+) (?P<host>\S+)$'}
+      - {collector: cloudtrail_kms, target: /logs/cloudtrail}
 ```
 
-The pod runs unprivileged with a read-only root filesystem and no Kubernetes API access. Mount log
-volumes with `extraVolumes` / `extraVolumeMounts`, and list the mounted paths under `scope.paths`.
-
-### Getting evidence out of the client network
-
-The collector makes one outbound HTTPS upload; nothing is opened inbound.
+### Collect inside a client network, assess elsewhere
 
 ```bash
-export QSENTINEL_BUNDLE_KEY=...   # shared secret; authenticates the bundle
-export QSENTINEL_SHIP_URL=...     # e.g. a pre-signed object-store PUT URL
+export QSENTINEL_BUNDLE_KEY=...    # shared secret
+export QSENTINEL_SHIP_URL=...      # e.g. a pre-signed object-store PUT URL
 qsentinel collect engagement.yaml -o out --ship
+```
 
-# where the assessment runs:
+Where the assessment runs:
+
+```bash
 qsentinel unpack bundle.tar.gz -o engagements/acme && qsentinel assess engagements/acme
 ```
 
-`unpack` refuses a bundle whose signature or file hashes do not match. `qsentinel bundle` packs
-without uploading, for carrying a bundle out of an air-gapped network by hand.
+The collector makes one outbound HTTPS upload and opens nothing inbound. In an air-gapped network,
+`qsentinel bundle out -o bundle.tar.gz` packs without uploading.
 
-### Passive sensor
-
-For clients with no network monitoring, [deploy/sensor](deploy/sensor) runs Zeek on a host that
-receives mirrored traffic and keeps handshake metadata only: TLS, SSH and certificate logs, with
-no payload and no client addresses. The `zeek_logs` collector reads its output.
+### Review and sign-off
 
 ```bash
-cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d sensor
+qsentinel review runs/acme
+qsentinel decide runs/acme 3f9a2c1b7e40 reject --by "A. Reviewer" --reason "test fixture"
+qsentinel rate runs/acme plan 2 --by "A. Reviewer" --reason "Draft plan v0.3, dated 2026-11-20"
+qsentinel cover runs/acme vpn --by "A. Reviewer" --reason "IKEv2 groups read from the gateway config"
+qsentinel assess runs/acme
+qsentinel signoff runs/acme --by "A. Reviewer"
 ```
 
-## Onboarding a new client
-
-1. Copy [examples/engagement.yaml](examples/engagement.yaml). Fill in the authorised scope, the
-   systems, and each system's criticality and data lifetime.
-2. Pick a profile (`default`, `financial_services`, `telecom`) or point `profile:` at your own YAML.
-3. Run `collect` in each network zone, then `assess`.
-
-No code changes per client. Client output directories (`runs/`, `engagements/`, `intel/`) are git-ignored.
-
-## Human review
-
-Every report starts as a draft. `<dir>` is the engagement directory and is reused across runs, so
-rulings in its `decisions.jsonl` carry over to every later scan.
-
-```bash
-qsentinel review runs/example
-qsentinel decide runs/example <id> reject --by "A. Reviewer" --reason "test fixture"
-qsentinel assess runs/example
-qsentinel signoff runs/example --by "A. Reviewer"
-```
-
-- A proposed target is scanned only after approval, and never if it is outside the manifest scope.
-- A finding made only by an LLM is held until a person confirms or rejects it.
+- A proposed target is scanned only after approval, and never if it is outside the scope.
+- A finding made only by the LLM is held until a person confirms or rejects it.
 - Only a person's rejection removes a finding from the score; an agent's opinion never does.
-- Sign-off is refused while anything awaits review, and re-running `assess` returns the report to draft.
+- Sign-off is refused while anything awaits review; re-running `assess` returns the report to draft.
+
+### With the container image
+
+```bash
+docker run --rm -v "$PWD/engagement:/work/engagement:ro" -v "$PWD/out:/work/out" \
+  ghcr.io/ch4r10t33r/qsentinel:latest run engagement/engagement.yaml -o out
+```
+
+---
+
+## Reading the report
+
+In order: a containment section if any algorithm in use has a recorded public break; executive
+summary and readiness score; status against the NCSC milestones (2028, 2031, 2035); principal risks,
+each saying what an attacker gains; defects; quantum exposure in the system's own code; cryptographic
+dependencies; supply-chain alerts; supplier-owned exposure; tests, examples and scripts; remediation
+routes; findings awaiting review; coverage and blind spots; assumptions and scoring method; new
+guidance; and an appendix listing every location of every finding.
+
+- **References.** Each finding has a reference (F1, F2, ...) used in the tables and principal risks.
+  The appendix lists, for each, every file and line (or host or key) it was seen at, in line order,
+  with the rule and text that matched, and the id `qsentinel decide` takes.
+- **Coverage.** Fourteen areas where cryptography usually lives (TLS, PKI, SSH, application code,
+  dependencies, key management, long-lived data, VPN, code signing, identity, DNSSEC, messaging,
+  hardware keys, suppliers) are each marked examined, examined manually, not applicable, or
+  NOT EXAMINED. Source files in languages `source_code` does not read are listed as NOT READ.
+- **Rubric.** Eight activities from the NCSC migration timeline are scored 0 to 4. Four are computed
+  from the scan; the others are rated by a named reviewer with `rate`. A milestone's status is its
+  weakest activity, and an unrated activity is never credited. The rubric is data:
+  [rubric.yaml](src/qsentinel/knowledge/rubric.yaml).
+
+---
 
 ## How findings are rated
 
@@ -150,110 +362,61 @@ qsentinel signoff runs/example --by "A. Reviewer"
   containment section at the top of the report. Add one only for a published, verified result.
 - **NSA status** (flagged, interim, approved, post-quantum) follows NSA advisory PP-26-4956 and CNSA 2.0,
   by curve and key size: P-256, X25519 and RSA-2048 are flagged; P-384, P-521 and RSA-3072 are interim.
-- **AES-128 and SHA-256** score 0 unless the profile sets `cnsa_alignment: true`.
-- **Origin and owner.** Findings in a `vendor_managed` system are inherited: reported once per supplier
-  (`vendor:` in the manifest) rather than per finding. Others name the system's `owner`.
-- **Fix route**: configuration, certificate reissue, key replacement, code change or vendor. The report
-  groups findings by route, cheapest first.
-- Every critical or high finding carries one sentence on what an attacker gains if it fails.
-- **Signatures kept as evidence.** Signatures cannot be harvested, but signed records that must stand as
-  evidence (receipts, audit logs, signed documents) can be forged and backdated once the scheme falls.
-  Set `evidence_years` on such a system: its signature findings then count that lifetime, as confidential
-  data does, and are marked `evidence` in the report.
-- **Tests, examples and scripts** (recognised by directories such as `tests/`, `examples/`, `scripts/`,
-  `fixtures/` and names such as `*.test.ts` or `test_*.py`) are reported in their own section, ranked low
-  and left out of the readiness score. A `source_code` target's `options.exclude` lists directories,
-  relative to the target, not to read at all.
+- **AES-128 and SHA-256** score 0 unless the profile sets `cnsa_alignment: true`. HMAC-SHA1 is inventoried
+  but is not a defect.
+- **Harvest now, decrypt later.** Key exchange and encryption are exposed when the data's
+  confidentiality lifetime plus migration time exceeds the time to the profile's planning horizon.
+- **Signatures kept as evidence.** Signed records that must stand as evidence can be forged and
+  backdated once the scheme falls. A system's `evidence_years` counts for its signatures the way
+  confidentiality lifetime counts for encryption; such findings are marked `evidence`.
+- **Dependencies.** Packages are matched against [libraries.yaml](src/qsentinel/knowledge/libraries.yaml),
+  which records what each library or runtime brings and from which version it offers ML-KEM or
+  ML-DSA, with a source for every version. Each library's algorithms become findings, ranked no
+  higher than medium unless the dependency is direct and the system's own code uses the same
+  algorithm. The action is to upgrade to a stated version, to require it where a range or floating
+  tag also allows older releases, or to replace the library. Unresearched libraries are reported as
+  *not yet established*, never as lacking support. Runtimes contribute their default TLS key exchange.
+- **Tests, examples, scripts and development dependencies** are reported apart, ranked low, and left
+  out of the readiness score.
+- **Origin and owner.** Findings in a `vendor_managed` system are reported once per supplier. Others
+  name the system's `owner`.
+- **Fix route**: configuration, certificate reissue, key replacement, dependency upgrade, code change
+  or vendor. The report groups findings by route, cheapest first.
 
-Source files in languages `source_code` does not read (Groovy, F#, Haskell, Solidity, Vue single-file
-components and others) are counted by extension and listed in the report's coverage table as
-`NOT READ`, so a repository mostly in such a language is never mistaken for one with little cryptography.
+The report prints its scoring formula, the profile's weights and the priority bands.
 
-### Dependencies and runtimes
+---
 
-Most cryptography reaches an application through its libraries and runtime. `dependencies` records
-every declared package; the assessment matches them against
-[libraries.yaml](src/qsentinel/knowledge/libraries.yaml), a knowledge base of cryptographic libraries
-and runtimes that says what each brings and from which version it offers ML-KEM or ML-DSA, with a
-cited source for every version. The report's *Cryptographic dependencies* section gives, for each:
-the version in use, direct or transitive, the file and line declaring it, what it brings, whether a
-post-quantum version exists, and the action (upgrade to a stated version, require one where a
-floating tag or range also allows older releases, or replace). Libraries not yet researched are
-reported as *not yet established*, never as lacking support.
+## Deployment
 
-A library being present does not show its vulnerable algorithms are used. A dependency finding is
-ranked no higher than medium unless the dependency is direct and the system's own code uses the
-same algorithm. Development dependencies count as non-production.
+**Container.** One image runs every command, unprivileged. See
+[With the container image](#with-the-container-image).
 
-Point `dependencies` at the repository root for workspaces, so the root lockfile is read; without a
-lockfile only declared ranges are seen, and transitive dependencies are not. Operating-system
-packages in a base image (its OpenSSL, for example) are not read from a Dockerfile; supply an SBOM
-of the image (from Syft or Trivy) as a `dependencies` target to include them.
-
-Socket alerts appear in *Supply-chain alerts*, high and critical first, cryptographic libraries
-first; the rest are in `dependencies.json`. qsentinel reads an exported file and never calls
-Socket's API.
-
-### Where each finding was seen
-
-Every finding in the report has a reference (F1, F2, ...) used in the tables and principal risks. The
-report ends with an appendix that lists, for each finding, every location it was seen at (file and line
-for code, host or key for the other collectors), in line order, with the rule and text that matched and
-the finding id `qsentinel decide` takes. `inventory.json` holds the same list as `occurrences`, and the
-CBOM carries file and line for each occurrence.
-
-## Coverage areas
-
-The report lists thirteen areas where cryptography usually lives (TLS, PKI, SSH, application code, key
-management, long-lived data, VPN, code signing, identity, DNSSEC, messaging, hardware keys, suppliers;
-`src/qsentinel/knowledge/coverage_areas.yaml`) and whether each was examined. An area is examined when a
-collector that reaches it ran, or when a person records a manual review:
+**Kubernetes.** The Helm chart in [deploy/helm/qsentinel](deploy/helm/qsentinel) runs the collector as
+a one-off Job, or as a CronJob when `schedule` is set. The engagement directory lives on a persistent
+volume so decisions survive between runs. The pod runs unprivileged with a read-only root filesystem
+and no Kubernetes API access. Mount log volumes with `extraVolumes` and `extraVolumeMounts`, and list
+the mounted paths under `scope.paths`.
 
 ```bash
-qsentinel cover runs/example vpn --by "A. Reviewer" --reason "IKEv2 groups read from the gateway config"
+helm install acme deploy/helm/qsentinel --set-file manifest=engagement.yaml --set schedule="0 2 * * 0"
 ```
 
-Areas the client does not have go in the manifest, with the reason:
-
-```yaml
-not_applicable:
-  dnssec: No signed zones
-```
-
-The share of areas settled is the rubric's "Breadth of discovery" activity, so unexamined areas hold
-back the 2028 milestone.
-
-## Readiness rubric
-
-Every report scores eight activities from the NCSC migration timeline from 0 to 4 and gives a
-status for each NCSC date (2028, 2031, 2035). The rubric is data: `src/qsentinel/knowledge/rubric.yaml`.
-
-| Activity | For | Scored by |
-|---|---|---|
-| Discovery and assessment | 2028 | Evidence: share of manifest systems scanned with no failed target |
-| Breadth of discovery | 2028 | Evidence: share of coverage areas examined or agreed not to apply |
-| Initial migration plan | 2028 | Reviewer |
-| Supplier and infrastructure dependencies | 2028 | Reviewer |
-| Highest-priority migrations | 2031 | Evidence: share of critical systems with no harvest-exposed cryptography |
-| Infrastructure ready for post-quantum cryptography | 2031 | Reviewer |
-| Route to full migration | 2031 | Reviewer |
-| Migration of all systems | 2035 | Evidence: share of public-key findings that are post-quantum |
+**Passive sensor.** For clients with no network monitoring, [deploy/sensor](deploy/sensor) runs Zeek on
+a host receiving mirrored traffic and keeps handshake metadata only: no payload and no client
+addresses. The `zeek_logs` collector reads its output.
 
 ```bash
-qsentinel rate runs/example plan 2 --by "A. Reviewer" --reason "Draft plan v0.3, dated 2026-11-20"
-qsentinel assess runs/example
+cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d sensor
 ```
 
-- A milestone's status is its weakest activity. An activity nobody has rated shows as "not
-  evidenced" and is never credited.
-- A rating needs a reason, and evidence-scored activities cannot be set by hand.
-- Unrated activities do not block sign-off; the issued report says they were not rated.
-- The report also prints the scoring method: the formula, the profile's weights and the priority bands.
+---
 
 ## LLM use
 
-Off by default, and the tool is fully functional without it. Set `llm.enabled: true` in the manifest
-and install the extra (`uv sync --extra llm`). The LLM then:
+Off by default; every feature above works without it. Set `llm.enabled: true` in the manifest and
+install the extra (`pipx install './qsentinel-*.whl[llm]'`, or `uv sync --extra llm` from source).
+The standalone executables do not include the LLM client. The LLM then:
 
 - proposes targets from client documents (`plan`);
 - reads source code for cryptography that patterns miss, when a system lists a `code_analyst` target;
@@ -262,9 +425,11 @@ and install the extra (`uv sync --extra llm`). The LLM then:
 `code_analyst` sends source code to the model; the other agents send finding metadata (algorithm
 names, file paths, hostnames). Get the client's agreement first. Set `llm.provider` to `bedrock` or
 `vertex` (with `region`, and `project_id` for Vertex) to keep everything inside the client's own
-cloud tenant. On the Anthropic API, calls use Claude Opus 5.5 with server-side refusal fallback.
+cloud tenant. On the Anthropic API, calls use Claude Opus 5.5.
 
-## Development
+---
+
+## Development and releases
 
 ```bash
 uv sync
@@ -273,11 +438,31 @@ uv run mypy
 uv run pytest -q
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same on Python 3.11 to 3.13, lints and renders the Helm chart,
-and builds the container image.
+CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, lints and renders the Helm
+chart, and builds the container image.
 
-## Tests
+**Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,
+then tag and push:
 
 ```bash
-uv run pytest
+git tag v0.2.0 && git push origin v0.2.0
 ```
+
+The release workflow ([release.yml](.github/workflows/release.yml)) checks that the tag matches the
+version, runs the tests, and builds the wheel and sdist, the standalone executables (each one runs
+the example engagement before it is published) and the container image. It then publishes a GitHub
+release with `SHA256SUMS` and pushes the image to `ghcr.io/ch4r10t33r/qsentinel`. Publishing to PyPI
+runs only when the repository variable `PUBLISH_PYPI` is `true` and PyPI trusted publishing is set up
+for this workflow.
+
+To build locally:
+
+```bash
+uv build
+```
+
+```bash
+uv sync --group build && uv run pyinstaller --onefile --name qsentinel --collect-data qsentinel --copy-metadata qsentinel packaging/entry.py
+```
+
+Client output directories (`runs/`, `engagements/`, `intel/`) are git-ignored.

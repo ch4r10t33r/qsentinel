@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from . import bundle, intel, pipeline, review
+from . import __version__, bundle, intel, pipeline, review
 from .agents import AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .knowledge import load_kb
@@ -15,6 +15,7 @@ KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="qsentinel", description="Post-quantum readiness assessment")
+    parser.add_argument("--version", action="version", version=f"qsentinel {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("plan", help="have the planner agent propose targets from client documents")
