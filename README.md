@@ -163,6 +163,10 @@ qsentinel signoff runs/example --by "A. Reviewer"
   and left out of the readiness score. A `source_code` target's `options.exclude` lists directories,
   relative to the target, not to read at all.
 
+Source files in languages `source_code` does not read (Groovy, F#, Haskell, Solidity, Vue single-file
+components and others) are counted by extension and listed in the report's coverage table as
+`NOT READ`, so a repository mostly in such a language is never mistaken for one with little cryptography.
+
 ### Where each finding was seen
 
 Every finding in the report has a reference (F1, F2, ...) used in the tables and principal risks. The

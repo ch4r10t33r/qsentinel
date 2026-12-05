@@ -426,3 +426,20 @@ def test_a_setting_written_in_code_is_fixed_by_a_code_change(tmp_path):
     _, _, out = code_run(tmp_path, {"sso.ts": 'const ALG = "RS256";\n', "auth.yaml": "algorithm: RS256\n"})
     routes = {o["fix_route"] for o in map(json.loads, (out / "observations.jsonl").read_text().splitlines())}
     assert routes == {"code_change", "configuration"}
+
+
+def test_source_in_languages_not_read_is_reported_not_silently_skipped(tmp_path):
+    """A Groovy service with no findings must not read as a service with no cryptography."""
+    _, _, out = code_run(tmp_path, {
+        "Signer.groovy": "def sig = Signature.getInstance('SHA256withRSA')\n",
+        "Keys.groovy": "def k = 1\n", "Main.hs": "main = pure ()\n",
+        "app.py": "x = 1\n", "logo.png": "", "README.md": "RSA\n",
+    })
+    report = (out / "report.md").read_text()
+    assert "NOT READ: 3 source file(s)" in report and ".groovy (2), .hs (1)" in report
+    assert ".png" not in report and ".md (" not in report  # only source code counts as unread
+
+
+def test_a_fully_read_repository_reports_nothing_unread(tmp_path):
+    _, _, out = code_run(tmp_path, {"app.py": "x = 1\n"})
+    assert "NOT READ" not in (out / "report.md").read_text()

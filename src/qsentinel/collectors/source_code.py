@@ -18,6 +18,7 @@ import base64
 import binascii
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,16 @@ CODE = {".py", ".java", ".kt", ".kts", ".scala", ".go", ".c", ".h", ".cc", ".cpp
 CONFIG = {".yaml", ".yml", ".json", ".toml", ".conf", ".cnf", ".cfg", ".ini", ".tf", ".tfvars", ".hcl",
           ".properties", ".xml", ".plist", ".gradle"}
 CERTIFICATES = {".pem", ".crt", ".cer", ".pub", ".key"}
+# Source code this collector does not read. Counted and reported, so a repository mostly in one of
+# these languages is not mistaken for one with little cryptography.
+UNREAD_SOURCE = {
+    ".groovy", ".gvy", ".fs", ".fsx", ".fsi", ".vb", ".vbs", ".bas", ".hs", ".lhs", ".ml", ".mli", ".clj",
+    ".cljs", ".cljc", ".edn", ".r", ".jl", ".sol", ".vy", ".nim", ".cr", ".zig", ".d", ".v", ".sv", ".vhd",
+    ".vhdl", ".scm", ".rkt", ".lisp", ".lsp", ".el", ".pas", ".pp", ".f", ".f90", ".f95", ".cob", ".cbl",
+    ".abap", ".cls", ".trigger", ".apex", ".elm", ".purs", ".hx", ".odin", ".gleam", ".jsl", ".tcl", ".awk",
+    ".asm", ".s", ".wat", ".move", ".cairo", ".ada", ".adb", ".ads", ".pl6", ".raku", ".nix", ".coffee",
+    ".vue", ".svelte", ".astro",
+}
 CONFIG_NAMES = {"sshd_config", "ssh_config", "Dockerfile", "Caddyfile", "haproxy.cfg", "openssl.cnf"}
 CONFIG_SUFFIX_NAMES = (".Caddyfile", ".dockerfile", "Dockerfile")
 SKIP_DIRS = {".git", "node_modules", "vendor", ".venv", "venv", "dist", "build", "__pycache__", ".terraform"}
@@ -262,7 +273,9 @@ def is_non_production(relative: Path) -> bool:
         bool(NON_PRODUCTION_FILE.search(relative.name))
 
 
-def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset()) -> Iterator[Path]:
+def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset(),
+                      unread: Counter[str] | None = None) -> Iterator[Path]:
+    """Files to scan. Source files in languages it does not read are counted in ``unread``, by extension."""
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a directory")
     for dirpath, dirnames, filenames in os.walk(root):
@@ -273,6 +286,8 @@ def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset()) -> Ite
             if path.suffix in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
                     or path.name.endswith(CONFIG_SUFFIX_NAMES):
                 yield path
+            elif unread is not None and path.suffix.lower() in UNREAD_SOURCE:
+                unread[path.suffix.lower()] += 1
 
 
 @register
@@ -286,7 +301,8 @@ class SourceCodeCollector(Collector):
         exclude = frozenset(Path(p) for p in options.get("exclude", []))
         out: list[Observation] = []
         skipped = unreadable = 0
-        for path in iter_source_files(root, exclude):
+        unread: Counter[str] = Counter()
+        for path in iter_source_files(root, exclude, unread):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
                 continue
@@ -316,6 +332,12 @@ class SourceCodeCollector(Collector):
             "Dependencies are not resolved: cryptography inside third-party libraries is not attributed.",
             "Tests, examples and scripts are recognised by path and file name; other non-production code is not.",
         ]
+        if unread:
+            listed = ", ".join(f"{ext} ({n})" for ext, n in sorted(unread.items(), key=lambda kv: (-kv[1], kv[0])))
+            limitations.append(
+                f"NOT READ: {sum(unread.values())} source file(s) in languages this collector does not read: {listed}. "
+                "Cryptography in them is not in this report; review them by hand or with another tool."
+            )
         if exclude:
             limitations.append(f"Excluded by the manifest: {', '.join(sorted(map(str, exclude)))}.")
         if skipped:

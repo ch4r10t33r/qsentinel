@@ -245,6 +245,7 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   assumed to be Ed25519 (low confidence unless the file names an Edwards curve), and non-production
   code is recognised by path only. Languages without rules (for example Kotlin-specific libraries, Elixir,
   Swift CryptoKit) are scanned only for names common to all, such as JWT algorithms and curve names.
+  Languages it does not read at all are counted and reported as not read, never skipped silently.
 - No dependency graph yet, so migration-blocker analysis (HSM, vendor, library chains) is absent.
 - Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
 - The CBOM is not yet validated against the CycloneDX schema.
