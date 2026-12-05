@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -60,14 +62,16 @@ class AgentLog:
     def __init__(self, path: Path):
         self.path = path
 
-    def record(self, agent: str, model: str, prompt: str, output: str) -> None:
-        entry = {
+    def record(self, agent: str, model: str, prompt: str, output: str, cached: bool = False) -> None:
+        entry: dict[str, str | bool] = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
             "model": model,
             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
             "output": output,
         }
+        if cached:
+            entry["cached"] = True  # reused from an earlier run, not a new model call
         with self.path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
@@ -82,6 +86,31 @@ class Logged:
         output = self._llm.complete(system, prompt)
         self._log.record(self._agent, self.model, prompt, output)
         return output
+
+
+NO_CACHE_ENV = "QSENTINEL_NO_AGENT_CACHE"  # set to bypass the cache and ask the model afresh
+
+
+def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: str, kb_version: str = "",
+                    usable: Callable[[str], bool] = bool) -> str:
+    """Ask the model, or reuse its earlier answer to exactly the same question.
+
+    Keyed by agent, model, knowledge-base version, system prompt and input, so any change asks
+    afresh. Kept beside the agent log in the engagement directory, never shared between clients.
+    A failed call raises and an unusable answer is not stored, so errors are never replayed.
+    """
+    key = hashlib.sha256(json.dumps([agent, llm.model, kb_version, system, prompt]).encode()).hexdigest()
+    path = log.path.parent / "agent_cache" / f"{key}.json"
+    if not os.environ.get(NO_CACHE_ENV) and path.exists():
+        output = json.loads(path.read_text())["output"]
+        log.record(agent, llm.model, prompt, output, cached=True)
+        return output
+    output = llm.complete(system, prompt)
+    log.record(agent, llm.model, prompt, output)
+    if usable(output):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"agent": agent, "model": llm.model, "kb_version": kb_version, "output": output}))
+    return output
 
 
 def parse_json_list(raw: str) -> list[dict]:

@@ -1,0 +1,14 @@
+# Used by CI to install the chart on a throwaway kind cluster: it scans qsentinel's own installed
+# source inside the image, so the Job needs no network access and no mounted volumes.
+client_id: helm-ci
+profile: default
+authorized_by: "CI: qsentinel's own image"
+scope:
+  paths: [/usr/local/lib/python3.12/site-packages/qsentinel]
+systems:
+  - name: qsentinel
+    criticality: 1
+    data_classification: internal
+    targets:
+      - {collector: source_code, target: /usr/local/lib/python3.12/site-packages/qsentinel}
+      - {collector: dependencies, target: /usr/local/lib/python3.12/site-packages/qsentinel}

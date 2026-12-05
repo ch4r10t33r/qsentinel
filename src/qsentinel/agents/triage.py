@@ -12,7 +12,7 @@ import json
 from ..engine.inventory import classify
 from ..knowledge import KnowledgeBase
 from ..models import Confidence, CryptoAsset, Exposure, Review
-from . import LLM, AgentLog, parse_json_list
+from . import LLM, AgentLog, cached_complete, parse_json_list
 
 SYSTEM = """You triage findings from a cryptographic discovery scan.
 For each finding decide whether it is a real use of cryptography in the system.
@@ -42,11 +42,10 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
             ],
         })
         try:
-            raw = llm.complete(SYSTEM, prompt)
+            raw = cached_complete(llm, log, "triage", SYSTEM, prompt, kb.version, lambda r: bool(parse_json_list(r)))
         except Exception as exc:  # an LLM outage must not sink the assessment
             fallback_note = f"LLM triage failed ({exc}); manual triage required."
         else:
-            log.record("triage", llm.model, prompt, raw)
             verdicts = {v["id"]: v for v in parse_json_list(raw) if isinstance(v.get("id"), str)}
             fallback_note = "LLM gave no usable verdict; manual triage required."
 

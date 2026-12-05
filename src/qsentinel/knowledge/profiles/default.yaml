@@ -20,3 +20,9 @@ milestones:
   - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
   - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}
   - {year: "2035", source: UK NCSC, target: Complete migration to post-quantum cryptography}
+
+# Per-vertical calibration of the readiness rubric (knowledge/rubric.yaml), by dimension id. Evidence-scored
+# dimensions take 4 ascending `thresholds`; reviewer-rated ones take all 5 `levels`. None here: the rubric applies.
+# rubric:
+#   discovery: {thresholds: [0.5, 0.75, 0.9, 1.0]}
+rubric: {}

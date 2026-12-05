@@ -2,16 +2,23 @@
 # it was examined: automatically (a listed collector ran on it), manually (`qsentinel cover`), or
 # not at all. An area the client does not have is declared under `not_applicable` in the manifest.
 # A finding-free report is only as good as this list.
+#
+# split_by_exposure: true -> the area is examined separately for external (internet-facing) and
+# internal hops, as `<id>.external` and `<id>.internal`. A collector run counts for the hop its target
+# or system declares as `exposure` in the manifest; with none declared it counts for neither.
 areas:
   - id: tls
+    split_by_exposure: true
     name: TLS in transit
     includes: Internet-facing services, internal APIs, databases, message brokers, CDN-to-origin hops
     covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs]
   - id: pki
+    split_by_exposure: true
     name: Certificates and certificate authorities
     includes: Web PKI, internal CAs, mutual TLS in service meshes, Kubernetes certificates
     covered_by: [tls_endpoint, zeek_logs]
   - id: ssh
+    split_by_exposure: true
     name: SSH
     includes: Host keys, user keys, SSH certificate authorities, KexAlgorithms overrides
     covered_by: [ssh_endpoint, zeek_logs]
@@ -26,11 +33,11 @@ areas:
   - id: key_management
     name: Key management
     includes: Cloud KMS keys, HSMs, envelope encryption and key wrapping
-    covered_by: [cloudtrail_kms]
+    covered_by: [cloudtrail_kms, azure_activity_logs, gcp_audit_logs]
   - id: data_at_rest
     name: Long-lived encrypted data
     includes: Archives and backups encrypted or wrapped under public keys
-    covered_by: [cloudtrail_kms]
+    covered_by: [cloudtrail_kms, azure_activity_logs, gcp_audit_logs]
   - id: vpn
     name: VPN and remote access
     includes: IPsec and IKEv2 groups, WireGuard, remote-access gateways

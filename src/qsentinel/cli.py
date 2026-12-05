@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 
 from . import __version__, bundle, intel, pipeline, review
-from .agents import AgentLog, AnthropicLLM
+from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
+from .intel import proposals
 from .knowledge import load_kb
 
 KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
@@ -44,6 +45,10 @@ def main() -> None:
     p.add_argument("out", type=Path, help="engagement directory written by `collect`")
     for name in ("run", "assess"):
         sub.choices[name].add_argument("--intel", type=Path, help="intel pack directory from `intel sync`")
+        sub.choices[name].add_argument(
+            "--no-cache", action="store_true",
+            help=f"ask the triage and narrative agents afresh instead of reusing earlier answers (or set {NO_CACHE_ENV})",
+        )
 
     p = sub.add_parser("review", help="list proposed targets and findings waiting for a person")
     p.add_argument("out", type=Path)
@@ -73,6 +78,17 @@ def main() -> None:
     p.add_argument("-o", "--out", type=Path, required=True)
     p.add_argument("--propose", action="store_true", help="have the analyst agent propose knowledge-base changes")
     p.add_argument("--model", default="claude-opus-5-5")
+    p = intel_sub.add_parser("proposals", help="list knowledge-base proposals and their status")
+    p.add_argument("out", type=Path, help="intel pack directory")
+    p = intel_sub.add_parser("show", help="show one knowledge-base proposal in full")
+    p.add_argument("out", type=Path)
+    p.add_argument("id")
+    p = intel_sub.add_parser("decide", help="accept (into the pack's knowledge-base overlay) or reject a proposal")
+    p.add_argument("out", type=Path)
+    p.add_argument("id")
+    p.add_argument("verdict", choices=["accept", "reject"])
+    p.add_argument("--by", required=True, help="who is deciding")
+    p.add_argument("--reason", default="")
 
     args = parser.parse_args()
     try:
@@ -82,15 +98,33 @@ def main() -> None:
 
 
 def _dispatch(args) -> None:
-    if args.command == "intel":
+    if args.command == "intel" and args.intel_command == "proposals":
+        for p in proposals.load(args.out):
+            decided = f" by {p['decided_by']} {p['decided_at'][:10]}" if p["status"] != "pending" else ""
+            print(f"{p['id']}  {p['status']}{decided}  {p['change_type']}: {p['detail']}")
+        print(f"show one with: qsentinel intel show {args.out} <id>")
+
+    elif args.command == "intel" and args.intel_command == "show":
+        found = [p for p in proposals.load(args.out) if p["id"] == args.id]
+        if not found:
+            raise ValueError(f"no knowledge-base proposal {args.id} in {args.out}")
+        print(json.dumps(found[0], indent=2))
+
+    elif args.command == "intel" and args.intel_command == "decide":
+        decision = proposals.decide(args.out, args.id, args.verdict == "accept", args.by, args.reason)
+        print(f"recorded: proposal {decision['id']} {args.verdict}ed by {decision['by']}"
+              + ("; added to the pack's knowledge-base overlay, used by `assess --intel`" if decision["applied"]
+                 else "; no change applied" + (" (apply it by hand)" if decision["accepted"] else "")))
+
+    elif args.command == "intel":
         for source, status in intel.sync(args.out).items():
             print(f"{source}: {status}")
         if args.propose:
-            proposals = propose_updates(
+            found = propose_updates(
                 intel.load(args.out), load_kb(), AnthropicLLM(args.model), AgentLog(args.out / "agent_log.jsonl")
             )
-            (args.out / "kb_proposals.json").write_text(json.dumps(proposals, indent=2))
-            print(f"{len(proposals)} proposed knowledge-base change(s) written for review")
+            proposals.merge(args.out, found)
+            print(f"{len(found)} proposed knowledge-base change(s); review with: qsentinel intel proposals {args.out}")
 
     elif args.command == "plan":
         for p in pipeline.plan(args.manifest, args.out, args.docs):
@@ -151,6 +185,8 @@ def _dispatch(args) -> None:
             bundle.ship(packed, url)
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
+            if args.no_cache:
+                os.environ[NO_CACHE_ENV] = "1"
             print(f"report: {pipeline.assess(args.out, args.intel)}")
 
 

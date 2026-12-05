@@ -43,6 +43,20 @@ jobs:
           helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml > /dev/null
           helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml --set schedule="0 2 * * 0" \
             | grep -q "kind: CronJob"
+      - name: Build the image for the cluster
+        run: docker build -t qsentinel:ci .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: qsentinel
+      - name: Install on a kind cluster and run the Job to completion
+        run: |
+          kind load docker-image qsentinel:ci --name qsentinel
+          helm install t deploy/helm/qsentinel --set-file manifest=deploy/helm/ci-engagement.yaml \
+            --set image.repository=qsentinel --set image.tag=ci --set image.pullPolicy=Never \
+            --wait --wait-for-jobs --timeout 5m
+          kubectl logs job/t-qsentinel | tee job.log
+          test "$(kubectl get job t-qsentinel -o jsonpath='{.status.succeeded}')" = "1"
+          grep -q "observation(s)" job.log
 
   image:
     runs-on: ubuntu-latest

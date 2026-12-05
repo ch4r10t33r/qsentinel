@@ -13,6 +13,11 @@ redef LogAscii::use_json = T;
 # Mirror ports and container interfaces often deliver packets with offloaded checksums.
 redef ignore_checksums = T;
 
+# Close each log every hour and rename it ssl.<opened>.log (and so on), so the sensor can run
+# permanently: the expire service in docker-compose.yml deletes renamed files past the retention
+# period, and the zeek_logs collector reads the renamed files alongside the open ones.
+redef Log::default_rotation_interval = 1 hr;
+
 event zeek_init() &priority=-10
 	{
 	# Copy the ids first: disabling a stream while iterating the table is not safe.

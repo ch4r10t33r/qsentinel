@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 
 from ..engine.rubric import MAX_LEVEL, milestone_status
-from ..engine.scoring import BANDS, EXPOSURE_CAP, EXPOSURE_WEIGHT, dismissed
+from ..engine.scoring import (
+    BANDS,
+    EXPOSURE_CAP,
+    EXPOSURE_WEIGHT,
+    PREVALENCE_MAX,
+    PREVALENCE_SATURATION,
+    dismissed,
+)
 from ..knowledge import KnowledgeBase, Profile, Rubric
 from ..models import (
     AreaStatus,
@@ -88,7 +96,9 @@ def _milestones(profile: Profile, rubric: Rubric, rows: list[dict]) -> list[str]
         "A milestone is only as far along as its weakest activity, and an activity with no score is not credited.",
         _table(["Year", "Source", "Target", "Status"],
                [[m["year"], m["source"], m["target"], milestone_status(rows, m["year"])] for m in profile.milestones]),
-        f"Each activity is scored 0-{MAX_LEVEL} against rubric {rubric.version}, based on [{rubric.source}]({rubric.url}).",
+        f"Each activity is scored 0-{MAX_LEVEL} against rubric {rubric.version}, based on [{rubric.source}]({rubric.url})."
+        + (f" Profile `{profile.name}` sets its own thresholds or level wording for: {', '.join(sorted(profile.rubric))}."
+           if profile.rubric else ""),
         _table(["For", "Activity", "Level", "Scored by", "Evidence", "To reach the next level"],
                [[r["milestone"], r["name"], "not scored" if r["level"] is None else f"{r['level']}/{MAX_LEVEL}",
                  r["scored_by"], r["evidence"], r["next"]] for r in rows]),
@@ -339,10 +349,18 @@ def _method(profile: Profile) -> list[str]:
         "- Dependencies are matched against a knowledge base of cryptographic libraries and runtimes. Each brings "
         "the algorithms it offers into the inventory; until the system's own code is seen using the same algorithm, "
         "such a finding is ranked no higher than medium.\n"
-        "- Readiness score = 100 minus the average finding score. It is an average, so read it with the findings "
-        "tables: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
+        f"- Findings observed in use are scaled by traffic: x (1 + {PREVALENCE_MAX} x log10(connections) / "
+        f"{math.log10(PREVALENCE_SATURATION):.0f}), at most x {1 + PREVALENCE_MAX}, from {PREVALENCE_SATURATION:,} "
+        "connections, and at most 100. Priority caps apply after it, so traffic alone never makes quantum "
+        "exposure critical.\n"
+        "- Readiness score = 100 minus the average finding score, each finding weighted by its system's "
+        "criticality (1-5): sum(criticality x score) / sum(criticality). It is an average, so read it with the "
+        "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed is left out.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
-        "reviewer, who must give the evidence. Thresholds and level definitions are in the rubric file.",
+        "reviewer, who must give the evidence. Thresholds and level definitions are in the rubric file, unless the "
+        "profile overrides them. The report cannot be signed off while any reviewer-rated activity is unrated.\n"
+        "- Areas listed with internet-facing and internal rows are examined per hop: a scan counts only for the "
+        "exposure the manifest declares for its target or system, and for neither if none is declared.",
     ]
 
 

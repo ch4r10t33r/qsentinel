@@ -36,9 +36,11 @@ def register(cls: type[Collector]) -> type[Collector]:
 
 from . import (  # noqa: E402,F401  (built-in collectors)
     alb_logs,
+    azure_activity_logs,
     cloudtrail_kms,
     code_analyst,
     dependencies,
+    gcp_audit_logs,
     socket_report,
     source_code,
     ssh_endpoint,

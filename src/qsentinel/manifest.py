@@ -8,11 +8,14 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+Hop = Literal["external", "internal"]
+
 
 class Target(BaseModel):
     collector: str
     target: str
     options: dict = {}
+    exposure: Hop | None = None  # overrides the system's, e.g. an internal API of a public system
 
 
 class System(BaseModel):
@@ -28,6 +31,9 @@ class System(BaseModel):
     vendor_managed: bool = False
     vendor: str = ""  # who owns fixes when vendor_managed
     owner: str = ""  # who owns fixes otherwise; defaults to "<name> team"
+    # Which hops its targets sit on: internet-facing ("external") or not. Coverage areas split by
+    # exposure count a scan only for the hop declared here or on the target.
+    exposure: Hop | None = None
     targets: list[Target] = []
 
     @property

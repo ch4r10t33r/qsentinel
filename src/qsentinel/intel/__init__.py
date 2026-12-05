@@ -22,12 +22,33 @@ from defusedxml import ElementTree
 
 from ..models import IntelItem
 
-RELEVANT = re.compile(
-    r"post[- ]quantum|quantum[- ](safe|resistant|secure|computing|threat)|\bPQC\b|crypto[- ]?agil"
-    r"|ML-KEM|ML-DSA|SLH-DSA|FN-DSA|HQC|Kyber|Dilithium|FIPS 20[3-6]|CNSA|harvest now"
-    r"|lattice|isogen|hash-based signature|key encapsulation|cryptanalysis",
+# Terms that mean post-quantum on their own, and terms that only support it (lattices and
+# cryptanalysis are also about homomorphic encryption, zero knowledge and classical attacks).
+STRONG = re.compile(
+    r"\bpost[- ]?quantum\b|\bquantum[- ](?:safe|resistant|secure|proof|threat|attack|computers?)\b|\bPQC\b|\bCRQC\b"
+    r"|\bML-KEM|\bML-DSA|\bSLH-DSA|\bFN-DSA|\bHQC\b|\bKyber|\bDilithium|\bSPHINCS|\bFIPS[- ]20[3-6]\b"
+    r"|\bCNSA 2\.0|\bharvest[- ]now|\bShor'?s algorithm|\bcrypto(?:graphic)?[- ]?agil",
     re.IGNORECASE,
 )
+SUPPORTING = re.compile(
+    r"\blattice|\bisogen|\bhash-based signature|\bkey encapsulation|\bKEMs?\b|\bcryptanalys"
+    r"|\bhybrid key (?:exchange|establishment)|\bquantum computing\b",
+    re.IGNORECASE,
+)
+# Standards-body feeds mix guidance with group housekeeping; these titles are never guidance.
+ADMINISTRATIVE = re.compile(
+    r"\b(?:interim|agenda|minutes|bluesheets?|proceedings|slides|session requests?|milestones?|chairs?|secretar(?:y|ies)"
+    r"|mailing list|charter|BOF|virtual meeting|meeting (?:materials|request|notes))\b|\bIETF \d+\b",
+    re.IGNORECASE,
+)
+
+
+def relevance(title: str, summary: str) -> float:
+    """Score an item: a post-quantum term in the title counts most, supporting terms only add to it."""
+    return (3 * bool(STRONG.search(title)) + 2 * bool(STRONG.search(summary))
+            + 1 * bool(SUPPORTING.search(title)) + 0.5 * bool(SUPPORTING.search(summary)))
+
+
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -42,8 +63,13 @@ def _text(node, *names: str) -> str:
     return ""
 
 
-def parse_feed(xml_text: str, source: str) -> list[IntelItem]:
-    """Parse RSS or Atom and keep only items relevant to post-quantum migration."""
+def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administrative: bool = False) -> list[IntelItem]:
+    """Parse RSS or Atom and keep only items relevant to post-quantum migration.
+
+    The default ``min_score`` keeps an item with a post-quantum term anywhere; supporting terms
+    alone never pass. A research feed sets 3: the title must name a post-quantum term, or a
+    supporting term that the summary confirms is post-quantum.
+    """
     items = []
     for node in ElementTree.fromstring(xml_text).iter():
         if node.tag.rsplit("}", 1)[-1] not in ("item", "entry"):
@@ -52,7 +78,9 @@ def parse_feed(xml_text: str, source: str) -> list[IntelItem]:
         summary = html.unescape(_TAG.sub(" ", html.unescape(_text(node, "description", "summary", "content"))))
         summary = " ".join(summary.split())[:500]
         url = _text(node, "link", "id")
-        if url and RELEVANT.search(f"{title} {summary}"):
+        if drop_administrative and ADMINISTRATIVE.search(title):
+            continue
+        if url and relevance(title, summary) >= min_score:
             items.append(IntelItem(
                 source=source, title=title, url=url,
                 published=_text(node, "pubDate", "updated", "published", "date"), summary=summary,
@@ -109,7 +137,7 @@ def _fetch(src: dict) -> list[IntelItem]:
         text = response.read().decode("utf-8", errors="replace")
     if src.get("kind", "feed") == "html":
         return parse_links(text, src["name"], src["url"], src["link_pattern"])
-    return parse_feed(text, src["name"])
+    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False))
 
 
 def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:

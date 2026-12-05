@@ -129,9 +129,9 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 
 | Command | Where it runs | What it does |
 |---|---|---|
-| `run <manifest> -o <dir> [--intel <pack>]` | Anywhere with access to the targets | `collect`, then `assess` |
+| `run <manifest> -o <dir> [--intel <pack>] [--no-cache]` | Anywhere with access to the targets | `collect`, then `assess` |
 | `collect <manifest> -o <dir> [--ship]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
-| `assess <dir> [--intel <pack>]` | Anywhere | Classifies, scores and writes the report from the evidence |
+| `assess <dir> [--intel <pack>] [--no-cache]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
 | Option | Commands | Meaning |
@@ -149,7 +149,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
-| `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review |
+| `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
 
 ### Moving evidence
 
@@ -163,6 +163,9 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | Command | What it does |
 |---|---|
 | `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
+| `intel proposals <pack>` | Lists the analyst's knowledge-base proposals and whether each is accepted, rejected or open |
+| `intel show <pack> <id>` | Prints one proposal in full, with the change it would make |
+| `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited |
 
 ### Environment variables
 
@@ -171,6 +174,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles |
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
+| `QSENTINEL_NO_AGENT_CACHE` | `assess`, `run` | Set to `1` to ask the triage and narrative agents afresh, like `--no-cache` |
 
 ---
 
@@ -199,6 +203,7 @@ Each system:
 | `evidence_years` | 0 | Years records it signs must stay verifiable as evidence (receipts, audit logs) |
 | `owner` | `<name> team` | Who fixes its findings |
 | `vendor_managed`, `vendor` | `false`, `""` | Findings belong to a supplier and are reported once per supplier |
+| `exposure` (system or target) | none | `external` or `internal`: which hop a TLS, certificate or SSH scan counts for in coverage. A target given as an IP address is inferred; a hostname with neither declared counts for no hop |
 | `targets` | | `{collector, target, options}` entries; see [Collectors](#collectors) |
 
 ---
@@ -217,6 +222,8 @@ Each system:
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used | No |
 | `tls_access_logs` | Directory of nginx, HAProxy, Envoy or CDN access logs | The same, plus the key-exchange group where it is logged | No |
 | `cloudtrail_kms` | Directory of AWS CloudTrail logs | Which KMS keys sign, encrypt or agree keys, with which algorithms | No |
+| `azure_activity_logs` | Directory of Azure Key Vault `AuditEvent` resource logs | The same for Key Vault keys: key type, size and curve, and how often each key signs or encrypts | No |
+| `gcp_audit_logs` | Directory of Google Cloud Audit Logs for Cloud KMS | The same for Cloud KMS keys, including post-quantum ones (ML-DSA, SLH-DSA, ML-KEM) | No |
 
 ### Collector options
 
@@ -407,8 +414,11 @@ a host receiving mirrored traffic and keeps handshake metadata only: no payload 
 addresses. The `zeek_logs` collector reads its output.
 
 ```bash
-cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d sensor
+cd deploy/sensor && CAPTURE_INTERFACE=eth1 docker compose up -d
 ```
+
+Zeek closes its logs every hour, and an `expire` service deletes closed logs older than
+`RETENTION_DAYS` (default 30), so the sensor can run permanently. Collect at least once per retention period.
 
 ---
 

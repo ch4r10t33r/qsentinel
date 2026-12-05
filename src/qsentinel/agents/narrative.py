@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import LLM, AgentLog
+from . import LLM, AgentLog, cached_complete
 
 SYSTEM = """You write the executive summary of a post-quantum readiness assessment for a board audience.
 Use only the facts in the JSON you are given. Do not add numbers, systems, dates or claims
@@ -17,11 +17,11 @@ def draft_summary(facts: dict, llm: LLM | None, log: AgentLog) -> tuple[str, boo
     if llm is not None:
         prompt = json.dumps(facts)
         try:
-            text = llm.complete(SYSTEM, prompt).strip()
+            # The facts are the whole input, so the summary is reused only while they are unchanged.
+            text = cached_complete(llm, log, "narrative", SYSTEM, prompt, usable=lambda t: bool(t.strip())).strip()
         except Exception:
             text = ""
         if text:
-            log.record("narrative", llm.model, prompt, text)
             return text, True
 
     p = facts["by_priority"]

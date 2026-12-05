@@ -78,6 +78,13 @@ class KnowledgeBase:
         return self._bits.get(_key(raw))
 
 
+class DimensionOverride(BaseModel):
+    """A profile's replacement for one rubric dimension's thresholds or level wording."""
+
+    thresholds: list[float] = []
+    levels: list[str] = []
+
+
 class Profile(BaseModel):
     name: str
     description: str = ""
@@ -89,6 +96,8 @@ class Profile(BaseModel):
     # Whether the client must meet CNSA 2.0. Only then do AES-128 and SHA-256 count as findings:
     # Grover's algorithm does not make them a migration priority on its own.
     cnsa_alignment: bool = False
+    # Per-vertical calibration of the readiness rubric, keyed by dimension id.
+    rubric: dict[str, DimensionOverride] = {}
 
 
 class Dimension(BaseModel):
@@ -115,6 +124,16 @@ class CoverageArea(BaseModel):
     name: str
     includes: str
     covered_by: list[str] = []  # collectors whose successful run counts as covering the area
+    # Examined separately for internet-facing and internal hops: one external scan says nothing inside.
+    split_by_exposure: bool = False
+
+    @property
+    def ids(self) -> list[str]:
+        """The ids coverage is recorded against: the area itself, or one per hop."""
+        return [f"{self.id}.{e}" for e in EXPOSURES] if self.split_by_exposure else [self.id]
+
+
+EXPOSURES = ("external", "internal")
 
 
 def load_coverage_areas() -> list[CoverageArea]:
@@ -122,8 +141,28 @@ def load_coverage_areas() -> list[CoverageArea]:
     return [CoverageArea(**a) for a in yaml.safe_load(text)["areas"]]
 
 
-def load_rubric() -> Rubric:
-    return Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
+def load_rubric(profile: Profile | None = None) -> Rubric:
+    """The rubric, with any thresholds or level wording the profile overrides."""
+    rubric = Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
+    if profile is None:
+        return rubric
+    dimensions = {d.id: d for d in rubric.dimensions}
+    for dim_id, o in profile.rubric.items():
+        if dim_id not in dimensions:
+            raise ValueError(f"profile {profile.name} overrides unknown rubric dimension {dim_id}")
+        d = dimensions[dim_id]
+        if o.thresholds:
+            if d.scored_by != "evidence" or len(o.thresholds) != len(d.thresholds) \
+                    or o.thresholds != sorted(o.thresholds) or not 0 < o.thresholds[0] <= o.thresholds[-1] <= 1:
+                raise ValueError(f"{dim_id}: thresholds must be {len(d.thresholds)} ascending shares in (0, 1], "
+                                 "and only evidence-scored dimensions have them")
+            d.thresholds = o.thresholds
+        if o.levels:
+            if d.scored_by != "reviewer" or len(o.levels) != len(d.levels):
+                raise ValueError(f"{dim_id}: levels must give all {len(d.levels)} levels, "
+                                 "and only reviewer-rated dimensions have them")
+            d.levels = o.levels
+    return rubric
 
 
 class Provided(BaseModel):

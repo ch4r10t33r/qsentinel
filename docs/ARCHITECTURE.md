@@ -230,48 +230,63 @@ All profile numbers are planning assumptions to calibrate with real engagements.
 
 ## Known gaps in the skeleton
 
-- The TLS probe shows the server's own group preference. A client that sends a key share for another
-  supported group may get that group instead; sensor logs show what real clients negotiate.
-- The SSH collector lists what the server offers, not what each client negotiates, and cannot see RSA
-  host-key sizes without authenticating.
-- Coverage areas are coarse: TLS covers internal and external hops alike, so one internet-facing
-  scan marks the area examined. Record internal hops separately until areas can be split per target.
-- Log collectors are tested on hand-written samples in the documented formats, except
-  `zeek_logs`, which has also been run on real Zeek output. Azure and GCP audit logs are not parsed.
+- The TLS probe offers each known group alone to list every group a server accepts, and records the
+  server's preference separately. Groups the probe does not know are not tried; sensor logs show what
+  real clients negotiate.
+- The SSH collector lists what the server offers, not what each client negotiates. It reads host keys
+  and RSA sizes from the key-exchange reply without authenticating, but only from servers that offer
+  elliptic-curve key exchange; host-key certificates are listed by name only.
+- TLS, certificate and SSH coverage is recorded per hop, from the `exposure` the manifest declares for
+  each target or system, or from an IP-address target itself. A hostname with no declared exposure
+  counts for neither hop, and a target cannot yet be declared as seeing both (e.g. a span-port sensor).
+- Log collectors are tested on hand-written samples in the documented formats, except `zeek_logs`,
+  which has also been run on real Zeek output. The Azure Key Vault and Cloud KMS collectors have not
+  been run on real tenant exports; where sign or decrypt calls do not log the algorithm they rely on
+  finding the key's details in another record of the same export.
 - No collector queries a SIEM directly; exported search results can be read by `tls_access_logs`.
-- The passive sensor does not rotate or expire its logs, so it suits a time-boxed capture, not a
-  permanent install. It was tested as a container beside live traffic, not on a mirror port.
+- The passive sensor rotates its logs hourly and deletes them after `RETENTION_DAYS` (default 30), so
+  it can run permanently. It was tested as a container beside live traffic, not on a mirror port.
 - Bundle shipping uses a shared-secret signature and a single HTTPS PUT. Pre-signed URLs expire,
   so a scheduled collector needs a long-lived upload endpoint, which does not exist yet.
 - The rubric's discovery level measures the systems listed in the manifest; it cannot tell whether
-  the manifest lists the whole estate. Its level thresholds (25/50/75/100%) and level wording are a
-  first draft to calibrate with clients, and profiles cannot yet override them per vertical.
-- Unrated rubric activities do not block sign-off, and the readiness score is still a plain average.
-- Connection counts are shown in the report but do not yet change the risk score.
-- The Helm chart has not been linted or installed on a cluster (Helm was not available where this
-  was built).
-- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter. It does not
-  resolve dependencies, so cryptography inside libraries is not attributed. Node's `sign(null, ...)` is
-  assumed to be Ed25519 (low confidence unless the file names an Edwards curve), and non-production
-  code is recognised by path only. Languages without rules (for example Kotlin-specific libraries, Elixir,
-  Swift CryptoKit) are scanned only for names common to all, such as JWT algorithms and curve names.
-  Languages it does not read at all are counted and reported as not read, never skipped silently.
+  the manifest lists the whole estate. Its thresholds and level wording are a first draft; profiles
+  can override them per dimension, but no vertical profile ships calibrated values yet.
+- Sign-off is refused while any reviewer-rated rubric activity is unrated; evidence-scored activities
+  with nothing to measure do not block it. Readiness is weighted by system criticality.
+- Connection counts raise the risk of findings observed in use by at most 15% (log-scaled, saturating
+  at a million), a first-draft calibration; they never lift a finding past its priority cap.
+- The Helm chart is linted, rendered and installed on a kind cluster in CI, where its Job runs to
+  completion; it has not been run on a production cluster or with the log-volume mounts.
+- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter. Node's
+  `sign(null, ...)` is assumed to be Ed25519 (low confidence unless the file names an Edwards curve),
+  and non-production code is recognised by path only. Languages without rules (for example
+  Kotlin-specific libraries, Elixir, Swift CryptoKit) are scanned only for names common to all, such as
+  JWT algorithms and curve names. Languages it does not read at all are counted and reported as not
+  read, never skipped silently.
 - Dependencies are matched by name and version only: there is no call graph, so whether a transitive
   library's algorithms are reached is not known. About 35 libraries in the knowledge base still have no
   researched post-quantum version, and whether Node's TLS offers hybrid key exchange by default is not
-  confirmed. Operating-system packages are read only from an SBOM.
+  confirmed. Operating-system packages are read only from an SBOM. Bun monorepos are split per
+  workspace; npm, pnpm and Yarn monorepos are not, so a workspace scanned alone sees only its declared
+  ranges. `bun.lockb` needs `bun` installed, and its indirect dev-only packages are not told apart.
 - Socket exports are parsed from the documented full-scan schema; alert types are shown as Socket names them.
-- Feed relevance filtering is by keyword and noisy for research and IETF administrative feeds.
-- The CBOM is not yet validated against the CycloneDX schema.
+- Feed relevance is a weighted, word-boundary term score with IETF housekeeping excluded per source;
+  the terms and thresholds are tuned on hand-made items, not measured on real feed history.
+- The CBOM is validated against the CycloneDX 1.6 JSON schema in tests; meaning beyond the schema
+  (such as how key size is expressed) is not checked.
 - The Claude adapter is written to the documented SDK but has not been exercised against the API
   on any of the three providers; agent behaviour is tested with a stand-in model only.
-- The code analyst sends one file per call with no cross-file context, so it will miss algorithm
-  choices that are only clear from another file.
+- The code analyst sends each file with up to 8,000 characters of definitions from the same-repository
+  files it imports or names, withholding values that look like secrets; helper function bodies, Go
+  package imports and choices further away are not followed.
 - Review is a CLI over files. A team needs a web queue with evidence beside each item, roles
   (who may approve scope vs. findings vs. sign-off) and authenticated identities; today `--by` is
   whatever the operator types.
-- Each `assess` re-runs the triage and narrative agents; their output is not cached.
-- Knowledge-base proposals from the intel analyst are still reviewed outside the tool (as a pull request).
+- Triage and narrative answers are cached per engagement (`--no-cache` to bypass); the code analyst
+  and planner are not cached.
+- Knowledge-base proposals are reviewed with `qsentinel intel proposals|show|decide`. Accepted changes
+  go into an overlay in the intel pack, which `assess --intel` applies under a marked KB version; the
+  packaged knowledge base still changes only by a reviewed edit, and milestone changes are applied by hand.
 
 ## How to proceed
 

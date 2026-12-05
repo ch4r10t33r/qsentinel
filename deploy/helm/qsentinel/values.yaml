@@ -1,7 +1,11 @@
 image:
-  repository: qsentinel   # push the image to a registry the cluster can pull from
+  repository: ghcr.io/ch4r10t33r/qsentinel   # the released image; private, so the cluster needs a pull secret
   tag: "0.1.0"
   pullPolicy: IfNotPresent
+
+# Secrets for pulling the image, e.g. [{name: ghcr}] made with
+#   kubectl create secret docker-registry ghcr --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>
+imagePullSecrets: []
 
 # Empty: run once as a Job. A cron expression (e.g. "0 2 * * 0"): run on that schedule.
 schedule: ""

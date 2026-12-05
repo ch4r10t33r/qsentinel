@@ -4,6 +4,9 @@ Sends one ClientHello listing groups but carrying no key shares. A TLS 1.3 serve
 answer with a HelloRetryRequest naming the group it wants (RFC 8446, section 4.1.4), or refuse.
 No key material is sent or derived and the connection is closed after the first reply, so the
 probe works for post-quantum groups whatever the local TLS library supports.
+
+``probe`` with many groups shows the server's own preference. A server that honours a client's
+key share may settle on another group it supports, so ``accepted_groups`` offers each group alone.
 """
 
 from __future__ import annotations
@@ -139,3 +142,10 @@ def probe(host: str, port: int, groups: list[int], timeout: float = 5.0) -> Prob
         if length > _MAX_RECORD:
             raise ProbeError("oversized TLS record")
         return parse_reply(record_type, _recv_exact(sock, length))
+
+
+def accepted_groups(host: str, port: int, groups: list[int], timeout: float = 5.0) -> list[int]:
+    """Every group in ``groups`` the server accepts, offering each alone: one handshake per group.
+
+    A server supporting the only group offered must ask for it; otherwise it refuses."""
+    return [g for g in groups if probe(host, port, [g], timeout).selected == g]

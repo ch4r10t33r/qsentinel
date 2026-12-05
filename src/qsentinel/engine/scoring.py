@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
 
 from ..knowledge import Profile
 from ..manifest import Manifest, System
-from ..models import CryptoAsset, Exposure, FindingKind, Priority, Review, Usage
+from ..models import Confidence, CryptoAsset, Exposure, FindingKind, Priority, Review, Usage
 from .impact import attacker_gain
 
 EXPOSURE_WEIGHT = {
@@ -30,6 +31,19 @@ UNCONFIRMED_DEPENDENCY_CAP = Priority.MEDIUM
 # Usages whose compromise exposes recorded traffic. Unknown usage is treated as the worse case.
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION, Usage.UNKNOWN}
 _SEVERITY = list(Priority)  # most severe first
+# Traffic seen using a finding raises its score by up to this share: a key exchange carrying a million
+# connections matters more than one seen once. Log-scaled, so it reaches the maximum at 10^6
+# connections and never outweighs exposure, criticality or urgency. Priority caps still apply after it.
+PREVALENCE_MAX = 0.15
+PREVALENCE_SATURATION = 1_000_000
+
+
+def prevalence(asset: CryptoAsset) -> float:
+    """1.0 unless the finding was observed in use; then 1 + PREVALENCE_MAX x log10(connections) / 6."""
+    if asset.confidence is not Confidence.HIGH or asset.observation_count <= 1:
+        return 1.0
+    share = min(1.0, math.log10(asset.observation_count) / math.log10(PREVALENCE_SATURATION))
+    return 1 + PREVALENCE_MAX * share
 
 
 def exposure_weight(exposure: Exposure, profile: Profile) -> float:
@@ -84,11 +98,11 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
             urgency = 1.0  # the time left is zero
 
         w = profile.weights
-        asset.risk_score = round(
+        asset.risk_score = round(min(
+            100.0,
             100 * exposure_weight(asset.exposure, profile)
-            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency),
-            1,
-        )
+            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency) * prevalence(asset),
+        ), 1)
         capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
         asset.priority = band(asset.risk_score, capped)
         if asset.package is not None and not asset.used_in_code and \
@@ -104,12 +118,16 @@ def dismissed(asset: CryptoAsset) -> bool:
     return asset.review is Review.FALSE_POSITIVE and bool(asset.decided_by)
 
 
-def readiness_score(assets: list[CryptoAsset]) -> int | None:
+def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 
+    100 minus the average finding score, each weighted by its system's criticality (1-5): a finding
+    in a core system moves readiness five times as much as one in a peripheral system.
     Non-production findings are left out: a test fixture neither lowers nor raises readiness.
     """
+    criticality = {s.name: s.criticality for s in manifest.systems}
     assets = [a for a in assets if not dismissed(a) and not a.non_production]
     if not assets:
         return None
-    return round(100 - sum(a.risk_score for a in assets) / len(assets))
+    weights = [criticality[a.system] for a in assets]
+    return round(100 - sum(w * a.risk_score for w, a in zip(weights, assets, strict=True)) / sum(weights))

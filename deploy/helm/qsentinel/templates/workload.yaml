@@ -30,6 +30,9 @@ template:
     restartPolicy: Never
     # The collector never talks to the Kubernetes API.
     automountServiceAccountToken: false
+    {{- with .Values.imagePullSecrets }}
+    imagePullSecrets: {{ toJson . }}
+    {{- end }}
     securityContext:
       runAsNonRoot: true
       runAsUser: 10001

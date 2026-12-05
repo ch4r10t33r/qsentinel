@@ -23,6 +23,7 @@ systems:
     data_classification: confidential
     vendor_managed: true
     vendor: Example Hosting Ltd    # findings here are reported once, against this supplier
+    exposure: external             # internet-facing; scans here count for external TLS, not internal
     targets:
       - {collector: tls_endpoint, target: "example.com:443"}
       - {collector: tls_endpoint, target: "not-in-scope.example.org:443"}

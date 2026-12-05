@@ -77,8 +77,11 @@ def uncovered(out: Path) -> list[str]:
 
 
 def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
-    """Record that a person examined an area no collector reaches, e.g. code signing by interview."""
-    areas = {a.id for a in load_coverage_areas()}
+    """Record that a person examined an area no collector reaches, e.g. code signing by interview.
+
+    For an area split by exposure, `tls.internal` records one hop and `tls` records every hop.
+    """
+    areas = {i for a in load_coverage_areas() for i in {a.id, *a.ids}}
     if area_id not in areas:
         raise ValueError(f"unknown area {area_id} (known: {', '.join(sorted(areas))})")
     if not reason.strip():
@@ -87,11 +90,19 @@ def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
 
 
 def signoff(out: Path, by: str) -> None:
-    """Issue the report. Refused while any finding still awaits review."""
+    """Issue the report. Refused while any finding awaits review or any reviewer-rated activity is unrated.
+
+    Both are read from the last assessment, so a ruling or rating recorded since needs `assess` re-run:
+    the issued report must be the one that shows it.
+    """
     out = Path(out)
-    waiting = json.loads((out / "run.json").read_text())["pending_reviews"]
-    if waiting:
+    run = json.loads((out / "run.json").read_text())
+    if waiting := run["pending_reviews"]:
         raise ValueError(f"{waiting} finding(s) still await review; resolve them and re-run assess first")
+    unscored = [f"{r['id']} ({r['name']})" for r in run["rubric"] if r["scored_by"] == "reviewer" and r["level"] is None]
+    if unscored:
+        raise ValueError(f"rubric activities not rated: {', '.join(unscored)}. Rate each with `qsentinel rate` "
+                         "and re-run assess first")
     report = out / "report.md"
     _, body = report.read_text().split("\n", 1)
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by)

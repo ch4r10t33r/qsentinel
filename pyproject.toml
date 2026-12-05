@@ -24,7 +24,7 @@ llm = ["anthropic"]
 qsentinel = "qsentinel.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "types-PyYAML"]
+dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "types-PyYAML", "jsonschema>=4.26.0"]
 build = ["pyinstaller>=6.10"]
 
 [build-system]

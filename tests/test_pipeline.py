@@ -165,6 +165,8 @@ def test_report_cannot_be_issued_while_findings_await_review(tmp_path):
         review.signoff(out, "Asha Rao")
 
     review.decide(out, assets[("RSA", "signature")]["id"], approved=True, by="Asha Rao")
+    for dimension in review.unrated(out):  # unrated activities also block sign-off (tests/test_scoring_gaps.py)
+        review.rate(out, dimension, 1, "Asha Rao", "rated for this test")
     pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)
     review.signoff(out, "Asha Rao")
     assert (out / "report.md").read_text().startswith("> **ISSUED** Signed off by Asha Rao")

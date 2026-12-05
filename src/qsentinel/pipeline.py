@@ -26,6 +26,7 @@ from .engine.dependencies import expand
 from .engine.inventory import build_inventory
 from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import dismissed, readiness_score, score
+from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
@@ -104,7 +105,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     bundle = (out / "observations.jsonl").read_text()
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
     coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text())]
-    kb, profile = load_kb(), load_profile(manifest.profile)
+    kb, profile = with_overlay(load_kb(), intel_dir), load_profile(manifest.profile)
     llm = llm or make_llm(manifest)
     log = AgentLog(out / "agent_log.jsonl")
 
@@ -140,11 +141,11 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         d.finding_ids = [a.id for a in mine]
         d.used_in_code = any(a.used_in_code for a in mine)
     alerted = [x for x in declared if x.package.alerts]
-    readiness = readiness_score(assets)
+    readiness = readiness_score(assets, manifest)
     shipped = [a for a in assets if not a.non_production]
     decisions = DecisionStore(out)
     areas = area_statuses(load_coverage_areas(), coverage, manifest, decisions.latest("area"))
-    rubric = load_rubric()
+    rubric = load_rubric(profile)
     rubric_rows = assess_rubric(rubric, Evidence(shipped, coverage, manifest, areas), decisions.latest("rubric"))
 
     facts = {
@@ -186,6 +187,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "areas": [a.model_dump() for a in areas],
         "profile": profile.name,
         "rubric_version": rubric.version,
+        "rubric_overrides": sorted(profile.rubric),
         "rubric": rubric_rows,
         "llm_model": llm.model if llm else None,
         "intel_items": len(items),
