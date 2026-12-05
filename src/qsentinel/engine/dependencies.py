@@ -52,9 +52,10 @@ def merge(observations: list[Observation]) -> list[Declared]:
 
 def status(lib: Library, version: str | None) -> tuple[str, str]:
     """(status, action) for one library at one version."""
-    if lib.pq_native:
-        return "post_quantum", f"Post-quantum library ({', '.join(lib.pq_native)}); no change needed."
     pq = lib.pq
+    if lib.pq_native and not (pq and pq.from_ and not at_least(version, pq.from_)):
+        return "post_quantum", f"Post-quantum library ({', '.join(lib.pq_native)}); no change needed."
+    # An earlier or unpinned version of a post-quantum library is advised like any other below.
     if pq is None or (not pq.none and pq.from_ is None):
         if lib.ecosystem == "runtime":
             return "unknown", f"The {lib.name} version alone does not decide its post-quantum support. {lib.notes}".strip()
@@ -94,7 +95,8 @@ def expand(observations: list[Observation], libraries: Libraries) -> tuple[list[
         provided = [(x.algorithm, x.usage, x.bits) for x in lib.provides]
         if lib.ecosystem == "runtime" and tls_hybrid:
             provided = [("X25519MLKEM768", Usage.KEY_EXCHANGE, None)]  # the runtime's default TLS key exchange
-        provided += [(a, Usage.UNKNOWN, None) for a in lib.pq_native]
+        if state == "post_quantum":  # an earlier version may offer only drafts such as Kyber
+            provided += [(a, Usage.UNKNOWN, None) for a in lib.pq_native]
         route = FixRoute.CODE_CHANGE if state == "no_support" else FixRoute.DEPENDENCY_UPGRADE
         for algorithm, usage, bits in provided:
             for location in d.locations:

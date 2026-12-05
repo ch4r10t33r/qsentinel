@@ -64,6 +64,19 @@ def test_the_action_depends_on_whether_the_version_in_use_has_post_quantum_algor
     assert found["status"] == state and advice in found["action"]
 
 
+@pytest.mark.parametrize("version,state,advice,has_ml_kem", [
+    ("v1.3.7", "upgrade", "Upgrade CIRCL to v1.5.0 or later", False),
+    ("v1.5.0", "post_quantum", "no change needed", True),
+])
+def test_a_post_quantum_library_counts_only_from_the_version_that_implements_the_standards(
+        tmp_path, version, state, advice, has_ml_kem):
+    """CIRCL before v1.4.0 offers only the Kyber draft: calling it post-quantum would hide a needed upgrade."""
+    out = dep_run(tmp_path, {"go.mod": f"module x\n\ngo 1.24\n\nrequire github.com/cloudflare/circl {version}\n"})
+    found = deps(out)["github.com/cloudflare/circl"]
+    assert found["status"] == state and advice in found["action"]
+    assert ("ML-KEM" in {a["algorithm"] for a in assets(out)}) is has_ml_kem
+
+
 def test_unresearched_libraries_are_unknown_never_reported_as_lacking_support(tmp_path):
     """Saying a library has no post-quantum version, without a source, would send a client to replace it needlessly."""
     out = dep_run(tmp_path, {"requirements.txt": "pyopenssl==26.5.1\n"})

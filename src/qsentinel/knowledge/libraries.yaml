@@ -49,9 +49,12 @@ libraries:
     packages: [go]
     provides: [{algorithm: X25519, usage: key_exchange}]
     pq: {from: "1.24", algorithms: [ML-KEM, X25519MLKEM768], tls_default_from: "1.24"}
-    sources: [https://go.dev/doc/go1.24]
+    sources: [https://go.dev/doc/go1.24, https://go.dev/doc/go1.27]
     verified: true
-    notes: "crypto/mlkem; crypto/tls offers X25519MLKEM768 by default when CurvePreferences is unset. ML-DSA (crypto/mldsa) is reported for 1.27, not confirmed."
+    notes: >-
+      crypto/mlkem; crypto/tls offers X25519MLKEM768 by default when CurvePreferences is unset.
+      Go 1.27 adds crypto/mldsa (FIPS 204), ML-DSA keys and signatures in crypto/x509, and ML-DSA
+      signatures in TLS 1.3; ML-DSA is not in algorithms because it needs 1.27, not 1.24.
   - name: Java (OpenJDK)
     ecosystem: runtime
     packages: [java]
@@ -363,7 +366,7 @@ libraries:
     provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
     pq: null
     verified: false
-    notes: "ML-DSA signing methods (Go 1.27+) are merged on main (golang-jwt/jwt#561) but not in any release as of v5.4.0."
+    notes: "ML-DSA signing methods (needing Go 1.27, which adds crypto/mldsa) are merged on main (golang-jwt/jwt#561) but not in any release as of v5.4.0."
   # Java
   - name: JJWT
     ecosystem: maven
