@@ -221,10 +221,11 @@ def _dispatch(args) -> None:
             print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
             return
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
+              f"{len(changed['unexamined'])} not re-examined (target not scanned; not resolved), "
               f"{len(changed['changed'])} re-rated")
-        for kind, detail in (("new", None), ("resolved", "reason"), ("changed", "change")):
+        for kind, detail in (("new", None), ("resolved", "reason"), ("unexamined", "reason"), ("changed", "change")):
             for item in changed[kind]:
-                print(f"  {kind:8} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
+                print(f"  {kind:10} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
 
     elif args.command == "signoff":

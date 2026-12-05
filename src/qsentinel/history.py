@@ -1,50 +1,78 @@
 """Keeps every assessment, so change between them can be shown.
 
 ``assess`` overwrites ``inventory.json`` and ``run.json``. Each assessment is also copied to
-``history/<run id>/``; an assessment identical to the previous one is not kept twice. Changes are
-computed on the stable finding ids, so a finding keeps its identity across re-scans.
+``history/<run id>/`` with the ``coverage.json`` it was made from; an assessment identical to the
+previous one is not kept twice. Changes are computed on the stable finding ids, so a finding keeps its
+identity across re-scans.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import warnings
 from pathlib import Path
 
 from .engine.scoring import dismissed
-from .models import CryptoAsset
+from .models import Coverage, CryptoAsset
 
 HISTORY = "history"
-FILES = ("inventory.json", "run.json")
+REQUIRED = ("inventory.json", "run.json")
+FILES = (*REQUIRED, "coverage.json")  # snapshots from before coverage was kept lack the last
+RUN_ID = re.compile(r"^\d{8}T\d{6}Z(-\d{3})?$")
 
 
 def _run_id(generated: str) -> str:
     """2026-12-05T10:15:00+00:00 -> 20261205T101500Z: sorts in time order and is safe as a directory name."""
+    if not generated.endswith("+00:00"):
+        raise ValueError(f"run time {generated} is not UTC; history names would not sort in time order")
     return generated.replace("+00:00", "Z").replace("-", "").replace(":", "")
 
 
 def _comparable(run: dict) -> dict:
-    return {k: v for k, v in run.items() if k != "generated"}
+    # The baseline is derived from history, so leaving it out keeps a re-run of unchanged evidence identical.
+    return {k: v for k, v in run.items() if k not in ("generated", "baseline")}
 
 
 def runs(out: Path) -> list[Path]:
-    """Snapshots, oldest first."""
+    """Snapshots, oldest first. Anything else under history/ is ignored, an incomplete snapshot with a warning."""
     root = Path(out) / HISTORY
-    return sorted(p for p in root.iterdir() if p.is_dir()) if root.exists() else []
+    if not root.exists():
+        return []
+    found = []
+    for p in sorted(root.iterdir()):
+        if not (p.is_dir() and RUN_ID.match(p.name)):
+            continue
+        if missing := [n for n in REQUIRED if not (p / n).is_file()]:
+            warnings.warn(f"skipping {p}: incomplete snapshot, no {', '.join(missing)}", stacklevel=2)
+            continue
+        found.append(p)
+    return found
 
 
-def _same(snapshot_dir: Path, run: dict, inventory: str) -> bool:
-    return ((snapshot_dir / "inventory.json").read_text() == inventory
-            and _comparable(json.loads((snapshot_dir / "run.json").read_text())) == _comparable(run))
+def _read(snapshot_dir: Path, name: str):
+    try:
+        return json.loads((snapshot_dir / name).read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read {snapshot_dir / name} ({exc}); repair or remove {snapshot_dir}") from exc
 
 
-def baseline(out: Path, run: dict, inventory: str) -> Path | None:
+def _same(snapshot_dir: Path, run: dict, inventory: str, coverage: str) -> bool:
+    if not (snapshot_dir / "coverage.json").is_file():
+        return False
+    return (_read(snapshot_dir, "inventory.json") == json.loads(inventory)
+            and _read(snapshot_dir, "coverage.json") == json.loads(coverage)
+            and _comparable(_read(snapshot_dir, "run.json")) == _comparable(run))
+
+
+def baseline(out: Path, run: dict, inventory: str, coverage: str) -> Path | None:
     """The assessment to report change against: the latest one that differs from this one.
 
     Re-assessing unchanged evidence therefore reproduces the earlier report, change section included.
     """
     found = runs(out)
-    if found and _same(found[-1], run, inventory):
+    if found and _same(found[-1], run, inventory, coverage):
         found = found[:-1]
     return found[-1] if found else None
 
@@ -54,23 +82,32 @@ def snapshot(out: Path) -> Path | None:
     out = Path(out)
     run = json.loads((out / "run.json").read_text())
     found = runs(out)
-    if found and _same(found[-1], run, (out / "inventory.json").read_text()):
+    if found and _same(found[-1], run, (out / "inventory.json").read_text(), (out / "coverage.json").read_text()):
         return None
     base = _run_id(run["generated"])
     dest, n = out / HISTORY / base, 1
     while dest.exists():  # two assessments in the same second
         n += 1
         dest = out / HISTORY / f"{base}-{n:03d}"  # zero-padded so names sort in time order
-    dest.mkdir(parents=True)
+    # Built aside and renamed into place, so an interrupted copy never looks like a snapshot.
+    partial = out / HISTORY / f".partial-{dest.name}"
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
     for name in FILES:
-        shutil.copy(out / name, dest / name)
+        shutil.copy(out / name, partial / name)
+    partial.rename(dest)
     return dest
 
 
-def load(snapshot_dir: Path) -> tuple[dict, list[CryptoAsset]]:
-    run = json.loads((snapshot_dir / "run.json").read_text())
-    assets = [CryptoAsset(**a) for a in json.loads((snapshot_dir / "inventory.json").read_text())]
-    return run, assets
+def load(snapshot_dir: Path) -> tuple[dict, list[CryptoAsset], list[Coverage] | None]:
+    """Run record, findings and coverage; coverage is None for snapshots taken before it was kept."""
+    try:
+        assets = [CryptoAsset(**a) for a in _read(snapshot_dir, "inventory.json")]
+        coverage = ([Coverage(**c) for c in _read(snapshot_dir, "coverage.json")]
+                    if (snapshot_dir / "coverage.json").is_file() else None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{snapshot_dir} is not a readable snapshot ({exc}); repair or remove it") from exc
+    return _read(snapshot_dir, "run.json"), assets, coverage
 
 
 def resolve(out: Path, name: str | None, offset: int) -> Path:
@@ -91,26 +128,67 @@ def _live(assets: list[CryptoAsset]) -> dict[str, CryptoAsset]:
     return {a.id: a for a in assets if not a.non_production and not dismissed(a)}
 
 
-def changes(before: list[CryptoAsset], after: list[CryptoAsset]) -> dict[str, list[dict]]:
-    """New, resolved and re-rated findings between two assessments."""
+def _identity(a: CryptoAsset) -> tuple:
+    """What a finding is, apart from whether it is in shipped code (which changes its id)."""
+    package = f"{a.package.ecosystem}:{a.package.name}@{a.package.version}" if a.package else None
+    return a.system, a.algorithm, a.usage, a.key_bits, a.protocol, package
+
+
+def _unscanned(a: CryptoAsset, coverage: list[Coverage]) -> list[str]:
+    """Targets the finding was seen on that the later assessment did not scan, with the same collectors, cleanly."""
+    if not a.occurrences:
+        return ["unknown target"]
+    gaps = []
+    for target in sorted({o.target for o in a.occurrences}):
+        records = [c for c in coverage
+                   if c.system == a.system and c.target == target and c.collector in a.discovery_methods]
+        if not records or not all(c.ok for c in records):
+            gaps.append(target)
+    return gaps
+
+
+def changes(before: list[CryptoAsset], after: list[CryptoAsset],
+            coverage: list[Coverage] | None) -> dict[str, list[dict]]:
+    """New, resolved, not re-examined and re-rated findings between two assessments.
+
+    ``coverage`` is the later assessment's. A finding that is gone counts as resolved only if the
+    later assessment scanned every target it was seen on: a failed scan is not a fix. With no
+    coverage recorded, nothing that is gone can be called resolved.
+    """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
+    moved = {_identity(a) for a in after if a.non_production}
 
     def row(a: CryptoAsset, **extra) -> dict:
         return {"id": a.id, "system": a.system, "algorithm": a.algorithm, "usage": a.usage.value,
-                "priority": a.priority.value, "exposure": a.exposure.value, "location": a.locations[0], **extra}
+                "priority": a.priority.value, "exposure": a.exposure.value,
+                "location": next(iter(a.locations), ""), **extra}
+
+    resolved, unexamined = [], []
+    for fid in sorted(old.keys() - new.keys()):
+        a = old[fid]
+        if fid in dismissed_now:
+            resolved.append(row(a, reason="dismissed by a reviewer"))
+        elif _identity(a) in moved:
+            resolved.append(row(a, reason="moved to test or example code"))
+        elif coverage is None:
+            unexamined.append(row(a, reason="not re-examined (coverage of the later assessment not recorded)"))
+        elif gaps := _unscanned(a, coverage):
+            unexamined.append(row(a, reason=f"not re-examined (target not scanned: {', '.join(gaps)})"))
+        else:
+            resolved.append(row(a, reason="no longer observed"))
 
     changed = []
     for fid in sorted(old.keys() & new.keys()):
         a, b = old[fid], new[fid]
-        moved = [f"{field} {getattr(a, field).value} -> {getattr(b, field).value}"
-                 for field in ("priority", "exposure") if getattr(a, field) != getattr(b, field)]
-        if moved:
-            changed.append(row(b, change="; ".join(moved)))
+        shifts = [f"{field} {getattr(a, field).value} -> {getattr(b, field).value}"
+                  for field in ("priority", "exposure") if getattr(a, field) != getattr(b, field)]
+        if shifts:
+            changed.append(row(b, change="; ".join(shifts)))
     return {
         "new": [row(new[i]) for i in sorted(new.keys() - old.keys())],
-        "resolved": [row(old[i], reason="dismissed by a reviewer" if i in dismissed_now else "no longer observed")
-                     for i in sorted(old.keys() - new.keys())],
+        "resolved": resolved,
+        "unexamined": unexamined,
         "changed": changed,
     }
 
@@ -119,7 +197,11 @@ def compare(out: Path, frm: str | None = None, to: str | None = None) -> tuple[s
     """Changes between two recorded assessments: by default the previous and the latest."""
     to_dir = resolve(out, to, -1)
     from_dir = resolve(out, frm, -2) if frm or to is None else _before(out, to_dir)
-    return from_dir.name, to_dir.name, changes(load(from_dir)[1], load(to_dir)[1])
+    found = runs(out)
+    if found.index(from_dir) >= found.index(to_dir):
+        raise ValueError(f"--from {from_dir.name} must be an earlier assessment than --to {to_dir.name}")
+    _, after, coverage = load(to_dir)
+    return from_dir.name, to_dir.name, changes(load(from_dir)[1], after, coverage)
 
 
 def _before(out: Path, snapshot_dir: Path) -> Path:

@@ -322,13 +322,19 @@ def _changes(changes: dict | None) -> list[str]:
     if changes is None:
         return []
     new, resolved, changed = changes["new"], changes["resolved"], changes["changed"]
-    head = (f"## Changes since the previous assessment\n\nCompared with the assessment of {changes['since'][:10]}: "
-            f"{len(new)} new, {len(resolved)} resolved, {len(changed)} re-rated. Tests, examples and scripts are "
-            "left out. List every change with `qsentinel diff <dir>`.")
-    if not (new or resolved or changed):
+    unexamined = changes["unexamined"]
+    gap = (f", {len(unexamined)} not re-examined because their target was not scanned this time (not counted as "
+           "resolved)" if unexamined else "")
+    head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
+            f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
+            f"resolved{gap}, {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            "with `qsentinel diff <dir>`.")
+    if not (new or resolved or unexamined or changed):
         return [head]
     rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"], ""] for c in new]
             + [["resolved", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in resolved]
+            + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]]
+               for c in unexamined]
             + [["re-rated", c["priority"], c["system"], c["algorithm"], c["location"], c["change"]] for c in changed])
     return [head, _table(["Change", "Priority", "System", "Algorithm", "Location", "Detail"], rows)]
 

@@ -111,7 +111,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | `observations.jsonl`, `coverage.json` | The raw evidence, and what each collector did and could not see |
 | `run.json` | Tool, knowledge-base and rubric versions, and hashes of the evidence and manifest, for audit |
 | `decisions.jsonl` | Reviewer rulings; kept across runs in the same directory |
-| `history/<run>/` | A copy of each assessment's `inventory.json` and `run.json`; an assessment identical to the last is not kept twice |
+| `history/<run>/` | A copy of each assessment's `inventory.json`, `run.json` and `coverage.json`; an assessment identical to the last is not kept twice. `run.json` names the snapshot the report's change section compares against |
 
 ---
 
@@ -152,7 +152,7 @@ The report starts as a draft. Work through [human review](#review-and-sign-off),
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
-| `diff <dir> [--from <run>] [--to <run>] [--json]` | Findings new, resolved (fixed, or dismissed by a reviewer) or re-rated between two assessments; by default the previous and the latest. The report shows the same change since the last assessment that differed |
+| `diff <dir> [--from <run>] [--to <run>] [--json]` | Findings new, resolved (fixed, dismissed by a reviewer, or moved to test or example code), not re-examined (gone, but their target was not scanned cleanly the second time, so not counted as resolved) or re-rated between two assessments; by default the previous and the latest. The report shows the same change since the last assessment that differed |
 
 ### Moving evidence
 

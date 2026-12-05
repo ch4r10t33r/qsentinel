@@ -197,10 +197,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
     }
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
+    # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None
-    if previous := history.baseline(out, run, inventory):
-        before_run, before = history.load(previous)
-        changes = {"since": before_run["generated"], **history.changes(before, assets)}
+    previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text())
+    run["baseline"] = previous.name if previous else None  # the history/ snapshot the change section is against
+    if previous:
+        before_run, before, _ = history.load(previous)
+        changes = {"since": before_run["generated"], "snapshot": previous.name,
+                   **history.changes(before, assets, coverage)}
     (out / "run.json").write_text(json.dumps(run, indent=2))
     (out / "inventory.json").write_text(inventory)
     (out / "dependencies.json").write_text(json.dumps({

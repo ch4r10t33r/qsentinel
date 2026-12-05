@@ -1,12 +1,14 @@
 """Continuous assurance rests on knowing what changed between assessments: a fix must show as
 resolved, a regression as new, and a reviewer's dismissal must never pass for a fix."""
 
+import json
 import shutil
 
 import pytest
 
 from helpers import REPO, TODAY, run, system
 from qsentinel import history, pipeline, review
+from qsentinel.history import HISTORY
 
 
 def _copy_repo(tmp_path):
@@ -58,5 +60,88 @@ def test_reassessing_unchanged_evidence_does_not_pad_the_history(tmp_path):
 def test_first_assessment_has_no_change_section_and_records_its_readiness(tmp_path):
     _, _, out = run(tmp_path, [system()])
     assert "## Changes since" not in (out / "report.md").read_text()
-    snap_run, _ = history.load(history.runs(out)[0])
+    snap_run, _, _ = history.load(history.runs(out)[0])
     assert isinstance(snap_run["readiness_score"], int)
+
+
+def _on_copy(tmp_path):
+    repo = _copy_repo(tmp_path)
+    assets, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                         scope_paths=(repo,))
+    shipped = {a["id"] for a in assets.values() if not a["non_production"]}
+    return repo, out, shipped
+
+
+def test_a_target_that_could_not_be_scanned_is_not_reported_as_fixed(tmp_path):
+    # A failed scan finds nothing; calling that remediation is the false assurance the tool exists to prevent.
+    repo, out, shipped = _on_copy(tmp_path)
+    shutil.rmtree(repo)
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert found["resolved"] == []
+    assert {c["id"] for c in found["unexamined"]} == shipped
+    assert all(c["reason"].startswith("not re-examined (target not scanned") for c in found["unexamined"])
+    section = (out / "report.md").read_text().split("## Changes since")[1].split("\n## ")[0]
+    assert "0 resolved" in section and f"{len(shipped)} not re-examined" in section
+
+    (history.runs(out)[-1] / "coverage.json").unlink()  # as a snapshot from before coverage was kept
+    _, _, found = history.compare(out)
+    assert found["resolved"] == [] and len(found["unexamined"]) == len(shipped)
+    assert "coverage of the later assessment not recorded" in found["unexamined"][0]["reason"]
+
+
+def test_code_moved_into_tests_is_reported_as_moved_not_as_fixed(tmp_path):
+    repo, out, _ = _on_copy(tmp_path)
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "payments.py").rename(repo / "tests" / "payments.py")
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert "MD5" in {c["algorithm"] for c in found["resolved"]}
+    assert {c["reason"] for c in found["resolved"]} == {"moved to test or example code"}
+
+
+def test_the_report_and_run_record_name_the_snapshot_compared_against(tmp_path):
+    # Two assessments on one day are told apart only by the snapshot id, so a signed report must carry it.
+    repo, out, _ = _on_copy(tmp_path)
+    first = history.runs(out)[0].name
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+
+    assert json.loads((out / "run.json").read_text())["baseline"] == first
+    assert f"`history/{first}`" in (out / "report.md").read_text()
+    assert json.loads((history.runs(out)[-1] / "run.json").read_text())["baseline"] == first
+
+
+def test_diff_refuses_a_from_that_is_not_earlier_than_to(tmp_path):
+    # Swapped arguments would silently report every fix as a regression.
+    repo, out, _ = _on_copy(tmp_path)
+    (repo / "payments.py").unlink()
+    _rerun(out)
+    older, newer = (p.name for p in history.runs(out))
+    assert history.compare(out, older, newer)[2]["resolved"]
+    for frm, to in ((newer, older), (newer, newer)):
+        with pytest.raises(ValueError, match="earlier"):
+            history.compare(out, frm, to)
+
+
+def test_stray_and_incomplete_history_entries_do_not_break_an_assessment(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    (out / HISTORY / "notes").mkdir()
+    (out / HISTORY / "99991231T235959Z").mkdir()  # sorts last: an interrupted copy from an older version
+    (out / HISTORY / "99991231T235959Z" / "run.json").write_text("{}")
+    with pytest.warns(UserWarning, match="incomplete snapshot"):
+        pipeline.assess(out, today=TODAY)
+        assert len(history.runs(out)) == 1
+    assert not list((out / HISTORY).glob(".partial-*"))
+
+
+def test_an_unreadable_snapshot_stops_the_assessment_before_the_report_is_rewritten(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    report = (out / "report.md").read_text()
+    (history.runs(out)[0] / "inventory.json").write_text("[{")
+    with pytest.raises(ValueError, match="repair or remove"):
+        pipeline.assess(out, today=TODAY)
+    assert (out / "report.md").read_text() == report
