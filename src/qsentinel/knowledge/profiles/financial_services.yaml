@@ -1,9 +1,13 @@
 name: financial_services
 description: Banks and insurers. Long-lived customer and policy data, heavy third-party dependence.
 
-crqc_horizon_year: 2035
-migration_years: {default: 4, vendor_managed: 6}
-confidentiality_years: {public: 0, internal: 5, confidential: 10, restricted: 25}
+# Calibration: DRAFT 2026.12-draft1, researched 2026-12-05, awaiting practice sign-off (issue #20).
+# Every value below has an entry in `sources`. Fact = taken from the cited document. Judgment = a practice
+# decision informed by it. docs/CALIBRATION.md gives the evidence and how confident each citation is.
+
+crqc_horizon_year: 2033
+migration_years: {default: 5, vendor_managed: 8}
+confidentiality_years: {public: 0, internal: 7, confidential: 10, restricted: 25}
 weights: {base: 0.4, criticality: 0.25, urgency: 0.35}
 
 # true only where CNSA 2.0 applies: AES-128 and SHA-256 then count as findings.
@@ -13,3 +17,34 @@ milestones:
   - {year: "2028", source: UK NCSC, target: Complete discovery and build a migration plan}
   - {year: "2031", source: UK NCSC, target: Complete highest-priority migration activities}
   - {year: "2035", source: UK NCSC, target: Complete migration to post-quantum cryptography}
+
+sources:
+  crqc_horizon_year: >-
+    Judgment. GRI/evolutionQ Quantum Threat Timeline Report 2025 (Mar 2026): 28-49% chance of a CRQC within
+    10 years, roughly double the 2024 edition, so 2035 is close to even odds. Binding dates bracket it: EU
+    roadmap (Jun 2025) high-risk sectors incl. finance by end 2030; US EO 14412 (Jun 2026) 2030/2031;
+    CNSA 2.0 exclusive use 2033; NCSC and NIST IR 8547 (final Oct 2026) complete or disallow by 2035.
+  migration_years.default: >-
+    Judgment, per system. G7 Cyber Expert Group roadmap (13 Jan 2026): critical financial systems migrated
+    2030-32. NCSC (Mar 2025): highest-priority migrations by 2031, each early phase 2-3 years. From a
+    2026 start that is about 5 years.
+  migration_years.vendor_managed: >-
+    Judgment, per system. NCSC, G7 and EU complete by 2035. BoE/PRA/FCA effective practices on quantum
+    computing (19 Nov 2026) and FS-ISAC (Sep 2025) stress that third parties set the pace.
+  confidentiality_years.public: Fact. Public data needs no confidentiality.
+  confidentiality_years.internal: >-
+    Fact. MiFID record keeping as restated in the FCA Handbook (PS25/13, Oct 2025): 5 years, up to 7 where
+    the FCA requires. Europol, PQC prioritisation in financial services (2026), cites 7 years.
+  confidentiality_years.confidential: >-
+    Fact. Money Laundering Regulations 2017 reg 40: 5 years after the relationship ends, transaction
+    records within a relationship capped at 10 years. Limitation Act 1980 s14B longstop is 15 years.
+  confidentiality_years.restricted: >-
+    Judgment. Identity data stays sensitive for life; mortgage terms run 25-35 years; COBS 9.5 keeps pension
+    transfer records indefinitely. No UK rule sets 25 years. Insurers and pension providers should
+    consider 40 in a client profile.
+  weights: >-
+    Judgment, unchanged from the first draft. No external source sets them. To be fitted against signed-off
+    engagements or set by a practice expert panel.
+  milestones: Fact. UK NCSC, Timelines for migration to post-quantum cryptography (20 Mar 2025).
+  rubric: >-
+    Judgment. No profile overrides; the shared rubric thresholds have no external basis (docs/CALIBRATION.md).
