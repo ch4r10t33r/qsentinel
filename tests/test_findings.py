@@ -648,7 +648,7 @@ def test_groups_set_through_an_openssl_configuration_file_are_not_said_to_be_the
     not claim the library's defaults decide them."""
     _, _, out = code_run(tmp_path, {"srv.py": "import os\n" + line + "\n" + SERVER})
     server = tls_items(out)["server"]
-    assert server["algorithm"] == "TLS key exchange set in code"
+    assert (server["algorithm"], server["confidence"]) == ("TLS key exchange set in code", "low")
     assert "OPENSSL_CONF" in server["recommendation"] and "decided by the TLS library" not in server["recommendation"]
 
 
@@ -725,11 +725,25 @@ def test_a_curve_the_code_does_not_name_is_still_set_in_code(tmp_path):
     "s = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)",
     "uvicorn.run(app, host='0.0.0.0', ssl_keyfile='k.pem', ssl_certfile='c.pem')",
     'app.run(ssl_context=("cert.pem", "key.pem"))',
-    'certfile = "/etc/ssl/server.pem"',
 ])
 def test_python_tls_servers_are_recognised_as_servers(tmp_path, line):
     _, _, out = code_run(tmp_path, {"srv.py": line + "\n"})
     assert set(tls_items(out)) == {"server"}
+
+
+def test_gunicorn_s_certificate_setting_is_a_server_only_in_its_configuration_file(tmp_path):
+    _, _, out = code_run(tmp_path, {"gunicorn.conf.py": 'bind = "0.0.0.0:443"\ncertfile = "/etc/ssl/server.pem"\n',
+                                    "client.py": 'certfile = "/etc/client/client.pem"\n'})
+    assert set(tls_items(out)) == {"server"} and tls_items(out)["server"]["locations"] == ["gunicorn.conf.py:2"]
+
+
+def test_a_mutual_tls_client_is_not_reported_as_an_unexamined_server(tmp_path):
+    _, _, out = code_run(tmp_path, {"app.py": 'import ssl\ncertfile = "/etc/client/client.pem"\n'
+                                              "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
+                                              "ctx.load_cert_chain(certfile)\n"
+                                              'conn = ctx.wrap_socket(sock, server_hostname="api")\n'})
+    assert "server" not in tls_items(out)
+    assert "TLS servers found in code" not in (out / "report.md").read_text()
 
 
 def test_a_purpose_on_the_next_line_does_not_make_a_server_a_client(tmp_path):

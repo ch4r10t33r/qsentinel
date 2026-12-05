@@ -264,9 +264,14 @@ beside the item, and only then does a server leave the coverage section's NOT EX
 whose role the code does not show have a NOT EXAMINED line of their own, not counted as servers.
 
 When code that runs (not a comment, not inside a `describes-crypto` marker, 13j) sets the groups
-(`set_ecdh_curve`, Go `CurvePreferences` as a field or an assignment), or points OpenSSL at a
-configuration file by setting `OPENSSL_CONF`, the file's item is `TLS key exchange set in code` and says
-so, and each group the code names is rated as itself. A TLS 1.0 or 1.1 floor that is set, not merely
+(`set_ecdh_curve`, Go `CurvePreferences` as a field or an assignment), the file's item is `TLS key
+exchange set in code` and says so, and each group the code names is rated as itself. So is a file that
+points OpenSSL at a configuration file, by assigning `OPENSSL_CONF` a value other than `""`, before its
+first TLS context: OpenSSL reads the variable when the first context is made, ignores it afterwards, and
+`""` applies nothing. That item is low confidence, because the configuration file is not read. Setting
+it for a child process (an `env=` mapping), or in another file, does not count. gunicorn's `certfile`
+setting is a server only in a gunicorn configuration file (`*gunicorn*.py`): elsewhere a `certfile`
+variable is as likely a client's certificate for mutual TLS. A TLS 1.0 or 1.1 floor that is set, not merely
 compared against, is the Legacy TLS defect; `MINIMUM_SUPPORTED` is one at low confidence.
 
 The role comes from the rule id (a Go `tls.Config` given to an HTTP transport's `TLSClientConfig` is a

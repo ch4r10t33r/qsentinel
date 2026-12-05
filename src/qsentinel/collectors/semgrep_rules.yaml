@@ -9,7 +9,8 @@
 #   protocol    optional: the protocol the algorithm is used in (TLS), as the source_code collector records it
 #   role        optional: server or client, for a TLS context whose role the code shows
 #   pins        optional: true when the match sets TLS groups in code; the file's TLS contexts are then
-#               reported as "TLS key exchange set in code"
+#               reported as "TLS key exchange set in code". openssl_conf when it points OpenSSL at a
+#               configuration file: only before the file's first TLS context, and at low confidence
 #   marks_only  optional: true when the match only marks its file (with pins) and is no observation itself
 #   confidence  optional: low for a match that only may mean what the algorithm says (default medium)
 #   sizes       optional: key sizes to try for $BITS. The collector adds one copy of the rule per size
@@ -339,10 +340,12 @@ rules:
       - metavariable-regex: {metavariable: $X, regex: '^\(?\s*["'']'}
       - focus-metavariable: $X
     metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  # gunicorn's certfile, in its configuration file only: elsewhere such a name is anyone's variable.
   - id: py-tls-server-gunicorn
     languages: [python]
     severity: INFO
     message: TLS server
+    paths: {include: ["*gunicorn*.py"]}
     pattern: certfile = "..."
     metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
   - id: py-tls-client
@@ -390,16 +393,21 @@ rules:
       - pattern: $C.set_ecdh_curve("$CURVE")
       - metavariable-regex: {metavariable: $CURVE, regex: '(?i)^(x25519|x448)$'}
     metadata: {qsentinel: {algorithm: $CURVE, usage: key_exchange, pins: true}}
-  # Pointing OpenSSL at a configuration file, which can set the groups: marks the file, reports nothing itself.
+  # Pointing OpenSSL at a configuration file, which can set the groups: marks the file, reports nothing
+  # itself. "" applies no configuration. Counts only before the file's first TLS context (see semgrep.py).
   - id: py-tls-openssl-conf
     languages: [python]
     severity: INFO
     message: OpenSSL configuration
-    pattern-either:
-      - pattern: os.environ["OPENSSL_CONF"] = $X
-      - pattern: os.environ.setdefault("OPENSSL_CONF", ...)
-      - pattern: os.putenv("OPENSSL_CONF", ...)
-    metadata: {qsentinel: {pins: true, marks_only: true}}
+    patterns:
+      - pattern-either:
+          - pattern: os.environ["OPENSSL_CONF"] = $X
+          - pattern: os.environ.setdefault("OPENSSL_CONF", $X)
+          - pattern: os.putenv("OPENSSL_CONF", $X)
+      - pattern-not: os.environ["OPENSSL_CONF"] = ""
+      - pattern-not: os.environ.setdefault("OPENSSL_CONF", "")
+      - pattern-not: os.putenv("OPENSSL_CONF", "")
+    metadata: {qsentinel: {pins: openssl_conf, marks_only: true}}
   - id: py-tls-curve-unread
     languages: [python]
     severity: INFO

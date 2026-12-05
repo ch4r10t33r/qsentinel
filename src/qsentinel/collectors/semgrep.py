@@ -200,9 +200,16 @@ class SemgrepCode(Collector):
                 tally.add_problems(relative, marked[relative])
             return relative, marked[relative]
 
-        # Files that set their TLS groups, where a marker does not say the code only describes them.
-        pinned = {r["path"] for r in results
-                  if _meta(r).get("pins") and marks(r)[1].reason(r["start"]["line"]) is None}
+        # Files that set their TLS groups, where a marker does not say the code only describes them. OpenSSL
+        # reads OPENSSL_CONF when the first context is made, so setting it counts only before that.
+        live = [r for r in results if marks(r)[1].reason(r["start"]["line"]) is None]
+        pinned = {r["path"] for r in live if _meta(r).get("pins") is True}
+        first_context: dict[str, int] = {}
+        for r in live:
+            if _meta(r).get("algorithm") == TLS_CONTEXT:
+                first_context[r["path"]] = min(first_context.get(r["path"], r["start"]["line"]), r["start"]["line"])
+        configured = {r["path"] for r in live if _meta(r).get("pins") == "openssl_conf"
+                      and r["start"]["line"] < first_context.get(r["path"], r["start"]["line"] + 1)}
         for r in results:
             meta = _meta(r)
             if meta.get("marks_only"):  # it only marks its file (see pinned)
@@ -215,8 +222,11 @@ class SemgrepCode(Collector):
                 algorithm = _fill(algorithm, _value(r) or "unknown")
             if meta.get("bits"):
                 bits = _bits(_value(r))
-            if algorithm == TLS_CONTEXT and r["path"] in pinned:
+            confidence = Confidence(meta.get("confidence", "medium"))
+            if algorithm == TLS_CONTEXT and r["path"] in pinned | configured:
                 algorithm = TLS_PINNED
+                if r["path"] not in pinned:  # the configuration file is not read
+                    confidence = Confidence.LOW
             relative, marks_here = marks(r)
             reason = marks_here.reason(r["start"]["line"])
             tally.suppressed += reason is not None
@@ -224,7 +234,7 @@ class SemgrepCode(Collector):
                 collector=self.name, target=target, location=f"{relative}:{r['start']['line']}",
                 algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
                 key_bits=bits, protocol=meta.get("protocol"), role=meta.get("role"),
-                confidence=Confidence(meta.get("confidence", "medium")),
+                confidence=confidence,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
                 evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative), suppressed=reason,
             ))

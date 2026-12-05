@@ -258,7 +258,6 @@ TLS_FIXTURES = {
         "low.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED\n"
         "uvicorn.run(app, ssl_keyfile='k.pem', ssl_certfile='c.pem')\n"
         "app.run(ssl_context=('c.pem', 'k.pem'))\n"
-        "certfile = '/etc/ssl/server.pem'\n"
     ), {
         ("srv.py:3", CTX, "py-tls-server", "server"), ("srv.py:4", CTX, "py-tls-context", None),
         ("srv.py:5", CTX, "py-tls-context", None), ("srv.py:6", CTX, "py-tls-client", "client"),
@@ -268,7 +267,6 @@ TLS_FIXTURES = {
         ("srv.py:13", CTX, "py-tls-context", None), ("srv.py:13", "Legacy TLS", "py-tls-lowest-floor", None),
         ("srv.py:14", CTX, "py-tls-server-certfile", "server"),
         ("srv.py:15", CTX, "py-tls-server-ssl-context", "server"),
-        ("srv.py:16", CTX, "py-tls-server-gunicorn", "server"),
     }),
     "python, groups set": ("pin.py", (
         "import ssl\n"
@@ -280,6 +278,8 @@ TLS_FIXTURES = {
         ("pin.py:2", PINNED, "py-tls-server", "server"), ("pin.py:3", "ECDH-256", "py-tls-curve-nist", None),
         ("pin.py:4", "X25519", "py-tls-curve-x", None), ("pin.py:5", PINNED, "py-tls-curve-unread", None),
     }),
+    "python, gunicorn": ("gunicorn.conf.py", "bind = '0.0.0.0:443'\ncertfile = '/etc/ssl/server.pem'\n",
+                         {("gunicorn.conf.py:2", CTX, "py-tls-server-gunicorn", "server")}),
     "python, OpenSSL configuration": ("conf.py", (
         "import os\nimport ssl\n"
         'os.environ["OPENSSL_CONF"] = "openssl-pq.cnf"\n'
@@ -362,7 +362,11 @@ def test_each_language_s_tls_rules_match_its_fixture(tmp_path, fixture):
               o.evidence.removeprefix("rule:semgrep/"), o.role) for o in observations}
     assert found == expected
     assert all(o.protocol == "TLS" for o in observations if o.algorithm_raw in (CTX, PINNED))
-    assert {o.evidence for o in observations if o.confidence.value == "low"} <= {"rule:semgrep/py-tls-lowest-floor"}
+    low = {o.evidence for o in observations if o.confidence.value == "low"}
+    if fixture == "python, OpenSSL configuration":  # the configuration file is not read
+        assert low == {"rule:semgrep/py-tls-server"}
+    else:
+        assert low <= {"rule:semgrep/py-tls-lowest-floor"}
     if fixture == "python":
         assert any(o.confidence.value == "low" for o in observations)
 
@@ -435,3 +439,43 @@ def test_a_legacy_setting_split_over_lines_is_one_place(tmp_path):
     legacy = assets[("Legacy TLS", "unknown")]
     assert legacy["locations"] == ["a.py:3", "a.py:6"]
     assert legacy["discovery_methods"] == ["semgrep", "source_code"]
+
+
+
+SERVER_PY = "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+
+
+@needs_semgrep
+@pytest.mark.parametrize("before,after,expected", [
+    ('os.environ["OPENSSL_CONF"] = "/etc/ssl/pq.cnf"\n', "", (PINNED, "low")),
+    ("os.environ.setdefault('OPENSSL_CONF', CONF)\n", "", (PINNED, "low")),
+    ('os.putenv("OPENSSL_CONF", CONF)\n', "", (PINNED, "low")),
+    ('os.environ["OPENSSL_CONF"] = ""\n', "", (CTX, "medium")),  # applies no configuration
+    ("", 'os.environ["OPENSSL_CONF"] = "/etc/ssl/pq.cnf"\n', (CTX, "medium")),  # too late: OpenSSL has read it
+    # ignored for later contexts too, once OpenSSL has read it
+    ("", 'os.environ["OPENSSL_CONF"] = "/etc/ssl/pq.cnf"\nctx.load_cert_chain(cert, key)\n', (CTX, "medium")),
+    ('del os.environ["OPENSSL_CONF"]\n', "", (CTX, "medium")),
+    ('conf = os.environ["OPENSSL_CONF"]\n', "", (CTX, "medium")),
+    ('print(os.environ["OPENSSL_CONF"])\n', "", (CTX, "medium")),
+    ('subprocess.run(cmd, env={**os.environ, "OPENSSL_CONF": "/etc/ssl/pq.cnf"})\n', "", (CTX, "medium")),
+])
+def test_only_pointing_openssl_at_a_configuration_before_the_first_context_may_set_its_groups(
+        tmp_path, before, after, expected):
+    """OpenSSL reads OPENSSL_CONF when the first context is made, and "" applies nothing. Both code
+    collectors must agree, or one line becomes two items; the file it names is not read, so low."""
+    assets = _both(tmp_path, {"app.py": "import os, ssl, subprocess\n" + before + SERVER_PY + after})
+    tls = [a for a in assets.values() if a["protocol"] == "TLS"]
+    assert [(a["algorithm"], a["confidence"]) for a in tls] == [expected]
+    assert tls[0]["discovery_methods"] == ["semgrep", "source_code"]
+
+
+@needs_semgrep
+def test_a_client_with_a_certificate_is_not_a_server(tmp_path):
+    """A certfile variable in client code is a client certificate (mutual TLS): gunicorn's setting is
+    read only from a gunicorn configuration file."""
+    _both(tmp_path, {"app.py": "import ssl\ncertfile = \"/etc/client/client.pem\"\n"
+                               "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\nctx.load_cert_chain(certfile)\n"
+                               "conn = ctx.wrap_socket(sock, server_hostname=\"api\")\n"})
+    found = json.loads((tmp_path / "out" / "inventory.json").read_text())
+    roles = {a["role"] for a in found if a["protocol"] == "TLS"}
+    assert "server" not in roles and "client" in roles
