@@ -74,7 +74,7 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         # sit unused behind a library the code never calls for it.
         asset.used_in_code = asset.package is not None and bool(asset.package.direct) \
             and (asset.system, asset.algorithm) in in_code
-        if dismissed(asset):
+        if dismissed(asset) or asset.kind is FindingKind.RUNTIME:  # runtime: confirmed there, not rated
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
             asset.attacker_gain = ""
             continue
@@ -123,10 +123,12 @@ def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None
 
     100 minus the average finding score, each weighted by its system's criticality (1-5): a finding
     in a core system moves readiness five times as much as one in a peripheral system.
-    Non-production findings are left out: a test fixture neither lowers nor raises readiness.
+    Non-production findings are left out: a test fixture neither lowers nor raises readiness. So is
+    what is decided at run time (a TLS context in code): averaged in, it would move the score either way.
     """
     criticality = {s.name: s.criticality for s in manifest.systems}
-    assets = [a for a in assets if not dismissed(a) and not a.non_production]
+    assets = [a for a in assets
+              if not dismissed(a) and not a.non_production and a.kind is not FindingKind.RUNTIME]
     if not assets:
         return None
     weights = [criticality[a.system] for a in assets]

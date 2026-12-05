@@ -217,10 +217,10 @@ Each system:
 
 | Collector | Target | What it finds | Runs in the client network? |
 |---|---|---|---|
-| `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only) | No |
+| `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, TLS set up with Python's `ssl` or a server's certificate settings (uvicorn, Flask, gunicorn), with its role and any curve named with `set_ecdh_curve` (or groups left to an `OPENSSL_CONF` file the code sets), listed to confirm at run time because the linked TLS library decides what it negotiates, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only) | No |
 | `dependencies` | Directory | Every package and runtime declared in lockfiles (npm, pnpm, Yarn, Bun `bun.lock` and, with `bun` installed, `bun.lockb`, uv, Poetry, Pipenv, Go, Cargo, Bundler, Composer, NuGet), manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `pom.xml`, Gradle, `.csproj`), runtime pins (`engines`, `.nvmrc`, `.python-version`, `.tool-versions`, `go.mod`, Dockerfile `FROM`) and CycloneDX or SPDX SBOMs, each with the line declaring it | No |
 | `socket_report` | A Socket full-scan export file | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation) | No: reads a file the client exports |
-| `semgrep` | Directory | Cryptographic calls in Python, Java, Go and JavaScript/TypeScript, parsed rather than pattern-matched: comments do not match, and key sizes held in variables or constants are read; a size the code does not state as a number or curve name is reported as unknown. Needs Semgrep installed (`pipx install semgrep`, or `options.semgrep: <path>`; tested with 1.188.0, which CI pins); without it the target is reported as not scanned. Files over 1 MB, and files Semgrep does not read (it skips `.mts` and `.cts`), are counted in the limitations as not scanned. Run beside `source_code`, which reads configuration, certificates and JWT settings; a call both report at the same place counts once | No |
+| `semgrep` | Directory | Cryptographic calls in Python, Java, Go and JavaScript/TypeScript, parsed rather than pattern-matched, and TLS set up in code: Python `ssl` contexts and server settings, Go `tls.Config` (`MinVersion`, `CurvePreferences`), `tls.Listen`, `tls.Dial` and an HTTP transport's `TLSClientConfig`, Node `tls.createServer`, `https.createServer`, `tls.connect` and `minVersion`, and Java `SSLContext.getInstance`, each with a TLS 1.0/1.1 floor reported as a defect and named curves as that key exchange: comments do not match, and key sizes held in variables or constants are read; a size the code does not state as a number or curve name is reported as unknown. Needs Semgrep installed (`pipx install semgrep`, or `options.semgrep: <path>`; tested with 1.188.0, which CI pins); without it the target is reported as not scanned. Files over 1 MB, and files Semgrep does not read (it skips `.mts` and `.cts`), are counted in the limitations as not scanned. Run beside `source_code`, which reads configuration, certificates and JWT settings; a call both report at the same place counts once | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, found by the LLM and held for review | No |
 | `tls_endpoint` | `host:port` | Certificate and suite from one handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
 | `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its version; never authenticates | Yes |
@@ -422,6 +422,15 @@ guidance; and an appendix listing every location of every finding.
   They are rated like any security finding and can be critical.
 - **Quantum exposure** is correct use of an algorithm a quantum computer breaks. It is a migration
   priority, so it is capped at high while no public break exists.
+- **TLS set up in code** is not scored: the groups it negotiates and its certificate key are decided by
+  the TLS library linked at run time and the certificate deployed, not by the code. Each context is listed
+  under "TLS set up in code: confirm at run time" with its role and an action: scan a server with
+  `tls_endpoint`, confirm a client's library version with an SBOM, and record what it showed with
+  `qsentinel decide <dir> <id> approve`. Until a reviewer records that, a TLS server in code is reported as
+  not examined, even when the system has a `tls_endpoint` scan: qsentinel cannot tell which server a scanned
+  host reaches. Contexts whose role the code does not show are reported as not examined on their own line.
+  These items are not counted in the summary's assets or in `qsentinel diff`. Groups the code names, and TLS 1.0/1.1
+  floors, are rated as findings of their own.
 - A **recorded public break** in the knowledge base (`broken:` on an algorithm) lifts the cap and puts a
   containment section at the top of the report. Add one only for a published, verified result.
 - **NSA status** (flagged, interim, approved, post-quantum) follows NSA advisory PP-26-4956 and CNSA 2.0,

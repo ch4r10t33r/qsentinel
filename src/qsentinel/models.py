@@ -59,6 +59,10 @@ class FindingKind(str, Enum):
 
     DEFECT = "defect"  # wrong today, whether or not any algorithm is ever broken
     EXPOSURE = "exposure"  # correct use of an algorithm a quantum computer (or a future result) breaks
+    # Set up in code but decided at run time (a TLS context: the library picks the key exchange).
+    # Inventoried and listed to confirm there, never scored: an unknown it cannot rate would only
+    # pull every readiness score towards the middle.
+    RUNTIME = "runtime"
 
 
 class NSAStatus(str, Enum):
@@ -146,6 +150,7 @@ class Observation(BaseModel):
     usage: Usage = Usage.UNKNOWN
     key_bits: int | None = None
     protocol: str | None = None
+    role: str | None = None  # "server" or "client", for a TLS context when the code shows which
     confidence: Confidence = Confidence.MEDIUM
     evidence: str = ""
     count: int = 1  # connections or occurrences this observation stands for
@@ -194,6 +199,7 @@ class CryptoAsset(BaseModel):
     usage: Usage
     key_bits: int | None = None
     protocol: str | None = None
+    role: str | None = None  # "server" or "client", for a TLS context when the code shows which
     exposure: Exposure = Exposure.UNKNOWN
     readiness: Readiness | None = None
     confidence: Confidence

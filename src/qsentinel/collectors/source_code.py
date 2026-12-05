@@ -148,7 +148,33 @@ def _r(rid: str, algorithm: str | None, usage: Usage, pattern: str, route: FixRo
 
 
 CFG, KEY = FixRoute.CONFIGURATION, FixRoute.KEY_REPLACEMENT
+# A TLS context set up in Python code (ssl, or a server's certificate settings). The code shows that the
+# system terminates or originates TLS, and often in which role, but the key exchange is negotiated by the
+# TLS library linked at run time. It is reported as TLS_CONTEXT, or TLS_PINNED when the file sets the
+# groups with set_ecdh_curve: an item to confirm at run time, protocol TLS, never scored. A curve the code
+# names is its own finding. First, so a named curve is read as a key exchange, not a bare name.
+TLS_CONTEXT, TLS_PINNED = "TLS key exchange", "TLS key exchange set in code"
+TLS_ROLES = {"tls-server": "server", "tls-client": "client"}
+# A file that sets its TLS groups, named or not, or points OpenSSL at a configuration file that may.
+PINS_GROUPS = re.compile(
+    r"\.set_ecdh_curve\(|\b(?:environ\[\s*|setdefault\(\s*|putenv\(\s*)['\"]OPENSSL_CONF['\"]")
 RULES: list[Rule | ListRule] = [
+    _r("tls-curve", "ECDH", Usage.KEY_EXCHANGE,
+       r"\.set_ecdh_curve\(\s*['\"](?:prime(?P<bits>256)v1|secp(?P<bits2>256|384|521)r1)['\"]", files="code"),
+    _r("tls-curve", None, Usage.KEY_EXCHANGE, r"\.set_ecdh_curve\(\s*['\"](?P<alg>(?i:x25519|x448))['\"]",
+       files="code"),
+    _r("tls-server", TLS_CONTEXT, Usage.KEY_EXCHANGE,
+       r"\bSSLContext\(\s*(?:ssl\.)?PROTOCOL_TLS_SERVER\b|\bcreate_default_context\([^)]*\bPurpose\.CLIENT_AUTH\b"
+       r"|\bwrap_socket\([^)]*\bserver_side\s*=\s*True\b"
+       # uvicorn's ssl_certfile setting, Flask's ssl_context as a (cert, key) pair or "adhoc", gunicorn's certfile
+       r"|\bssl_certfile\s*=|\bssl_context\s*=\s*\(?\s*['\"]|^\s*certfile\s*=\s*['\"]", files="code"),
+    _r("tls-client", TLS_CONTEXT, Usage.KEY_EXCHANGE,
+       # A create_default_context call that closes on this line: one that does not may name its purpose below.
+       r"\bSSLContext\(\s*(?:ssl\.)?PROTOCOL_TLS_CLIENT\b|\bcreate_default_context\([^()]*(?:\([^()]*\)[^()]*)*\)"
+       r"|\bwrap_socket\([^)]*\bserver_hostname\s*=", files="code"),
+    _r("tls-context", TLS_CONTEXT, Usage.KEY_EXCHANGE,
+       r"\bSSLContext\(|\bcreate_default_context\(|\.wrap_socket\(|\.load_cert_chain\(|\.set_ecdh_curve\("
+       r"|\.(?:minimum|maximum)_version\s*=\s*(?:ssl\.)?TLSVersion\.", files="code"),
     # Library calls
     _r("rsa", "RSA", Usage.UNKNOWN,
        r"\bRSA\.generate\(|rsa\.generate_private_key|getInstance\(\"RSA|rsa\.GenerateKey|RSA_generate_key"
@@ -235,9 +261,13 @@ RULES: list[Rule | ListRule] = [
     _r("legacy-tls", "Legacy TLS", Usage.UNKNOWN,
        r"\b(?:SSLv3|TLSv1(?:[._][01])?)(?![.\d_])|\btls1[._][01]\b|\bTLS1[01]\b", CFG, files="config"),
     _r("legacy-tls-api", "Legacy TLS", Usage.UNKNOWN,
-       r"\bVersionTLS1[01]\b|PROTOCOL_(?:TLSv1(?:_1)?|SSLv3)\b|TLSVersion\.(?:TLSv1(?:_1)?|SSLv3)\b"
+       r"\bVersionTLS1[01]\b|PROTOCOL_(?:TLSv1(?:_1)?|SSLv3)\b"
+       r"|_version\s*=\s*(?:ssl\.)?TLSVersion\.(?:TLSv1(?:_1)?|SSLv3)\b"
        r"|\b(?:min|max)Version\s*:\s*['\"](?:TLSv1(?:\.1)?|SSLv3)['\"]|SSLContext\.getInstance\(\"(?:TLSv1(?:\.1)?|SSLv3)\"",
        CFG, files="code"),
+    # The lowest version the linked library allows: TLS 1.0 on some builds and security levels. Low confidence.
+    _r("tls-lowest-floor", "Legacy TLS", Usage.UNKNOWN,
+       r"\bminimum_version\s*=\s*(?:ssl\.)?TLSVersion\.MINIMUM_SUPPORTED\b", CFG, files="code"),
     # Private keys: the header only. Their presence in a repository is itself worth knowing.
     _r("private-key", None, Usage.UNKNOWN, r"-----BEGIN (?P<alg>RSA|EC|DSA) PRIVATE KEY-----", KEY),
     # Configuration that lists algorithms
@@ -264,6 +294,8 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
                 out.setdefault(hit[1], hit)
     if "ECC" in out and {"ECDSA", "ECDH", "ES256", "ES384", "ES512"} & out.keys():
         del out["ECC"]  # the curve named beside a specific use is that use's curve, not another key
+    if any(hit[0] == "tls-curve" for hit in out.values()):
+        out.pop(TLS_CONTEXT, None)  # the code names the group, so the key exchange is known
     return list(out.values())
 # qsentinel: describes-crypto-end
 
@@ -319,6 +351,10 @@ class SourceCodeCollector(Collector):
             names_edwards = EDWARDS.search(text) is not None
             lines, marks = markers.read(path, text)
             tally.add_problems(relative, marks)
+            # Groups set in code that runs: not in a comment, and not where a marker says the code only
+            # describes cryptography.
+            pins_groups = any(PINS_GROUPS.search(line.code) for lineno, line in enumerate(lines, 1)
+                              if marks.reason(lineno) is None)
             for lineno, line in enumerate(lines, 1):
                 reason = marks.reason(lineno)
                 # Code; code-like text in a comment carried from an earlier line (maybe a misread string,
@@ -330,12 +366,17 @@ class SourceCodeCollector(Collector):
                 tally.suppressed += len(used) if reason is not None else 0
                 for kind, (rule_id, algorithm, usage, bits, token, route) in used + [("comment", h) for h in mentions]:
                     in_comment = kind == "comment"
-                    guessed = (rule_id == "node-eddsa" and not names_edwards) or kind == "suspect"
+                    guessed = (rule_id == "node-eddsa" and not names_edwards) or kind == "suspect" \
+                        or rule_id == "tls-lowest-floor"
+                    if algorithm == TLS_CONTEXT and pins_groups:
+                        algorithm = TLS_PINNED
                     if files == "code" and route is FixRoute.CONFIGURATION:
                         route = FixRoute.CODE_CHANGE  # a setting written in code changes with the code
                     out.append(Observation(
                         collector=self.name, target=target, location=f"{relative}:{lineno}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
+                        protocol="TLS" if algorithm in (TLS_CONTEXT, TLS_PINNED) else None,
+                        role=TLS_ROLES.get(rule_id),
                         confidence=Confidence.LOW if guessed or in_comment else Confidence.MEDIUM,
                         # Rule id and matched token only: the source line itself may hold secrets.
                         evidence=f"rule:{rule_id} match:{token}", non_production=non_production,

@@ -36,13 +36,14 @@ class Algorithm(BaseModel):
     exposure: Exposure
     aliases: list[str] = []
     alias_bits: dict[str, int] = {}  # key size implied by a name, e.g. ffdhe3072 -> 3072
-    replacement: dict[str, str] = {}  # keyed by usage, with an optional "default"
+    replacement: dict[str, str] = {}  # keyed by usage or TLS role, with an optional "default"
     note: str = ""
     nsa: NSAStatus = NSAStatus.UNKNOWN
     interim_from_bits: int | None = None  # NSA treats this size and above as interim, below as flagged
     defect_below_bits: int | None = None  # below this size the use is a defect today, quantum aside
     broken: Break | None = None
     usage: Usage | None = None  # what the algorithm can only be used for, if that is fixed
+    runtime: bool = False  # decided at run time, not in code: inventoried to confirm, never scored
 
     def nsa_status(self, bits: int | None) -> NSAStatus:
         if self.interim_from_bits is None:

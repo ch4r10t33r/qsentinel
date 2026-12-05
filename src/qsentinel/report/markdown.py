@@ -26,6 +26,7 @@ from ..models import (
     IntelItem,
     Origin,
     Priority,
+    Review,
 )
 from ..review import DRAFT
 
@@ -170,6 +171,73 @@ def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str]
     ]
 
 
+def _to_confirm(assets: list[CryptoAsset]) -> list[CryptoAsset]:
+    """TLS set up in the shipped code, which the code alone cannot settle."""
+    return [a for a in assets if a.kind is FindingKind.RUNTIME and not a.non_production and not dismissed(a)]
+
+
+def _endpoint_scans(coverage: list[Coverage]) -> dict[str, list[str]]:
+    """The tls_endpoint targets each system scanned cleanly."""
+    scans: dict[str, list[str]] = defaultdict(list)
+    for c in coverage:
+        if c.ok and c.collector == "tls_endpoint":
+            scans[c.system].append(c.target)
+    return scans
+
+
+def _ruled(a: CryptoAsset) -> bool:
+    """A person recorded what a scan or SBOM showed for it."""
+    return a.review is Review.CONFIRMED and bool(a.decided_by)
+
+
+def _unexamined(assets: list[CryptoAsset]) -> tuple[dict[str, int], dict[str, int]]:
+    """Places by system of TLS servers, and of contexts whose role the code does not show, that no
+    person has confirmed at run time.
+
+    A tls_endpoint scan in the same system does not count: qsentinel cannot tell which server in the
+    code a host and port reach, so only a reviewer's ruling settles one.
+    """
+    servers: Counter[str] = Counter()
+    unknown: Counter[str] = Counter()
+    for a in _to_confirm(assets):
+        if not _ruled(a) and a.role != "client":
+            (servers if a.role == "server" else unknown)[a.system] += len(a.locations)
+    return dict(servers), dict(unknown)
+
+
+def _runtime(assets: list[CryptoAsset], coverage: list[Coverage]) -> list[str]:
+    found = _to_confirm(assets)
+    if not found:
+        return []
+    scans = _endpoint_scans(coverage)
+    rows = []
+    for a in sorted(found, key=lambda a: (a.system, a.role or "~", a.locations[0])):
+        if a.role == "client":
+            scan = "not applicable: the server it connects to picks the group"
+        elif a.system in scans:
+            scan = (f"not confirmed: this system's tls_endpoint scan ({', '.join(sorted(scans[a.system]))}) "
+                    "may not reach this server")
+        else:
+            scan = "NO: no tls_endpoint scan of this system"
+        rows.append([a.system, a.role or "not shown in code",
+                     "set in code" if "set in code" in a.algorithm else "by the TLS library at run time",
+                     ", ".join(a.locations), scan, a.review_note if _ruled(a) else "none", a.recommendation,
+                     a.id])
+    return [
+        "## TLS set up in code: confirm at run time",
+        "The system terminates or originates TLS here. What it negotiates is decided by the TLS library linked "
+        "at run time and the certificate deployed, not by the code, so these are not scored and do not move the "
+        "readiness score: confirm each as its action says. Groups the code names, and TLS 1.0/1.1 floors, are "
+        "rated above as findings of their own. qsentinel cannot tell which server in the code a tls_endpoint "
+        "host reaches, so record what the scan or SBOM showed with "
+        "`qsentinel decide <dir> <id> approve --by <name> --reason <what it showed>`: the ruling is shown here "
+        "and the server no longer counts as not examined. Use `reject` only if the code is not a TLS context "
+        "at all.",
+        _table(["System", "Role", "Key exchange decided", "Seen at", "Scanned with tls_endpoint",
+                "Reviewer ruling", "Action", "Finding id"], rows),
+    ]
+
+
 def _at_risk_now(a: CryptoAsset) -> str:
     return "HNDL" if a.hndl_exposed else "evidence" if a.evidence_exposed else ""
 
@@ -298,12 +366,24 @@ def _review(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]
     ]
 
 
-def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list[dict]) -> list[str]:
+def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list[dict],
+              unexamined: tuple[dict[str, int], dict[str, int]]) -> list[str]:
+    servers, unknown = unexamined
     return [
         "## Coverage and blind spots",
         "Absence of a finding is not evidence of absence. Each area of a typical estate, and whether it was "
         "examined. Record a manual review with `qsentinel cover <dir> <area> --by <name> --reason <how>`.",
         _table(["Area", "Status", "Detail"], [[a.name, _AREA_STATUS[a.status], a.detail] for a in areas]),
+        *([
+            "NOT EXAMINED: TLS servers found in code that no scan is confirmed to have reached: "
+            + ", ".join(f"{s} ({n} place(s))" for s, n in sorted(servers.items()))
+            + ". Their key exchange and certificate are unknown until scanned (see TLS set up in code)."
+        ] if servers else []),
+        *([
+            "NOT EXAMINED: TLS contexts whose role (server or client) the code does not show: "
+            + ", ".join(f"{s} ({n} place(s))" for s, n in sorted(unknown.items()))
+            + ". If one is a server, its key exchange is unknown until scanned (see TLS set up in code)."
+        ] if unknown else []),
         "Targets scanned:",
         _table(
             ["System", "Collector", "Target", "Result", "Limitations"],
@@ -455,7 +535,8 @@ def render(
     cleared = [a for a in assets if dismissed(a)]
     scored = [a for a in assets if a.risk_score > 0 and not a.non_production]
     test_code = [a for a in assets if a.risk_score > 0 and a.non_production]
-    exposure = Counter(a.exposure.value for a in assets if not dismissed(a) and not a.non_production)
+    exposure = Counter(a.exposure.value for a in assets
+                       if not dismissed(a) and not a.non_production and a.kind is not FindingKind.RUNTIME)
     refs = _refs(scored, test_code)
     parts = [
         *_header(run, profile, len(waiting)),
@@ -471,13 +552,14 @@ def render(
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
         *_defects(scored, refs),
         *_exposure(scored, kb, refs),
+        *_runtime(assets, coverage),
         *_dependencies(dependencies or [], refs),
         *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),
         *_routes(scored),
         *_review(waiting, cleared),
-        *_coverage(areas, coverage, proposals),
+        *_coverage(areas, coverage, proposals, _unexamined(assets)),
         *_method(profile),
         *_guidance(intel),
         *_where(scored, test_code, refs),

@@ -31,7 +31,8 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
         asset.nsa_status, asset.kind, asset.publicly_broken = NSAStatus.UNKNOWN, FindingKind.EXPOSURE, False
         return
     asset.algorithm, asset.family, asset.exposure = algo.name, algo.family, algo.exposure
-    asset.recommendation = algo.replacement.get(asset.usage.value) or algo.replacement.get("default", "")
+    asset.recommendation = (algo.replacement.get(asset.role or "") or algo.replacement.get(asset.usage.value)
+                            or algo.replacement.get("default", ""))
     asset.nsa_status = algo.nsa_status(asset.key_bits)
     asset.publicly_broken = algo.is_broken(asset.key_bits)
     asset.kind = finding_kind(asset, algo, kb)
@@ -45,7 +46,10 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
 
 
 def finding_kind(asset: CryptoAsset, algo: Algorithm, kb: KnowledgeBase) -> FindingKind:
-    """A defect is wrong today whatever happens with quantum computers; everything else is exposure."""
+    """A defect is wrong today whatever happens with quantum computers; what code leaves to run time is
+    confirmed there; everything else is exposure."""
+    if algo.runtime:
+        return FindingKind.RUNTIME
     if algo.exposure is Exposure.CLASSICALLY_WEAK:
         return FindingKind.DEFECT
     if algo.defect_below_bits and asset.key_bits and asset.key_bits < algo.defect_below_bits:
@@ -94,9 +98,41 @@ def occurrences(obs: list[Observation]) -> list[Occurrence]:
             for (t, loc, e), n in sorted(counts.items(), key=lambda kv: (kv[0][0], _place(kv[0][1]), kv[0][2]))]
 
 
+def _tls_roles(observations: list[Observation]) -> dict[tuple[str, str], str]:
+    """The role of each TLS context, settled across collectors.
+
+    At one place, a server told by any collector wins: a parser that resolves an aliased
+    ``Purpose.CLIENT_AUTH`` sees a server a line reader takes for a client. A context with no role
+    takes the role told at its place (a parser sees a role written on the next line; a line reader does
+    not), else server if any context in its file is a server. A role is never filled in as client from
+    elsewhere in the file: a server that also makes one outbound call must not read as a client and
+    drop out of the scan gap. A context still without a role counts as a gap of its own.
+    """
+    here: dict[tuple[str, str], set[str]] = {}
+    servers: set[tuple[str, str]] = set()
+    for o in observations:
+        if o.role:
+            here.setdefault((o.target, o.location), set()).add(o.role)
+            if o.role == "server":
+                servers.add((o.target, o.location.rsplit(":", 1)[0]))
+    out: dict[tuple[str, str], str] = {}
+    for o in observations:
+        if o.protocol != "TLS":
+            continue
+        told = here.get((o.target, o.location), set())
+        if "server" in told or (not told and (o.target, o.location.rsplit(":", 1)[0]) in servers):
+            out[(o.target, o.location)] = "server"
+        elif told:  # only client was told here
+            out[(o.target, o.location)] = "client"
+    return out
+
+
 def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[CryptoAsset]:
     groups: dict[tuple, list[Observation]] = {}
+    roles = _tls_roles(observations)
     for o in observations:
+        if o.protocol == "TLS" and (role := roles.get((o.target, o.location))) and role != o.role:
+            o = o.model_copy(update={"role": role})
         algo = kb.lookup(o.algorithm_raw)
         bits = o.key_bits or kb.implied_bits(o.algorithm_raw)
         # An algorithm with only one possible use (Ed25519 signs) fills in a use the collector could not see.
@@ -105,6 +141,8 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
         key: tuple = (o.system, algo.name if algo else o.algorithm_raw, use.value, bits, o.protocol, o.non_production)
         if o.package:  # one finding per library and version, so each has its own fix
             key += (f"{o.package.ecosystem}:{o.package.name}@{o.package.version}",)
+        if o.role:  # a TLS server and a TLS client are confirmed differently
+            key += (f"role:{o.role}",)
         groups.setdefault(key, []).append(o)
 
     assets = []
@@ -126,6 +164,7 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
             fix_route=_fix_route(obs),
             non_production=non_production,
             package=obs[0].package,
+            role=obs[0].role,
         )
         classify(asset, kb.lookup(name), kb)
         assets.append(asset)

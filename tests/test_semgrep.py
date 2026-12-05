@@ -236,3 +236,202 @@ def test_the_temporary_rules_file_is_removed_even_if_writing_it_fails(tmp_path, 
     with pytest.raises(OSError):
         SemgrepCode().collect(str(tmp_path / "code"), {"semgrep": "semgrep"})
     assert [p.name for p in tmp_path.iterdir()] == ["code"]
+
+
+# --- TLS set up in code ---
+
+CTX, PINNED = "TLS key exchange", "TLS key exchange set in code"
+TLS_FIXTURES = {
+    "python": ("srv.py", (
+        "import ssl\n"
+        "import uvicorn\n"
+        "server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+        "server.minimum_version = ssl.TLSVersion.TLSv1_2\n"
+        "server.load_cert_chain(cert, key)\n"
+        "client = ssl.create_default_context()\n"
+        "auth = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)\n"
+        "old = ssl.SSLContext(ssl.PROTOCOL_TLS)\n"
+        "old.minimum_version = ssl.TLSVersion.TLSv1\n"
+        "if old.maximum_version == ssl.TLSVersion.TLSv1_1:\n"
+        "    raise ValueError('refuse TLS 1.1')\n"
+        "low = ssl.SSLContext(ssl.PROTOCOL_TLSv1_1)\n"
+        "low.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED\n"
+        "uvicorn.run(app, ssl_keyfile='k.pem', ssl_certfile='c.pem')\n"
+        "app.run(ssl_context=('c.pem', 'k.pem'))\n"
+        "certfile = '/etc/ssl/server.pem'\n"
+    ), {
+        ("srv.py:3", CTX, "py-tls-server", "server"), ("srv.py:4", CTX, "py-tls-context", None),
+        ("srv.py:5", CTX, "py-tls-context", None), ("srv.py:6", CTX, "py-tls-client", "client"),
+        ("srv.py:7", CTX, "py-tls-server", "server"), ("srv.py:8", CTX, "py-tls-context", None),
+        ("srv.py:9", CTX, "py-tls-context", None), ("srv.py:9", "Legacy TLS", "py-tls-legacy", None),
+        ("srv.py:12", CTX, "py-tls-context", None), ("srv.py:12", "Legacy TLS", "py-tls-legacy", None),
+        ("srv.py:13", CTX, "py-tls-context", None), ("srv.py:13", "Legacy TLS", "py-tls-lowest-floor", None),
+        ("srv.py:14", CTX, "py-tls-server-certfile", "server"),
+        ("srv.py:15", CTX, "py-tls-server-ssl-context", "server"),
+        ("srv.py:16", CTX, "py-tls-server-gunicorn", "server"),
+    }),
+    "python, groups set": ("pin.py", (
+        "import ssl\n"
+        "server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+        'server.set_ecdh_curve("prime256v1")\n'
+        'server.set_ecdh_curve("X25519")\n'
+        "server.set_ecdh_curve(CURVE)\n"
+    ), {
+        ("pin.py:2", PINNED, "py-tls-server", "server"), ("pin.py:3", "ECDH-256", "py-tls-curve-nist", None),
+        ("pin.py:4", "X25519", "py-tls-curve-x", None), ("pin.py:5", PINNED, "py-tls-curve-unread", None),
+    }),
+    "python, OpenSSL configuration": ("conf.py", (
+        "import os\nimport ssl\n"
+        'os.environ["OPENSSL_CONF"] = "openssl-pq.cnf"\n'
+        "server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+    ), {("conf.py:4", PINNED, "py-tls-server", "server")}),  # the setting marks the file and is no finding
+    "go": ("main.go", (
+        'package main\n\nimport "crypto/tls"\n\nfunc main() {\n'
+        "\tcfg := &tls.Config{\n"
+        "\t\tMinVersion:       tls.VersionTLS10,\n"
+        "\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384},\n"
+        "\t}\n"
+        '\tln, _ := tls.Listen("tcp", ":443", cfg)\n'
+        '\tc, _ := tls.Dial("tcp", "h:443", &tls.Config{MinVersion: tls.VersionTLS13})\n'
+        "\t_, _ = ln, c\n}\n"
+    ), {
+        ("main.go:6", PINNED, "go-tls-config", None), ("main.go:7", "Legacy TLS", "go-tls-legacy", None),
+        ("main.go:8", "X25519MLKEM768", "go-tls-curve-other", None),
+        ("main.go:8", "ECDH-384", "go-tls-curve-nist", None),
+        ("main.go:10", PINNED, "go-tls-server", "server"), ("main.go:11", PINNED, "go-tls-client", "client"),
+    }),
+    "go, groups assigned": ("srv.go", (
+        'package main\n\nimport "crypto/tls"\n\nfunc main() {\n'
+        "\tcfg := &tls.Config{MinVersion: tls.VersionTLS12}\n"
+        "\tcfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}\n"
+        "\tcfg.MaxVersion = tls.VersionTLS11\n"
+        '\tln, _ := tls.Listen("tcp", ":443", cfg)\n'
+        "\t_ = ln\n}\n"
+    ), {
+        ("srv.go:6", PINNED, "go-tls-config", None), ("srv.go:7", "X25519MLKEM768", "go-tls-curve-other", None),
+        ("srv.go:8", "Legacy TLS", "go-tls-legacy", None), ("srv.go:9", PINNED, "go-tls-server", "server"),
+    }),
+    "go, library groups": ("lib.go", (
+        'package main\n\nimport "crypto/tls"\n\nfunc main() {\n'
+        '\tln, _ := tls.Listen("tcp", ":443", &tls.Config{MinVersion: tls.VersionTLS12})\n'
+        "\t_ = ln\n}\n"
+    ), {("lib.go:6", CTX, "go-tls-server", "server")}),
+    "go, http client": ("cli.go", (
+        'package main\n\nimport (\n\t"crypto/tls"\n\t"net/http"\n)\n\n'
+        "var c = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}\n"
+        "\nfunc f() {\n\tt := &http.Transport{}\n\tt.TLSClientConfig = &tls.Config{}\n\tcfg := &tls.Config{}\n"
+        "\t_ = cfg\n}\n"
+    ), {  # the config an HTTP transport offers servers is a client's; a config on its own shows no role
+        ("cli.go:8", CTX, "go-tls-client", "client"), ("cli.go:8", CTX, "go-tls-config", None),
+        ("cli.go:12", CTX, "go-tls-client", "client"), ("cli.go:12", CTX, "go-tls-config", None),
+        ("cli.go:13", CTX, "go-tls-config", None),
+    }),
+    "javascript": ("srv.js", (
+        'const tls = require("tls");\n'
+        'const s = tls.createServer({ key, cert, minVersion: "TLSv1.1" });\n'
+        'const c = tls.connect(443, "h", { minVersion: "TLSv1.3" });\n'
+        "const ctx = tls.createSecureContext({ maxVersion: 'TLSv1' });\n"
+    ), {
+        ("srv.js:2", CTX, "js-tls-server", "server"), ("srv.js:2", "Legacy TLS", "js-tls-legacy", None),
+        ("srv.js:3", CTX, "js-tls-client", "client"), ("srv.js:4", CTX, "js-tls-context", None),
+        ("srv.js:4", "Legacy TLS", "js-tls-legacy", None),
+    }),
+    "typescript": ("srv.ts", 'import * as https from "https";\nhttps.createServer({ minVersion: "TLSv1.2" }, app);\n',
+                   {("srv.ts:2", CTX, "js-tls-server", "server")}),
+    "java": ("T.java", (
+        "import javax.net.ssl.SSLContext;\nclass T {\n  void m() throws Exception {\n"
+        '    SSLContext a = SSLContext.getInstance("TLSv1.3");\n'
+        '    SSLContext b = SSLContext.getInstance("TLSv1.1");\n'
+        '    SSLContext c = SSLContext.getInstance("SSL");\n  }\n}\n'
+    ), {
+        ("T.java:4", CTX, "java-tls-context", None), ("T.java:5", CTX, "java-tls-context", None),
+        ("T.java:5", "Legacy TLS", "java-tls-legacy", None), ("T.java:6", CTX, "java-tls-context", None),
+    }),
+}
+
+
+@needs_semgrep
+@pytest.mark.parametrize("fixture", sorted(TLS_FIXTURES))
+def test_each_language_s_tls_rules_match_its_fixture(tmp_path, fixture):
+    """A TLS endpoint and its role, a legacy floor that is set (not compared), named curves, and whether the
+    file sets its groups. TLS 1.2 and 1.3 floors, and Java's "SSL" (any version the JDK allows), are not
+    legacy; MINIMUM_SUPPORTED is a possible legacy floor, at low confidence."""
+    name, text, expected = TLS_FIXTURES[fixture]
+    _, observations, _ = _scan(tmp_path, {name: text})
+    found = {(o.location, o.algorithm_raw + (f"-{o.key_bits}" if o.key_bits else ""),
+              o.evidence.removeprefix("rule:semgrep/"), o.role) for o in observations}
+    assert found == expected
+    assert all(o.protocol == "TLS" for o in observations if o.algorithm_raw in (CTX, PINNED))
+    assert {o.evidence for o in observations if o.confidence.value == "low"} <= {"rule:semgrep/py-tls-lowest-floor"}
+    if fixture == "python":
+        assert any(o.confidence.value == "low" for o in observations)
+
+
+@needs_semgrep
+def test_tls_seen_by_both_code_collectors_counts_once(tmp_path):
+    # source_code and semgrep both read Python TLS contexts, legacy floors and curves; together they must
+    # corroborate each line, not report it twice, and agree on the role even where only one could see it.
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "srv.py").write_text(
+        "import ssl\nctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nctx.minimum_version = ssl.TLSVersion.TLSv1\n"
+        "ctx.load_cert_chain(cert, key)\nconn = ctx.wrap_socket(sock, server_side=True)\n"
+        'ctx.set_ecdh_curve("secp384r1")\n')
+    (code / "auth.py").write_text("import ssl\nauth = ssl.create_default_context(\n"
+                                  "    purpose=ssl.Purpose.CLIENT_AUTH)\n")
+    assets, _, _ = run(tmp_path, [system(targets=[
+        {"collector": "source_code", "target": str(code)},
+        {"collector": "semgrep", "target": str(code), "options": {"semgrep": BINARY}},
+    ])], scope_paths=(code,))
+    server, auth = assets[(PINNED, "key_exchange")], assets[(CTX, "key_exchange")]
+    assert (server["role"], server["locations"]) == ("server", ["srv.py:2", "srv.py:3", "srv.py:4", "srv.py:5"])
+    assert (auth["role"], auth["locations"]) == ("server", ["auth.py:2"])  # only Semgrep sees the purpose
+    legacy, curve = assets[("Legacy TLS", "unknown")], assets[("ECDH", "key_exchange")]
+    assert (legacy["locations"], legacy["kind"], curve["locations"], curve["key_bits"]) == (
+        ["srv.py:3"], "defect", ["srv.py:6"], 384)
+    for a in (server, auth, legacy, curve):
+        assert a["discovery_methods"] == ["semgrep", "source_code"]
+        assert a["observation_count"] == len(a["occurrences"]) == len(a["locations"])
+    assert len(assets) == 4
+
+
+def _both(tmp_path, files):
+    code = tmp_path / "code"
+    code.mkdir()
+    for name, text in files.items():
+        (code / name).write_text(text)
+    assets, _, _ = run(tmp_path, [system(targets=[
+        {"collector": "source_code", "target": str(code)},
+        {"collector": "semgrep", "target": str(code), "options": {"semgrep": BINARY}},
+    ])], scope_paths=(code,))
+    return assets
+
+
+@needs_semgrep
+def test_where_the_code_collectors_disagree_on_a_role_the_server_is_kept(tmp_path):
+    """Semgrep resolves an aliased Purpose and sees a server; the line reader takes it for a client.
+    One place is one TLS item, and a server must not be reported as a client that needs no scan."""
+    assets = _both(tmp_path, {"srv.py": "import ssl\nfrom ssl import Purpose as P\n"
+                                        "ctx = ssl.create_default_context(P.CLIENT_AUTH)\n"})
+    tls = [a for a in assets.values() if a["protocol"] == "TLS"]
+    assert [(a["role"], a["locations"]) for a in tls] == [("server", ["srv.py:3"])]
+    assert tls[0]["discovery_methods"] == ["semgrep", "source_code"]
+
+
+@needs_semgrep
+def test_groups_set_on_a_marked_line_do_not_make_the_file_set_its_groups(tmp_path):
+    """A marker says the line only describes cryptography; Semgrep's match there must not pin the file."""
+    assets = _both(tmp_path, {"srv.py": "import ssl\nserver = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+                                        "server.set_ecdh_curve(CURVE)  # qsentinel: describes-crypto example\n"})
+    tls = [a for a in assets.values() if a["protocol"] == "TLS"]
+    assert [(a["algorithm"], a["locations"]) for a in tls] == [("TLS key exchange", ["srv.py:2"])]
+
+
+@needs_semgrep
+def test_a_legacy_setting_split_over_lines_is_one_place(tmp_path):
+    """Both code collectors put a setting on its value's line, so they corroborate it, not double it."""
+    assets = _both(tmp_path, {"a.py": "import ssl\nctx = ssl.SSLContext(\n    ssl.PROTOCOL_TLSv1_1,\n)\n"
+                                      "s = ssl.wrap_socket(sock,\n                    ssl_version=ssl.PROTOCOL_TLSv1)\n"})
+    legacy = assets[("Legacy TLS", "unknown")]
+    assert legacy["locations"] == ["a.py:3", "a.py:6"]
+    assert legacy["discovery_methods"] == ["semgrep", "source_code"]

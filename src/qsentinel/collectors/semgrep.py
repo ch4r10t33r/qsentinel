@@ -29,7 +29,7 @@ import yaml
 
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, markers, register
-from .source_code import MAX_BYTES, SKIP_DIRS, is_non_production, iter_source_files
+from .source_code import MAX_BYTES, SKIP_DIRS, TLS_CONTEXT, TLS_PINNED, is_non_production, iter_source_files
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
 LANGUAGES = "Python, Java, Go, JavaScript and TypeScript"
@@ -38,13 +38,15 @@ EXTENSIONS = {".py", ".java", ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts
 COVERS = ("Rules cover Python's cryptography, PyCryptodome and hashlib (RSA, DSA, DH, EC, Ed25519, X25519, "
           "hashes, AES); Java's JCA getInstance calls (key pairs, signatures, digests, ciphers, key agreement); "
           "Go's standard library (RSA, ECDSA, ECDH, X25519, Ed25519, ML-KEM, md5/sha1/sha256/sha512); and Node's "
-          "crypto module (key pairs, hashes, HMAC, ciphers, ECDH). Other libraries, and in-house wrappers around "
-          "these, are not followed.")
+          "crypto module (key pairs, hashes, HMAC, ciphers, ECDH). TLS set up in code is found in Python's ssl and "
+          "server settings (uvicorn, Flask, gunicorn), Go's crypto/tls, Node's tls and https, and Java's SSLContext, "
+          "with legacy protocol floors and named curves; what a context negotiates is listed to confirm at run "
+          "time. Other libraries, and in-house wrappers around these, are not followed.")
 # A key size the code states: an integer literal, or a curve name (SECP384R1, P-256, prime256v1,
-# brainpoolP384r1, elliptic.P521()). Anything else (a conditional, a call, an identifier) is unknown.
+# brainpoolP384r1, elliptic.P521(), tls.CurveP256). Anything else (a conditional, a call, an identifier) is unknown.
 _LITERAL = re.compile(r"^\d{3,5}$")
 _CURVE = re.compile(r"(?i)^(?:[\w.]*\.)?(?:nist ?)?(?:secp(\d{3})[rk]1|sect(\d{3})[rk]1|p-?(\d{3})|prime(\d{3})v1"
-                    r"|brainpoolp(\d{3})[rt]1)(?:\(\))?$")
+                    r"|brainpoolp(\d{3})[rt]1|curvep(\d{3}))(?:\(\))?$")
 _CIPHER = re.compile(r"(?i)^(aes-(?:128|192|256)|des-ede3|chacha20|rc4|des|bf)")
 
 
@@ -190,8 +192,21 @@ class SemgrepCode(Collector):
         out = []
         marked: dict[Path, markers.Markers] = {}
         tally = markers.Tally()
+
+        def marks(r: dict) -> tuple[Path, markers.Markers]:
+            relative = Path(r["path"]).resolve().relative_to(root.resolve())
+            if relative not in marked:
+                _, marked[relative] = markers.read(relative, (root / relative).read_text(errors="ignore"))
+                tally.add_problems(relative, marked[relative])
+            return relative, marked[relative]
+
+        # Files that set their TLS groups, where a marker does not say the code only describes them.
+        pinned = {r["path"] for r in results
+                  if _meta(r).get("pins") and marks(r)[1].reason(r["start"]["line"]) is None}
         for r in results:
             meta = _meta(r)
+            if meta.get("marks_only"):  # it only marks its file (see pinned)
+                continue
             rule = meta.get("variant_of") or r["check_id"].rsplit(".", 1)[-1]
             if "variant_of" not in meta and (r["path"], r["start"]["offset"], r["end"]["offset"], rule) in sized:
                 continue
@@ -200,16 +215,16 @@ class SemgrepCode(Collector):
                 algorithm = _fill(algorithm, _value(r) or "unknown")
             if meta.get("bits"):
                 bits = _bits(_value(r))
-            relative = Path(r["path"]).resolve().relative_to(root.resolve())
-            if relative not in marked:
-                _, marked[relative] = markers.read(relative, (root / relative).read_text(errors="ignore"))
-                tally.add_problems(relative, marked[relative])
-            reason = marked[relative].reason(r["start"]["line"])
+            if algorithm == TLS_CONTEXT and r["path"] in pinned:
+                algorithm = TLS_PINNED
+            relative, marks_here = marks(r)
+            reason = marks_here.reason(r["start"]["line"])
             tally.suppressed += reason is not None
             out.append(Observation(
                 collector=self.name, target=target, location=f"{relative}:{r['start']['line']}",
                 algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
-                key_bits=bits, confidence=Confidence.MEDIUM,
+                key_bits=bits, protocol=meta.get("protocol"), role=meta.get("role"),
+                confidence=Confidence(meta.get("confidence", "medium")),
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
                 evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative), suppressed=reason,
             ))

@@ -244,6 +244,40 @@ source text copied into the evidence (5), because its author wrote it to be read
 160 characters and escaped wherever it is rendered. A real use that is not a risk, such as SHA-1 for an
 identifier, is not a description and is left to a reviewer's ruling.
 
+**13k. TLS set up in code is listed to confirm at run time, not scored.**
+Code that sets up TLS (Python's `ssl` and server settings, Go's `crypto/tls`, Node's `tls` and `https`,
+Java's `SSLContext`) shows that the system terminates or originates TLS, and often in which role, but not
+what it negotiates: the key-exchange groups come from the TLS library linked at run time (OpenSSL 3.5 and
+later offer X25519MLKEM768 first) and the certificate key from the certificate deployed. Scored as an
+unknown, such a context pulled every readiness score towards the middle: it raised a system with RSA-2048
+by 20 points and lowered a Go service pinning X25519MLKEM768 by 20. So it is a finding of its own kind,
+`runtime`, set by `runtime: true` on its knowledge-base entry: in the inventory and the CBOM, never
+scored, left out of readiness, principal risks, triage, the change counts (`qsentinel diff`) and the
+summary's asset counts, and listed in its own report section with an action by role. A kind, not an
+exposure, because nothing about the algorithm is unknown: what is missing is a run-time observation.
+
+A server is scanned with `tls_endpoint`; a client's groups come from its library, confirmed by an SBOM,
+and the server it connects to picks one. qsentinel cannot tell which server in the code a `tls_endpoint`
+host and port reach, so a scan in the same system is shown as "not confirmed", never as examined: a
+reviewer records what the scan or SBOM showed with `qsentinel decide ... approve`, the ruling is shown
+beside the item, and only then does a server leave the coverage section's NOT EXAMINED line. Contexts
+whose role the code does not show have a NOT EXAMINED line of their own, not counted as servers.
+
+When code that runs (not a comment, not inside a `describes-crypto` marker, 13j) sets the groups
+(`set_ecdh_curve`, Go `CurvePreferences` as a field or an assignment), or points OpenSSL at a
+configuration file by setting `OPENSSL_CONF`, the file's item is `TLS key exchange set in code` and says
+so, and each group the code names is rated as itself. A TLS 1.0 or 1.1 floor that is set, not merely
+compared against, is the Legacy TLS defect; `MINIMUM_SUPPORTED` is one at low confidence.
+
+The role comes from the rule id (a Go `tls.Config` given to an HTTP transport's `TLSClientConfig` is a
+client's). Where the collectors disagree at one place, server wins: Semgrep resolves an aliased
+`Purpose.CLIENT_AUTH` that the line reader takes for a client. Where one could not tell it (a purpose on
+the next line), the role told at the same place fills in, else server if the file has a server context (a
+`load_cert_chain` beside it). A role is never filled in as client from elsewhere in the file: a server
+that also makes one outbound call would read as a client needing no scan. Role is part of the item's id,
+so this also keeps an added outbound call from changing a server's id. Both code collectors report the
+same line for the same thing, a multi-line setting on its value's line, so a context both see counts once.
+
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
 can read and extend it. If a client needs a tiny static collector binary, only the collector has
@@ -318,7 +352,12 @@ judgment, to refit against signed-off engagements. `default` holds uncalibrated 
   at a million), a first-draft calibration; they never lift a finding past its priority cap.
 - The Helm chart is linted, rendered and installed on a kind cluster in CI, where its Job runs to
   completion; it has not been run on a production cluster or with the log-volume mounts.
-- The `source_code` collector is regex-based. The `semgrep` collector parses code calls in Python, Java, Go and
+- The `source_code` collector is regex-based; it reads TLS contexts in Python only, and in Go, Node and Java
+  only their legacy version settings, which the `semgrep` rules also cover with the contexts themselves.
+  Neither reads Node's `tls.DEFAULT_MIN_VERSION` or `secureProtocol`, `https.request` or `https.Agent`, or
+  Java's `SSLContext.getDefault()` or `setEnabledProtocols`, and the Node rules match the receivers `tls`,
+  `https` and `http2` by name.
+  The `semgrep` collector parses code calls in Python, Java, Go and
   JavaScript/TypeScript and reads key sizes through constants; its rules do not yet cover C#, PHP, Rust or
   libsodium, nor configuration, which `source_code` still reads. It is tested with Semgrep 1.188.0 (pinned in CI),
   reports files over 1 MB and files Semgrep does not read (such as `.mts` and `.cts`) as not scanned, and
