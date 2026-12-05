@@ -124,12 +124,71 @@ def yarn_lock(path: Path, text: str) -> list[Package]:
     return _mark_direct(path, out)
 
 
+_JSONC_TRAILING_COMMA = re.compile(r'("(?:[^"\\]|\\.)*")|,(\s*[}\]])')
+_DEP_SECTIONS = ("dependencies", "optionalDependencies", "peerDependencies")
+
+
+def _bun_names(key: str) -> list[str]:
+    """'a/@s/b/c' -> ['a', '@s/b', 'c']: the chain of package names a nested bun.lock key is made of."""
+    names: list[str] = []
+    for part in key.split("/"):
+        if names and names[-1].startswith("@") and "/" not in names[-1]:
+            names[-1] += "/" + part
+        else:
+            names.append(part)
+    return names
+
+
+def bun_lock(path: Path, text: str) -> list[Package]:
+    """Bun's text lockfile (bun.lock, JSON with trailing commas). A package reachable only from
+    devDependencies is marked dev; nested keys ('parent/child') are copies not hoisted to the top."""
+    data = json.loads(_JSONC_TRAILING_COMMA.sub(lambda m: m[1] or m[2], text))
+    workspaces: dict[str, dict] = data.get("workspaces") or {}
+    entries: dict[str, list] = data.get("packages") or {}
+    direct = {n for ws in workspaces.values() for s in (*_DEP_SECTIONS, "devDependencies") for n in ws.get(s) or {}}
+    workspace_of = {e[0].split("@workspace:", 1)[0]: e[0].split("@workspace:", 1)[1]
+                    for e in entries.values() if e and "@workspace:" in e[0]}
+
+    def resolve(parent: str, name: str) -> str | None:
+        chain = _bun_names(parent) if parent else []
+        while True:  # Node's lookup: the nearest nested copy, then the hoisted one
+            key = "/".join([*chain, name])
+            if key in entries:
+                return key
+            if not chain:
+                return None
+            chain.pop()
+
+    runtime: set[str] = set()
+    todo = [("", n) for ws in workspaces.values() for s in _DEP_SECTIONS for n in ws.get(s) or {}]
+    while todo:
+        parent, name = todo.pop()
+        if (key := resolve(parent, name)) is None or key in runtime:
+            continue
+        runtime.add(key)
+        if name in workspace_of:  # a workspace package: its own runtime dependencies count too
+            ws = workspaces.get(workspace_of[name]) or {}
+            todo += [("", n) for s in _DEP_SECTIONS for n in ws.get(s) or {}]
+            continue
+        info = next((x for x in entries[key][1:] if isinstance(x, dict)), {})
+        todo += [(key, n) for s in _DEP_SECTIONS for n in info.get(s) or {}]
+
+    out = []
+    for key, entry in entries.items():
+        if not entry or "@workspace:" in entry[0] or "@" not in entry[0][1:]:
+            continue
+        name, version = entry[0].rsplit("@", 1)
+        out.append(_pkg("npm", name, version, path, text, f'"{key}": [',
+                        direct=len(_bun_names(key)) == 1 and name in direct, dev=key not in runtime))
+    return out
+
+
 def package_json(path: Path, text: str) -> list[Package]:
     """Declared ranges, used only where no lockfile sits beside it; also the Node version pin."""
     data = json.loads(text)
     out = []
     if not any((path.parent / lock).is_file() for lock in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock",
-                                                         "npm-shrinkwrap.json")):
+                                                         "npm-shrinkwrap.json", "bun.lock")):
         for section, dev in (("dependencies", False), ("optionalDependencies", False), ("devDependencies", True)):
             for name, spec in (data.get(section) or {}).items():
                 out.append(_pkg("npm", name, _version(str(spec)), path, text, f'"{name}"', direct=True, dev=dev))
@@ -430,7 +489,7 @@ def sbom(path: Path, text: str) -> list[Package]:
 
 READERS: dict[str, Reader] = {
     "package-lock.json": package_lock, "npm-shrinkwrap.json": package_lock, "pnpm-lock.yaml": pnpm_lock,
-    "yarn.lock": yarn_lock, "package.json": package_json,
+    "yarn.lock": yarn_lock, "bun.lock": bun_lock, "package.json": package_json,
     "uv.lock": uv_lock, "poetry.lock": poetry_lock, "Pipfile.lock": pipfile_lock, "pyproject.toml": pyproject,
     "go.mod": go_mod, "Cargo.lock": cargo_lock, "Gemfile.lock": gemfile_lock, "composer.lock": composer_lock,
     "pom.xml": pom_xml, "build.gradle": gradle, "build.gradle.kts": gradle, "packages.lock.json": nuget_lock,

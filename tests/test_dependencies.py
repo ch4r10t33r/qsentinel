@@ -1,6 +1,7 @@
 """Dependencies and runtimes: what a system ships with, what it brings, and what to do about it."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -228,6 +229,45 @@ def test_each_format_yields_the_package_and_its_line(tmp_path, name, text, expec
     assert found, [p.name for p in reader(path, text)]
     p = found[0]
     assert (p.ecosystem, p.name, p.version, p.direct, int(p.declared_at.rsplit(":", 1)[1])) == expected
+
+
+BUN_LOCK = """{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {"name": "root", "devDependencies": {"vitest": "5.0.0",},},
+    "packages/api": {"name": "@x/api", "dependencies": {"jose": "^5",}, "devDependencies": {"node-forge": "1",},},
+  },
+  "packages": {
+    "@x/api": ["@x/api@workspace:packages/api"],
+
+    "jose": ["jose@5.9.6", "", {}, "sha512-a"],
+
+    "node-forge": ["node-forge@1.3.1", "", {}, "sha512-b"],
+
+    "vitest": ["vitest@5.0.0", "", { "dependencies": { "tweetnacl": "^0.14" } }, "sha512-c"],
+
+    "tweetnacl": ["tweetnacl@1.0.3", "", {}, "sha512-d"],
+
+    "vitest/tweetnacl": ["tweetnacl@0.14.5", "", {}, "sha512-e"],
+  }
+}
+"""
+
+
+def test_bun_lock_lists_every_package_and_marks_dev_only_ones():
+    """A Bun monorepo's packages are only in its root bun.lock; without it a crypto library pulled in
+    transitively goes unseen. What only test tooling pulls in must not count against production."""
+    path = Path("bun.lock")
+    found = {(p.name, p.version): p for p in lockfiles.bun_lock(path, BUN_LOCK)}
+    assert set(found) == {("jose", "5.9.6"), ("node-forge", "1.3.1"), ("vitest", "5.0.0"),
+                          ("tweetnacl", "1.0.3"), ("tweetnacl", "0.14.5")}
+    jose = found["jose", "5.9.6"]
+    assert (jose.direct, jose.dev, jose.declared_at) == (True, False, "bun.lock:10")
+    assert found["node-forge", "1.3.1"].dev  # a dev dependency of a workspace
+    nested = found["tweetnacl", "0.14.5"]  # the copy vitest resolves to, so dev; not direct
+    assert (nested.dev, nested.direct) == (True, False)
+    assert found["tweetnacl", "1.0.3"].dev  # hoisted but nothing at runtime reaches it
+    assert lockfiles.reader_for(Path("x/bun.lock")) is lockfiles.bun_lock
 
 
 def test_a_malformed_file_is_reported_and_does_not_hide_the_others(tmp_path):

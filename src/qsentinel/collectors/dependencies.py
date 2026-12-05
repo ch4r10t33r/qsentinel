@@ -16,7 +16,7 @@ from . import Collector, register
 from .lockfiles import reader_for
 from .source_code import SKIP_DIRS, is_non_production
 
-LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock",
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock",
              "Pipfile.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "packages.lock.json", "go.mod"}
 
 
