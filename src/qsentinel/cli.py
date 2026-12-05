@@ -244,10 +244,12 @@ def _dispatch(args) -> None:
             return
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
               f"{len(changed['accepted'])} accepted as a risk (not resolved), "
+              f"{len(changed['reopened'])} re-opened (accepted before), "
               f"{history.marked_counts([c['reason'] for c in changed['marked']])} (not resolved), "
               f"{len(changed['unexamined'])} not re-examined (not re-scanned cleanly; not resolved), "
               f"{len(changed['changed'])} re-rated")
-        for kind, detail in (("new", None), ("resolved", "reason"), ("accepted", "reason"), ("marked", "reason"),
+        for kind, detail in (("new", None), ("resolved", "reason"), ("accepted", "reason"), ("reopened", "reason"),
+                             ("marked", "reason"),
                              ("unexamined", "reason"), ("changed", "change")):
             for item in changed[kind]:
                 print(f"  {kind:10} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"

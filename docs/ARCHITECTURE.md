@@ -322,14 +322,35 @@ with shorter keys still verify, with a warning, so that earlier evidence stays r
 Some findings are real and deliberately tolerated, such as the SSH probe's own one-off key exchange.
 Approving keeps them counting against readiness; rejecting misreports them as false positives. `decide
 ... accept` records a third ruling, under the rules of 10a: only a person can make it (the triage agent
-may not even propose it, and the state counts only with a named person behind it), and it needs a reason.
-An accepted finding keeps its score and stays in the inventory and CBOM with its review state; the
-report lists it under "Accepted risks" with who, when and why, and `diff` shows it as accepted, never as
-resolved. It is left out of readiness, principal risks, the executive summary's top findings, the
+may not even propose it), and it needs a person and a reason. These are checked where rulings are
+applied, not only where they are written: a stored acceptance with no person, no reason, `approved`
+false or no files is not applied, and the finding waits for a new ruling.
+
+A finding id stands for every place in a system with the same algorithm and usage, so an acceptance
+records the target and file of each place the person saw (lines are left out, since they move). It
+holds only while the finding is seen in no other file. If it appears anywhere new, the acceptance
+lapses: the finding counts again, waits for review with a note naming the new files, and `diff`
+shows it as re-opened. A place nobody looked at never inherits an acceptance. (`reject` still covers the
+whole id; issue #51.) A TLS context set up in code (#42's runtime kind) has no score and cannot be
+accepted; confirm it with approve.
+
+An accepted finding keeps its score and stays in the inventory and CBOM with its review state. The
+report lists it under "Accepted risks" with every location and who, when and why. `diff` shows it as
+accepted, never as resolved; a withdrawn acceptance shows as re-opened, not new; and a finding fixed
+while accepted shows as resolved. It is left out of readiness, principal risks, the findings tables, the
 backlog and the dashboard's open counts, because accepting a risk is a decision about it, not progress.
-The decision store stays as it was: `approved` is kept and an optional `verdict` is written only for an
-acceptance, with `approved` true, so older stores load unchanged and a version that predates `accept`
-reads it as a confirmed finding, which still counts, rather than as a cleared one.
+The report and the dashboard say how many accepted risks the readiness figure excludes, and the
+executive summary's figures (vulnerable, HNDL, priorities, top findings) all leave them out and say
+how many there are. The algorithm is still in use, so they still count in the exposure overview and
+in the rubric's public-key migration and priority-system protection measures, and an accepted finding
+with a public break stays in the confirmed-break list, marked as accepted.
+
+The decision store stays as it was: `approved` is kept, and optional `verdict` and `files` fields are
+written only for an acceptance, with `approved` true, so older stores load unchanged and a version that
+predates `accept` reads it as a confirmed finding, which still counts, rather than as a cleared one.
+That holds for the store only. A version that predates `accept` cannot read a run directory whose
+inventory or history snapshots hold an accepted finding: `assess`, `diff` and `dashboard` stop on the
+unknown review state there.
 
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants

@@ -15,7 +15,7 @@ import io
 import json
 from collections import defaultdict
 
-from ..decisions import Decision
+from ..decisions import Decision, ruling_on
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, FixRoute, Priority
 
@@ -42,10 +42,8 @@ def unapplied(assets: list[CryptoAsset], rulings: dict[str, Decision]) -> list[s
     """Findings whose latest ruling the inventory does not yet reflect: `decide` was run after `assess`."""
     by_id = {a.id: a for a in assets}
     return sorted(
-        fid for fid, d in rulings.items() if fid in by_id and (
-            by_id[fid].review is not d.review
-            or by_id[fid].decided_by != d.by
-        )
+        fid for fid, d in rulings.items() if fid in by_id and ruling_on(by_id[fid], d)[:2] != (
+            by_id[fid].review, by_id[fid].decided_by)
     )
 
 

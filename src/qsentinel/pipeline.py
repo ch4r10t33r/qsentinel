@@ -19,7 +19,7 @@ from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
 from .agents.triage import triage
 from .collectors import REGISTRY
-from .decisions import DecisionStore
+from .decisions import DecisionStore, ruling_on
 from .engine.areas import area_statuses
 from .engine.context import apply_context
 from .engine.dependencies import expand
@@ -134,9 +134,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         if a.llm_derived:
             a.review, a.review_note = Review.NEEDS_HUMAN, "Found by LLM analysis only; a reviewer must confirm it."
         if ruling := rulings.get(a.id):
-            a.review = ruling.review
-            a.decided_by = ruling.by
-            a.review_note = f"{ruling.by}, {ruling.at[:10]}: {ruling.reason}".rstrip(": ")
+            a.review, a.decided_by, a.review_note = ruling_on(a, ruling)
         a.awaiting_review = a.review is Review.NEEDS_HUMAN or (
             a.review is Review.FALSE_POSITIVE and not a.decided_by
         )
@@ -153,6 +151,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     shipped = [a for a in assets if not a.non_production]
     # Rated findings only: TLS set up in code is counted on its own, below.
     rated = [a for a in shipped if a.kind is not FindingKind.RUNTIME]
+    # The summary's figures leave accepted risks out, all of them alike, and say how many there are.
+    open_ = [a for a in shipped if not accepted(a)]
     decisions = DecisionStore(out)
     areas = area_statuses(load_coverage_areas(), coverage, manifest, decisions.latest("area"))
     rubric = load_rubric(profile)
@@ -164,17 +164,17 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "assets": sum(not dismissed(a) for a in rated),
         "non_production_assets": len(assets) - len(shipped),
         "readiness_score": readiness,
-        "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in shipped),
-        "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in shipped),
-        "publicly_broken": sum(a.publicly_broken for a in shipped),
-        "hndl_exposed": sum(a.hndl_exposed for a in shipped),
-        "evidence_exposed": sum(a.evidence_exposed for a in shipped),
+        "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in open_),
+        "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in open_),
+        "publicly_broken": sum(a.publicly_broken for a in open_),
+        "hndl_exposed": sum(a.hndl_exposed for a in open_),
+        "evidence_exposed": sum(a.evidence_exposed for a in open_),
         "crypto_dependencies": {s: sum(d.status == s for d in dependencies if not d.non_production)
                                 for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
         "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)
                                          for d in alerted),
         "by_priority": dict(Counter(a.priority.value for a in rated if not accepted(a))),
-        "accepted_risks": sum(accepted(a) for a in assets),
+        "accepted_risks": len(shipped) - len(open_),
         "needs_review": waiting,
         "tls_set_up_in_code_to_confirm": sum(a.kind is FindingKind.RUNTIME and not dismissed(a) for a in shipped),
         "coverage_gaps": sum(not c.ok for c in coverage),

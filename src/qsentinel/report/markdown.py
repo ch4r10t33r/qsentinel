@@ -80,8 +80,9 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
     ]
 
 
-def _confirmed_break(scored: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
-    broken = [a for a in scored if a.publicly_broken]
+def _confirmed_break(scored: list[CryptoAsset], risks: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
+    # An accepted risk stays here: a person may accept a broken algorithm, but the report never hides one.
+    broken = [a for a in scored + risks if a.publicly_broken]
     if not broken:
         return []
     return [
@@ -89,8 +90,9 @@ def _confirmed_break(scored: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
         "The knowledge base records a public, practical break of an algorithm this estate uses. "
         "Contain before migrating:",
         "\n".join(f"{n}. {step}" for n, step in enumerate(kb.containment, 1)),
-        _table(["System", "Algorithm", "Seen at", "Owner"],
-               [[a.system, _name(a), _seen(a), a.fix_owner] for a in _ranked(broken)]),
+        _table(["System", "Algorithm", "Seen at", "Owner", "Ruling"],
+               [[a.system, _name(a), _seen(a), a.fix_owner, f"accepted by {a.decided_by}" if accepted(a) else ""]
+                for a in _ranked(broken)]),
     ]
 
 
@@ -373,11 +375,17 @@ def _review(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]
 def _accepted(risks: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     return [
         "## Accepted risks",
-        "Real findings a named person accepted, with when and why. They keep their score here but are left out of "
-        "the readiness score, principal risks and the backlog. Revisit each when its reason stops holding.",
-        _table(["Ref", "Priority", "Score", "System", "Algorithm", "Usage", "Seen at", "Accepted (who, when: why)"],
-               [[refs[a.id], a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, _seen(a),
-                 a.review_note] for a in _ranked(risks)]) if risks else "None.",
+        "Real findings a named person accepted, with when and why, and every place each was seen. They keep their "
+        "score here but are left out of the readiness score, principal risks, the findings tables, the executive "
+        "summary's figures and the backlog. The algorithm is still in use, so they still count in the exposure "
+        "overview, in the confirmed-break list if it has a public break, and in the rubric's public-key migration "
+        "and priority-system protection measures. An acceptance covers only the files listed: if the finding "
+        "is seen anywhere else, it lapses and the finding waits for a new ruling. Revisit each when its reason "
+        "stops holding.",
+        _table(["Ref", "Priority", "Score", "Kind", "System", "Algorithm", "Usage", "Seen at",
+                "Accepted (who, when: why)"],
+               [[refs[a.id], a.priority.value, a.risk_score, a.kind.value, a.system, _name(a), a.usage.value,
+                 ", ".join(a.locations), a.review_note] for a in _ranked(risks)]) if risks else "None.",
     ]
 
 
@@ -462,19 +470,20 @@ def _changes(changes: dict | None) -> list[str]:
         return []
     new, resolved, changed = changes["new"], changes["resolved"], changes["changed"]
     unexamined, marked = changes["unexamined"], changes.get("marked", [])
-    risks = changes.get("accepted", [])
+    risks, reopened = changes.get("accepted", []), changes.get("reopened", [])
     gap = (f", {len(unexamined)} not re-examined because what found them did not re-scan cleanly (not counted as "
            "resolved)" if unexamined else "")
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
             f"resolved{gap}, {marked_counts([c['reason'] for c in marked])} (not resolved), {len(risks)} accepted "
-            f"as a risk (not resolved), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            f"as a risk (not resolved), {len(reopened)} re-opened (accepted before), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
             "with `qsentinel diff <dir>`.")
-    if not (new or resolved or risks or marked or unexamined or changed):
+    if not (new or resolved or risks or reopened or marked or unexamined or changed):
         return [head]
     rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"], ""] for c in new]
             + [["resolved", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in resolved]
             + [["accepted", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in risks]
+            + [["re-opened", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in reopened]
             + [["marked", c["priority"], c["system"], c["algorithm"], c["location"], _plain(c["reason"])]
                for c in marked]
             + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]]
@@ -521,7 +530,8 @@ def _method(profile: Profile) -> list[str]:
         "- Readiness score = 100 minus the average finding score, each finding weighted by its system's "
         "criticality (1-5): sum(criticality x score) / sum(criticality). It is an average, so read it with the "
         "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed, or whose "
-        "risk a person accepted, is left out.\n"
+        "risk a person accepted, is left out; the exposure overview and the rubric still count an accepted risk, "
+        "because the algorithm is still in use.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
         "reviewer, who must give the evidence. Thresholds and level definitions are in the rubric file, unless the "
         "profile overrides them. The report cannot be signed off while any reviewer-rated activity is unrated.\n"
@@ -553,8 +563,10 @@ def render(
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
-    # Accepted risks are listed in their own section, whatever their score, and in none of the others.
+    # Accepted risks are listed in their own section, whatever their score, and in no other findings table
+    # except the confirmed-break list.
     risks = [a for a in assets if accepted(a)]
+    excluded = sum(not a.non_production for a in risks)  # test code is out of readiness anyway
     scored = [a for a in assets if a.risk_score > 0 and not a.non_production and not accepted(a)]
     test_code = [a for a in assets if a.risk_score > 0 and a.non_production and not accepted(a)]
     exposure = Counter(a.exposure.value for a in assets
@@ -562,11 +574,12 @@ def render(
     refs = _refs(scored, test_code, risks)
     parts = [
         *_header(run, profile, len(waiting)),
-        *_confirmed_break(scored, kb),
+        *_confirmed_break(scored, risks, kb),
         "## Executive summary",
         summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
         f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
-        "coverage listed below.",
+        "coverage listed below."
+        + (f" It excludes {excluded} accepted risk(s), listed under Accepted risks." if excluded else ""),
         *_milestones(profile, rubric, rubric_rows),
         *_principal_risks(scored, refs),
         *_changes(changes),

@@ -25,9 +25,12 @@ def draft_summary(facts: dict, llm: LLM | None, log: AgentLog) -> tuple[str, boo
             return text, True
 
     p = facts["by_priority"]
+    accepted = facts.get("accepted_risks", 0)
     return (
         f"{facts['assets']} cryptographic assets were identified across {facts['systems']} system(s). "
-        f"{facts['vulnerable']} use public-key algorithms that a quantum computer would break, and "
+        + (f"{accepted} of them are risks a named person accepted; they are listed in the report and left out of "
+           "the figures that follow and of the readiness score. " if accepted else "")
+        + f"{facts['vulnerable']} use public-key algorithms that a quantum computer would break, and "
         f"{facts['hndl_exposed']} of those protect data that must stay confidential beyond the planning "
         f"horizon, so traffic recorded today is already at risk. "
         f"{p.get('critical', 0)} finding(s) are critical priority and {p.get('high', 0)} high. "

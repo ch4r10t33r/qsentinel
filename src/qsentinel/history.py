@@ -192,11 +192,15 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     coverage recorded, nothing that is gone can be called resolved. A finding that is gone because a
     ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not resolved:
     someone asserted it describes cryptography, and the change says so with their reason. One a person
-    accepted as a risk is "accepted": it is still there, so it is never called resolved.
+    accepted as a risk is "accepted": it is still there, so it is never called resolved. One whose acceptance
+    was withdrawn or lapsed is "re-opened", not new: it was there all along. One that was accepted and is
+    now gone is judged like any other gone finding, so a fix made while it was accepted shows as resolved.
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
     accepted_now = {a.id: a for a in after if accepted(a)}
+    accepted_before = {a.id: a for a in before if accepted(a) and not a.non_production}
+    present = {a.id for a in after}
     tests_before, tests_after = _test_files(before), _test_files(after)
 
     def moved(a: CryptoAsset) -> bool:
@@ -220,8 +224,9 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
                      if (r := marks.get((a.system, o.target, _file(o.location), evidence)))), None)
 
     resolved, unexamined, marked, accepted_ = [], [], [], []
-    for fid in sorted(old.keys() - new.keys()):
-        a = old[fid]
+    gone = (old.keys() - new.keys()) | (accepted_before.keys() - present)
+    for fid in sorted(gone | (accepted_before.keys() & dismissed_now)):
+        a = old.get(fid) or accepted_before[fid]
         if fid in dismissed_now:
             resolved.append(row(a, reason="dismissed by a reviewer"))
         elif fid in accepted_now:
@@ -247,9 +252,12 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         if shifts:
             changed.append(row(b, change="; ".join(shifts)))
     return {
-        "new": [row(new[i]) for i in sorted(new.keys() - old.keys())],
+        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys())],
         "resolved": resolved,
         "accepted": accepted_,
+        "reopened": [row(new[i], reason=f"accepted before; now {new[i].review.value.replace('_', ' ')}"
+                         + (f" ({new[i].review_note})" if new[i].review_note else ""))
+                     for i in sorted(new.keys() & accepted_before.keys())],
         "marked": marked,
         "unexamined": unexamined,
         "changed": changed,

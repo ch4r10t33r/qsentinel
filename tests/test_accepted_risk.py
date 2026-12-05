@@ -5,17 +5,20 @@ creates no work, and no agent can set it."""
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 
 import pytest
+from test_findings import SERVER, code_run, tls_items
 
-from helpers import TODAY, FakeLLM, inventory, run, system
+from helpers import REPO, TODAY, FakeLLM, inventory, run, system
 from qsentinel import history, pipeline, review
-from qsentinel.decisions import Decision, DecisionStore
+from qsentinel.decisions import Decision, DecisionStore, files, ruling_on
 from qsentinel.engine.scoring import accepted, readiness_score
+from qsentinel.knowledge import Break, load_kb
 from qsentinel.manifest import load_manifest
-from qsentinel.models import Confidence, CryptoAsset, FixRoute, Priority, Review, Usage
+from qsentinel.models import Confidence, CryptoAsset, FindingKind, FixRoute, Priority, Review, Usage
 from qsentinel.report import backlog, dashboard
 
 REASON = "ephemeral probe keys protect no data"
@@ -25,7 +28,7 @@ def _accept_rsa(tmp_path):
     """Run the sample, then accept its highest-scoring shipped finding (RSA at payments.py:13) and re-assess."""
     assets, _, out = run(tmp_path, [system()])
     rsa = assets[("RSA", "unknown")]
-    assert rsa["priority"] == "high" and not rsa["non_production"]  # it would otherwise lead the report
+    assert rsa["priority"] in ("critical", "high") and not rsa["non_production"]  # it would otherwise lead the report
     before = json.loads((out / "run.json").read_text())["readiness_score"]
     review.accept(out, rsa["id"], by="Asha Rao", reason=REASON)
     pipeline.assess(out, today=TODAY)
@@ -52,7 +55,10 @@ def test_an_accepted_risk_stays_in_the_report_with_who_when_and_why(tmp_path):
     ruling = DecisionStore(out).latest("finding")[rsa["id"]]
     assert ruling.at[:10] in listed  # when
     assert ruling.approved  # what a version that predates `accept` reads: confirmed, still counting
-    assert rsa["id"] in _section(report, "Appendix: where each finding was seen")  # still locatable
+    appendix = _section(report, "Appendix: where each finding was seen")
+    entry = appendix.split(f"Finding id `{rsa['id']}`")[1].split("\n")[0]
+    assert "Risk accepted." in entry  # still locatable, and marked as accepted there
+    assert "It excludes 1 accepted risk(s), listed under Accepted risks." in report  # beside the readiness figure
 
     # Not among open work in the report.
     assert "payments.py:13" not in _section(report, "Principal risks")
@@ -176,15 +182,18 @@ def test_older_decision_stores_load_unchanged_and_acceptance_degrades_safely(tmp
                                                                                         "approved": True}) + "\n")
     store = DecisionStore(tmp_path)
     latest = store.latest("finding")
-    assert latest["f1"].review is Review.FALSE_POSITIVE and latest["f2"].review is Review.CONFIRMED
+    seen = _asset()
+    assert ruling_on(seen, latest["f1"])[0] is Review.FALSE_POSITIVE
+    assert ruling_on(seen, latest["f2"])[0] is Review.CONFIRMED
 
     store.add("finding", "f3", False, "Asha Rao", "dup")
-    store.add("finding", "f4", True, "Asha Rao", REASON, verdict="accept")
+    store.add("finding", "f4", True, "Asha Rao", REASON, verdict="accept", files=files(seen))
     lines = [json.loads(line) for line in (tmp_path / "decisions.jsonl").read_text().splitlines()]
     assert set(lines[2]) == set(old)  # approve and reject lines keep the old shape
     assert lines[3]["approved"] is True and lines[3]["verdict"] == "accept"
-    assert Decision(**{k: v for k, v in lines[3].items() if k != "verdict"}).review is Review.CONFIRMED
-    assert store.latest("finding")["f4"].review is Review.ACCEPTED
+    older = Decision(**{k: v for k, v in lines[3].items() if k not in ("verdict", "files")})  # as older versions see it
+    assert ruling_on(seen, older)[0] is Review.CONFIRMED
+    assert ruling_on(seen, store.latest("finding")["f4"])[0] is Review.ACCEPTED
 
 
 def test_the_command_line_refuses_an_acceptance_without_a_reason(tmp_path):
@@ -195,3 +204,211 @@ def test_the_command_line_refuses_an_acceptance_without_a_reason(tmp_path):
     assert refused.returncode == 1 and "needs a reason" in refused.stderr
     done = subprocess.run([*cli, "--reason", REASON], capture_output=True, text=True)
     assert done.returncode == 0 and f"finding {rsa['id']} accepted by Asha Rao" in done.stdout
+
+
+def _copied(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO, repo)
+    assets, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                         scope_paths=(repo,))
+    return repo, assets, out
+
+
+def _readiness(out):
+    return json.loads((out / "run.json").read_text())["readiness_score"]
+
+
+def test_a_location_nobody_accepted_never_inherits_an_acceptance(tmp_path):
+    """A finding id covers every place in the system with the same algorithm and usage. Accepting the probe's
+    RSA must not accept product RSA added later: the acceptance lapses and the finding counts again."""
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    open_readiness = _readiness(out)
+    review.accept(out, rsa["id"], by="Asha Rao", reason="probe key only")
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "accepted" and _readiness(out) > open_readiness
+
+    (repo / "billing.py").write_text("from cryptography.hazmat.primitives.asymmetric import rsa\n"
+                                     "key = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["id"] == rsa["id"] and any(loc.startswith("billing.py") for loc in after["locations"])
+    assert after["review"] == "needs_human" and after["awaiting_review"] and after["decided_by"] == ""
+    assert "billing.py" in after["review_note"] and "Asha Rao" in after["review_note"]
+    assert _readiness(out) <= open_readiness  # counts again, at least as much as before it was accepted
+
+    report = (out / "report.md").read_text()
+    assert "billing.py" not in _section(report, "Accepted risks")  # her name is not put against it
+    assert "billing.py" in _section(report, "Findings awaiting human review")
+    assert "RSA" in _section(report, "Principal risks")
+    current = [CryptoAsset(**a) for a in json.loads((out / "inventory.json").read_text())]
+    assert rsa["id"] in {fid for i in backlog.items(current) for fid in i["finding_ids"]}
+    assert backlog.unapplied(current, DecisionStore(out).latest("finding")) == []  # re-assessing cannot change it
+    _, _, found = history.compare(out)
+    assert [c["id"] for c in found["reopened"]] == [rsa["id"]] and not found["new"]
+
+    review.accept(out, rsa["id"], by="Asha Rao", reason="both are probe keys")  # a new ruling covers both files
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "accepted"
+    listed = _section((out / "report.md").read_text(), "Accepted risks")
+    assert "payments.py:13" in listed and "billing.py:2" in listed  # every accepted place, not "and 1 more"
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"reason": ""}, "no reason"),
+    ({"by": " "}, "no person"),
+    ({"approved": False}, "not stored as approved"),
+    ({"files": None}, "no files recorded"),
+])
+def test_an_incomplete_stored_acceptance_is_not_applied(tmp_path, change, why):
+    """The rules hold where rulings are applied, not only where `accept` writes them: a hand-edited line
+    is not an acceptance unless it is complete."""
+    _, _, out = run(tmp_path, [system()])
+    rsa = inventory(out)[("RSA", "unknown")]
+    review.accept(out, rsa["id"], by="Asha Rao", reason=REASON)
+    line = json.loads((out / "decisions.jsonl").read_text()) | change
+    (out / "decisions.jsonl").write_text(json.dumps({k: v for k, v in line.items() if v is not None}) + "\n")
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["review"] == "needs_human" and after["awaiting_review"] and why in after["review_note"]
+    assert "Asha Rao" not in _section((out / "report.md").read_text(), "Accepted risks")
+
+
+def test_accept_refuses_a_blank_name(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    rsa = inventory(out)[("RSA", "unknown")]
+    with pytest.raises(ValueError, match="name of the person"):
+        review.accept(out, rsa["id"], by="  ", reason=REASON)
+
+
+def test_tls_set_up_in_code_cannot_be_accepted_and_keeps_its_reviewer_ruling_column(tmp_path):
+    """A TLS context set up in code (13k) has no score to accept: a person confirms what a scan or SBOM showed
+    with approve. Neither `accept` nor a hand-written acceptance may turn it into an accepted risk, which
+    would list it under Accepted risks with score 0 while the TLS section shows no ruling."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER})
+    server = tls_items(out)["server"]
+    assert server["kind"] == FindingKind.RUNTIME.value
+    with pytest.raises(ValueError, match="confirm it with approve"):
+        review.accept(out, server["id"], by="Asha Rao", reason=REASON)
+    assert not (out / "decisions.jsonl").exists()
+
+    seen = CryptoAsset(**server)
+    DecisionStore(out).add("finding", server["id"], True, "Asha Rao", REASON, verdict="accept", files=files(seen))
+    pipeline.assess(out, today=TODAY)
+    after = tls_items(out)["server"]
+    assert after["review"] == "needs_human" and after["awaiting_review"] and "confirm it with approve" in \
+        after["review_note"]
+    report = (out / "report.md").read_text()
+    assert server["id"] not in _section(report, "Accepted risks")
+    row = next(line for line in _section(report, "TLS set up in code: confirm at run time").splitlines()
+               if server["id"] in line)
+    assert "| none |" in row and "Asha Rao" not in row  # the Reviewer ruling column shows no ruling
+
+    review.decide(out, server["id"], True, "Asha Rao", "scan showed X25519MLKEM768")  # the route that works
+    pipeline.assess(out, today=TODAY)
+    row = next(line for line in _section((out / "report.md").read_text(),
+                                         "TLS set up in code: confirm at run time").splitlines() if server["id"] in line)
+    assert "scan showed X25519MLKEM768" in row
+
+
+def test_withdrawing_an_acceptance_reopens_the_finding_rather_than_adding_one(tmp_path):
+    rsa, _, out = _accept_rsa(tmp_path)
+    review.decide(out, rsa["id"], True, "Asha Rao", "no longer acceptable")
+    pipeline.assess(out, today=TODAY)
+    _, _, found = history.compare(out)
+    assert found["new"] == [] and [c["id"] for c in found["reopened"]] == [rsa["id"]]
+    assert "1 re-opened (accepted before)" in (out / "report.md").read_text()
+    shown = subprocess.run([sys.executable, "-m", "qsentinel.cli", "diff", str(out)], capture_output=True, text=True)
+    assert "1 re-opened (accepted before)" in shown.stdout and "reopened" in shown.stdout
+
+
+def test_a_fix_made_while_accepted_is_resolved(tmp_path):
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    review.accept(out, rsa["id"], by="Asha Rao", reason=REASON)
+    pipeline.assess(out, today=TODAY)
+    code = repo / "payments.py"
+    code.write_text("\n".join(ln for ln in code.read_text().splitlines() if "rsa" not in ln.lower()) + "\n")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    _, _, found = history.compare(out)
+    assert [(c["id"], c["reason"]) for c in found["resolved"]] == [(rsa["id"], "no longer observed")]
+
+
+def test_an_accepted_public_break_stays_in_the_confirmed_break_list(tmp_path, monkeypatch):
+    """A person may accept a broken algorithm; the report still leads with it, marked as accepted."""
+    kb = load_kb()
+    kb.lookup("RSA").broken = Break(date="2027-01-01", source="test")
+    monkeypatch.setattr(pipeline, "load_kb", lambda: kb)
+    _, _, out = _accept_rsa(tmp_path)
+    assert inventory(out)[("RSA", "unknown")]["publicly_broken"]
+    banner = _section((out / "report.md").read_text(), "Confirmed break: contain first")
+    assert "payments.py:13" in banner and "accepted by Asha Rao" in banner
+
+
+def test_the_fallback_summary_names_accepted_risks_and_leaves_them_out_of_every_figure(tmp_path):
+    _, _, base = run(tmp_path / "a", [system()])
+    _, _, out = _accept_rsa(tmp_path / "b")
+
+    def summary(o):
+        return (o / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    before, after = summary(base), summary(out)
+    assert "1 of them are risks a named person accepted" in after and "accepted" not in before
+    assert "3 use public-key" in before and "2 use public-key" in after  # RSA is vulnerable
+    assert "1 of those protect data" in before and "0 of those protect data" in after  # and HNDL-exposed
+    assert "and 3 high" in before and "and 2 high" in after
+
+
+def test_accepted_test_code_is_listed_once_and_not_counted_as_excluded_from_readiness(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO, repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_keys.py").write_text("from cryptography.hazmat.primitives.asymmetric import dsa\n"
+                                                 "k = dsa.generate_private_key(key_size=2048)\n")
+    assets, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                         scope_paths=(repo,))
+    fixture = next(a for a in assets.values() if a["non_production"] and a["risk_score"] > 0)
+    review.accept(out, fixture["id"], by="Asha Rao", reason="test fixture key")
+    pipeline.assess(out, today=TODAY)
+    report = (out / "report.md").read_text()
+    assert "tests/test_keys.py" in _section(report, "Accepted risks")
+    assert "tests/test_keys.py" not in report.split("## Accepted risks")[0]  # in no section before it
+    assert "accepted risk(s), listed under" not in report  # it never counted towards readiness
+
+
+def test_the_cbom_never_shows_an_agent_note_as_a_ruling(tmp_path):
+    llm = FakeLLM(lambda s, p: json.dumps(
+        [{"id": f["id"], "verdict": "confirmed", "note": "looks real"} for f in json.loads(p)["findings"]]
+    ) if "triage" in s else "")
+    assets, _, out = run(tmp_path, [system()], llm=llm)
+    guessed = assets[("Ed25519", "signature")]
+    assert guessed["review_note"].startswith("[AI]") and not guessed["decided_by"]
+    component = next(c for c in json.loads((out / "cbom.json").read_text())["components"]
+                     if c["bom-ref"] == guessed["id"])
+    names = {p["name"] for p in component["properties"]}
+    assert "qsentinel:review" in names and "qsentinel:review_note" not in names
+
+
+def test_diff_counts_an_acceptance_on_the_command_line(tmp_path):
+    _, _, out = _accept_rsa(tmp_path)
+    shown = subprocess.run([sys.executable, "-m", "qsentinel.cli", "diff", str(out)], capture_output=True, text=True)
+    assert "0 resolved, 1 accepted as a risk (not resolved)" in shown.stdout
+
+
+def test_a_mistyped_verdict_names_the_line(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    rsa = inventory(out)[("RSA", "unknown")]
+    review.decide(out, rsa["id"], True, "Asha Rao", "fine")
+    line = {"subject_type": "finding", "subject_id": rsa["id"], "approved": True, "by": "Asha Rao",
+            "reason": REASON, "at": "2026-12-01T00:00:00+00:00", "verdict": "acept"}
+    with (out / "decisions.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+    with pytest.raises(ValueError, match=r"line 2, is not a valid decision \(verdict"):
+        pipeline.assess(out, today=TODAY)
+
+
+def test_the_dashboard_says_readiness_excludes_accepted_risks(tmp_path):
+    _, _, out = _accept_rsa(tmp_path)
+    assert re.search(r'<span class="muted">Readiness</span><b>[^<]*</b><small>excludes 1 accepted risk',
+                     dashboard.render(out))
