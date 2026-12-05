@@ -8,7 +8,11 @@ anything over the network: what the files say is what is reported.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -139,15 +143,27 @@ def _bun_names(key: str) -> list[str]:
     return names
 
 
-def bun_lock(path: Path, text: str) -> list[Package]:
-    """Bun's text lockfile (bun.lock, JSON with trailing commas). A package reachable only from
+def _bun_data(text: str) -> dict:
+    return json.loads(_JSONC_TRAILING_COMMA.sub(lambda m: m[1] or m[2], text))
+
+
+def bun_workspaces(text: str) -> set[str]:
+    """The workspace folders a bun.lock covers, relative to it ('' is the folder it is in)."""
+    return set(_bun_data(text).get("workspaces") or {})
+
+
+def bun_packages(path: Path, text: str, include: Callable[[str], bool] | None = None) -> list[Package]:
+    """Bun's text lockfile (bun.lock, JSON with trailing commas). One lockfile serves a whole
+    monorepo; `include` picks the workspaces (by folder) whose dependencies to list, so each
+    package of a monorepo can be assessed as its own system. A package reachable only from
     devDependencies is marked dev; nested keys ('parent/child') are copies not hoisted to the top."""
-    data = json.loads(_JSONC_TRAILING_COMMA.sub(lambda m: m[1] or m[2], text))
-    workspaces: dict[str, dict] = data.get("workspaces") or {}
+    data = _bun_data(text)
+    workspaces: dict[str, dict] = {k: v or {} for k, v in (data.get("workspaces") or {}).items()
+                                   if include is None or include(k)}
     entries: dict[str, list] = data.get("packages") or {}
-    direct = {n for ws in workspaces.values() for s in (*_DEP_SECTIONS, "devDependencies") for n in ws.get(s) or {}}
     workspace_of = {e[0].split("@workspace:", 1)[0]: e[0].split("@workspace:", 1)[1]
                     for e in entries.values() if e and "@workspace:" in e[0]}
+    every = data.get("workspaces") or {}
 
     def resolve(parent: str, name: str) -> str | None:
         chain = _bun_names(parent) if parent else []
@@ -159,23 +175,30 @@ def bun_lock(path: Path, text: str) -> list[Package]:
                 return None
             chain.pop()
 
-    runtime: set[str] = set()
-    todo = [("", n) for ws in workspaces.values() for s in _DEP_SECTIONS for n in ws.get(s) or {}]
-    while todo:
-        parent, name = todo.pop()
-        if (key := resolve(parent, name)) is None or key in runtime:
-            continue
-        runtime.add(key)
-        if name in workspace_of:  # a workspace package: its own runtime dependencies count too
-            ws = workspaces.get(workspace_of[name]) or {}
-            todo += [("", n) for s in _DEP_SECTIONS for n in ws.get(s) or {}]
-            continue
-        info = next((x for x in entries[key][1:] if isinstance(x, dict)), {})
-        todo += [(key, n) for s in _DEP_SECTIONS for n in info.get(s) or {}]
+    def reach(roots: list[str]) -> set[str]:
+        seen: set[str] = set()
+        todo = [("", n) for n in roots]
+        while todo:
+            parent, name = todo.pop()
+            if (key := resolve(parent, name)) is None or key in seen:
+                continue
+            seen.add(key)
+            if name in workspace_of:  # another workspace: its own runtime dependencies ship too
+                ws = every.get(workspace_of[name]) or {}
+                todo += [("", n) for s in _DEP_SECTIONS for n in ws.get(s) or {}]
+                continue
+            info = next((x for x in entries[key][1:] if isinstance(x, dict)), {})
+            todo += [(key, n) for s in _DEP_SECTIONS for n in info.get(s) or {}]
+        return seen
 
+    runtime = reach([n for ws in workspaces.values() for s in _DEP_SECTIONS for n in ws.get(s) or {}])
+    development = reach([n for ws in workspaces.values() for n in ws.get("devDependencies") or {}])
+    direct = {n for ws in workspaces.values() for s in (*_DEP_SECTIONS, "devDependencies") for n in ws.get(s) or {}}
     out = []
     for key, entry in entries.items():
         if not entry or "@workspace:" in entry[0] or "@" not in entry[0][1:]:
+            continue
+        if include is not None and key not in runtime | development:
             continue
         name, version = entry[0].rsplit("@", 1)
         out.append(_pkg("npm", name, version, path, text, f'"{key}": [',
@@ -183,12 +206,41 @@ def bun_lock(path: Path, text: str) -> list[Package]:
     return out
 
 
+def bun_lock(path: Path, text: str) -> list[Package]:
+    return bun_packages(path, text)
+
+
+class Unreadable(Exception):
+    """A file this reader recognises but cannot read here; the message says what to do instead."""
+
+
+def bun_lockb(path: Path, text: str) -> list[Package]:
+    """Bun's binary lockfile (before Bun 1.2). Bun prints it as a Yarn v1 lockfile without touching
+    the network; it runs on a copy in an empty folder, so no project config or script is loaded."""
+    if (path.parent / "bun.lock").is_file():
+        return []  # Bun reads the text lockfile when both exist
+    bun = shutil.which("bun")
+    if bun is None:
+        raise Unreadable("binary Bun lockfile and no `bun` on PATH; install Bun, or run "
+                         "`bun install --save-text-lockfile --lockfile-only` in the repository to write bun.lock")
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copyfile(path, Path(tmp) / "bun.lockb")
+        done = subprocess.run([bun, "./bun.lockb"], cwd=tmp, capture_output=True, text=True, timeout=120,
+                              env={"PATH": os.environ.get("PATH", ""), "HOME": tmp, "NO_COLOR": "1"})
+    if done.returncode != 0 or "yarn lockfile" not in done.stdout:
+        raise Unreadable(f"`bun ./bun.lockb` failed: {(done.stderr or done.stdout).strip()[:200]}")
+    packages = yarn_lock(path, done.stdout)
+    for p in packages:
+        p.declared_at = path.name  # the printed lines are not the file's lines
+    return packages
+
+
 def package_json(path: Path, text: str) -> list[Package]:
     """Declared ranges, used only where no lockfile sits beside it; also the Node version pin."""
     data = json.loads(text)
     out = []
     if not any((path.parent / lock).is_file() for lock in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock",
-                                                         "npm-shrinkwrap.json", "bun.lock")):
+                                                         "npm-shrinkwrap.json", "bun.lock", "bun.lockb")):
         for section, dev in (("dependencies", False), ("optionalDependencies", False), ("devDependencies", True)):
             for name, spec in (data.get(section) or {}).items():
                 out.append(_pkg("npm", name, _version(str(spec)), path, text, f'"{name}"', direct=True, dev=dev))
@@ -489,7 +541,7 @@ def sbom(path: Path, text: str) -> list[Package]:
 
 READERS: dict[str, Reader] = {
     "package-lock.json": package_lock, "npm-shrinkwrap.json": package_lock, "pnpm-lock.yaml": pnpm_lock,
-    "yarn.lock": yarn_lock, "bun.lock": bun_lock, "package.json": package_json,
+    "yarn.lock": yarn_lock, "bun.lock": bun_lock, "bun.lockb": bun_lockb, "package.json": package_json,
     "uv.lock": uv_lock, "poetry.lock": poetry_lock, "Pipfile.lock": pipfile_lock, "pyproject.toml": pyproject,
     "go.mod": go_mod, "Cargo.lock": cargo_lock, "Gemfile.lock": gemfile_lock, "composer.lock": composer_lock,
     "pom.xml": pom_xml, "build.gradle": gradle, "build.gradle.kts": gradle, "packages.lock.json": nuget_lock,

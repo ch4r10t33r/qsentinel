@@ -1,6 +1,7 @@
 """Dependencies and runtimes: what a system ships with, what it brings, and what to do about it."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -268,6 +269,73 @@ def test_bun_lock_lists_every_package_and_marks_dev_only_ones():
     assert (nested.dev, nested.direct) == (True, False)
     assert found["tweetnacl", "1.0.3"].dev  # hoisted but nothing at runtime reaches it
     assert lockfiles.reader_for(Path("x/bun.lock")) is lockfiles.bun_lock
+
+
+MONOREPO = """{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {"name": "root", "devDependencies": {"vitest": "5.0.0",},},
+    "packages/api": {"name": "@x/api", "dependencies": {"@x/core": "workspace:*", "jose": "^5",},},
+    "packages/core": {"name": "@x/core", "dependencies": {"tweetnacl": "1.0.3",},},
+    "packages/web": {"name": "@x/web", "dependencies": {"node-forge": "1",},},
+  },
+  "packages": {
+    "@x/api": ["@x/api@workspace:packages/api"],
+    "@x/core": ["@x/core@workspace:packages/core"],
+    "@x/web": ["@x/web@workspace:packages/web"],
+    "jose": ["jose@5.9.6", "", {}, "sha512-a"],
+    "node-forge": ["node-forge@1.3.1", "", {}, "sha512-b"],
+    "tweetnacl": ["tweetnacl@1.0.3", "", {}, "sha512-d"],
+    "vitest": ["vitest@5.0.0", "", {}, "sha512-c"],
+  }
+}
+"""
+
+
+def collect_dependencies(target: Path, **options) -> tuple[dict[str, str], list[str]]:
+    from qsentinel.collectors.dependencies import DependenciesCollector
+    observations, limitations = DependenciesCollector().collect(str(target), options)
+    return {o.package.name: o.location for o in observations if o.package}, limitations
+
+
+def test_a_workspace_of_a_bun_monorepo_gets_its_own_dependencies_from_the_root_lockfile(tmp_path):
+    """Each package of a monorepo is often its own system, but only the root has a lockfile. A
+    workspace must see exactly what it ships: its own packages and those of workspaces it depends
+    on, at the locked versions, and not its siblings' packages."""
+    root = repo(tmp_path, {"bun.lock": MONOREPO, ".git/HEAD": "ref: refs/heads/main\n",
+                           "packages/api/package.json": '{"dependencies": {"jose": "^5.0.0"}}'})
+    found, limitations = collect_dependencies(root / "packages/api")
+    assert found == {"jose": "../../bun.lock:13", "tweetnacl": "../../bun.lock:15"}  # not the ^5.0.0 range
+    assert any("monorepo lockfile ../../bun.lock" in note for note in limitations)
+    assert not any("No lockfile" in note for note in limitations)
+
+    found, _ = collect_dependencies(root, exclude=["packages/web"])
+    assert "node-forge" not in found and {"jose", "tweetnacl", "vitest"} <= set(found)
+
+
+def test_a_folder_outside_any_bun_workspace_does_not_borrow_the_lockfile(tmp_path):
+    root = repo(tmp_path, {"bun.lock": MONOREPO, ".git/HEAD": "", "tools/package.json": "{}"})
+    found, _ = collect_dependencies(root / "tools")
+    assert found == {}
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="needs Bun to print the binary lockfile")
+def test_the_binary_bun_lockb_is_read(tmp_path):
+    """Repositories on Bun before 1.2 only have the binary lockfile; skipping it hides every package."""
+    (tmp_path / "bun.lockb").write_bytes((Path(__file__).parent / "data/bun.lockb").read_bytes())
+    (tmp_path / "package.json").write_text('{"dependencies": {"jose": "5.9.6"}, "devDependencies": {"tweetnacl": "1"}}')
+    found = {p.name: p for p in lockfiles.bun_lockb(tmp_path / "bun.lockb", "")}
+    assert (found["jose"].version, found["jose"].direct, found["jose"].declared_at) == ("5.9.6", True, "bun.lockb")
+    assert found["tweetnacl"].version == "1.0.3"
+
+
+def test_without_bun_the_binary_lockfile_is_reported_with_what_to_do(tmp_path, monkeypatch):
+    monkeypatch.setattr(lockfiles.shutil, "which", lambda _: None)
+    (tmp_path / "bun.lockb").write_bytes(b"#!/usr/bin/env bun\nbun-lockfile-format-v0\n")
+    found, limitations = collect_dependencies(tmp_path)
+    assert found == {}
+    assert any("bun.lockb (binary Bun lockfile and no `bun` on PATH" in note and "--save-text-lockfile" in note
+               for note in limitations)
 
 
 def test_a_malformed_file_is_reported_and_does_not_hide_the_others(tmp_path):
