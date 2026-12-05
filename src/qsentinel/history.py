@@ -90,8 +90,9 @@ def snapshot(out: Path) -> Path | None:
         n += 1
         dest = out / HISTORY / f"{base}-{n:03d}"  # zero-padded so names sort in time order
     # Built aside and renamed into place, so an interrupted copy never looks like a snapshot.
+    for stale in (out / HISTORY).glob(".partial-*"):  # left by an interrupted run
+        shutil.rmtree(stale, ignore_errors=True)
     partial = out / HISTORY / f".partial-{dest.name}"
-    shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(parents=True)
     for name in FILES:
         shutil.copy(out / name, partial / name)
@@ -134,17 +135,34 @@ def _identity(a: CryptoAsset) -> tuple:
     return a.system, a.algorithm, a.usage, a.key_bits, a.protocol, package
 
 
+def _covers(record: Coverage, target: str) -> bool:
+    # A file collector (socket_report) records the file's folder as the finding's target.
+    return record.target == target or Path(record.target).parent == Path(target)
+
+
 def _unscanned(a: CryptoAsset, coverage: list[Coverage]) -> list[str]:
-    """Targets the finding was seen on that the later assessment did not scan, with the same collectors, cleanly."""
+    """What the later assessment did not scan cleanly: a target the finding was seen on, or a collector that found it.
+
+    Every collector that found it must re-run, since one alone may not see what the other did.
+    """
     if not a.occurrences:
         return ["unknown target"]
-    gaps = []
-    for target in sorted({o.target for o in a.occurrences}):
-        records = [c for c in coverage
-                   if c.system == a.system and c.target == target and c.collector in a.discovery_methods]
-        if not records or not all(c.ok for c in records):
-            gaps.append(target)
+    targets = sorted({o.target for o in a.occurrences})
+    mine = [c for c in coverage if c.system == a.system and c.collector in a.discovery_methods
+            and any(_covers(c, t) for t in targets)]
+    gaps = [t for t in targets if not (found := [c for c in mine if _covers(c, t)]) or not all(c.ok for c in found)]
+    gaps += [f"{m} did not re-run cleanly" for m in a.discovery_methods if not any(c.ok for c in mine if c.collector == m)]
     return gaps
+
+
+def _test_files(assets: list[CryptoAsset]) -> dict[tuple, set[tuple[str, str]]]:
+    """Test-code findings by identity, with the (target, file) pairs they were seen in."""
+    found: dict[tuple, set[tuple[str, str]]] = {}
+    for a in assets:
+        if a.non_production:
+            found.setdefault(_identity(a), set()).update(
+                (o.target, re.sub(r":\d+$", "", o.location)) for o in a.occurrences)
+    return found
 
 
 def changes(before: list[CryptoAsset], after: list[CryptoAsset],
@@ -157,7 +175,13 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
-    moved = {_identity(a) for a in after if a.non_production}
+    tests_before, tests_after = _test_files(before), _test_files(after)
+
+    def moved(a: CryptoAsset) -> bool:
+        """Test code now has it in a file on one of its targets where it was not before."""
+        targets = {o.target for o in a.occurrences}
+        fresh = tests_after.get(_identity(a), set()) - tests_before.get(_identity(a), set())
+        return any(t in targets for t, _ in fresh)
 
     def row(a: CryptoAsset, **extra) -> dict:
         return {"id": a.id, "system": a.system, "algorithm": a.algorithm, "usage": a.usage.value,
@@ -169,12 +193,13 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         a = old[fid]
         if fid in dismissed_now:
             resolved.append(row(a, reason="dismissed by a reviewer"))
-        elif _identity(a) in moved:
-            resolved.append(row(a, reason="moved to test or example code"))
+        # Coverage first: a finding whose targets were not scanned is resolved by no route.
         elif coverage is None:
             unexamined.append(row(a, reason="not re-examined (coverage of the later assessment not recorded)"))
         elif gaps := _unscanned(a, coverage):
             unexamined.append(row(a, reason=f"not re-examined (target not scanned: {', '.join(gaps)})"))
+        elif moved(a):
+            resolved.append(row(a, reason="moved to test or example code"))
         else:
             resolved.append(row(a, reason="no longer observed"))
 

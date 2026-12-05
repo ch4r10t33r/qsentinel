@@ -5,6 +5,7 @@ import json
 import shutil
 
 import pytest
+from test_dependencies import SOCKET, socket_run
 
 from helpers import REPO, TODAY, run, system
 from qsentinel import history, pipeline, review
@@ -100,6 +101,64 @@ def test_code_moved_into_tests_is_reported_as_moved_not_as_fixed(tmp_path):
     _, _, found = history.compare(out)
     assert "MD5" in {c["algorithm"] for c in found["resolved"]}
     assert {c["reason"] for c in found["resolved"]} == {"moved to test or example code"}
+
+
+MD5_TEST = "import hashlib\n\n\ndef test_md5():\n    hashlib.md5(b'x')\n"
+
+
+def test_an_unscanned_target_is_not_resolved_by_test_code_elsewhere(tmp_path):
+    # Test code on another target using the same algorithm must not turn a failed scan into a "move".
+    r1, r2 = _copy_repo(tmp_path), tmp_path / "r2"
+    (r2 / "tests").mkdir(parents=True)
+    (r2 / "tests" / "test_md5.py").write_text(MD5_TEST)
+    targets = [{"collector": "source_code", "target": str(r)} for r in (r1, r2)]
+    _, _, out = run(tmp_path, [system(targets=targets)], scope_paths=(r1, r2))
+    shutil.rmtree(r1)
+    (r2 / "tests" / "test_md5_more.py").write_text(MD5_TEST)  # new test code with MD5, but not where r1's was
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert found["resolved"] == []
+    assert "MD5" in {c["algorithm"] for c in found["unexamined"]}
+
+
+def test_a_fix_is_not_called_a_move_because_tests_already_used_the_algorithm(tmp_path):
+    repo = _copy_repo(tmp_path)
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_md5.py").write_text(MD5_TEST)
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                    scope_paths=(repo,))
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert [(c["algorithm"], c["reason"]) for c in found["resolved"]] == [("MD5", "no longer observed")]
+
+
+def test_a_dependency_removed_from_a_socket_export_is_resolved(tmp_path):
+    # socket_report findings name the export's folder as their target; coverage names the file.
+    out = socket_run(tmp_path)
+    export = tmp_path / "repo" / "socket.ndjson"
+    export.write_text("\n".join(line for line in SOCKET.splitlines() if "jsonwebtoken" not in line) + "\n")
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert found["unexamined"] == []
+    assert found["resolved"] and {c["reason"] for c in found["resolved"]} == {"no longer observed"}
+
+
+def test_two_snapshots_in_the_same_second_keep_time_order(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    first = history.runs(out)[0]
+    record = json.loads((out / "run.json").read_text())
+    (out / HISTORY / ".partial-20200101T000000Z").mkdir()  # left by an interrupted run
+    for n in (2, 3):
+        (out / "run.json").write_text(json.dumps({**record, "probe": n}))  # differs, same second
+        history.snapshot(out)
+    assert [p.name for p in history.runs(out)] == [first.name, f"{first.name}-002", f"{first.name}-003"]
+    assert json.loads((history.runs(out)[-1] / "run.json").read_text())["probe"] == 3
+    assert not list((out / HISTORY).glob(".partial-*"))
 
 
 def test_the_report_and_run_record_name_the_snapshot_compared_against(tmp_path):
