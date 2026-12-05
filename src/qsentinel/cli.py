@@ -260,7 +260,8 @@ def _dispatch(args) -> None:
         if bool(args.cert) != bool(args.key):
             raise ValueError("--cert and --key go together")
         keys = intake.load_keys(args.keys)  # before restarting, so a bad keys file is reported once
-        if args.cert and not args.allow_classical_tls and "OPENSSL_CONF" not in os.environ:
+        # An empty OPENSSL_CONF counts as unset: OpenSSL then uses its default file, which allows classical groups.
+        if args.cert and not args.allow_classical_tls and not os.environ.get("OPENSSL_CONF"):
             _restart_under(intake.PQ_CONF)
         intake.serve(args.root, keys, args.host, args.port, args.cert, args.key,
                      on_received=(lambda d: print(f"report: {pipeline.assess(d, allow_llm=args.allow_llm)}"))
@@ -271,14 +272,18 @@ def _dispatch(args) -> None:
         print(f"report issued: {args.out / 'report.md'}")
 
     else:
+        url = os.environ.get("QSENTINEL_SHIP_URL")
+        if getattr(args, "ship", False):  # checked before collecting, which can take hours, not after
+            if not url:
+                raise ValueError("--ship needs the upload URL in QSENTINEL_SHIP_URL")
+            if (key := os.environ.get(KEY_ENV)) is not None and (problem := bundle.key_problem(key)):
+                raise ValueError(f"{KEY_ENV}: {problem}")
         if args.command in ("collect", "run"):
             for c in pipeline.collect(args.manifest, args.out):
                 print(f"{c.system} / {c.collector} / {c.target}: "
                       + (f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED ({c.error})"))
         if getattr(args, "ship", False):
-            url = os.environ.get("QSENTINEL_SHIP_URL")
-            if not url:
-                raise ValueError("--ship needs the upload URL in QSENTINEL_SHIP_URL")
+            assert url is not None
             packed = bundle.pack(args.out, args.out / "bundle.tar.gz", os.environ.get(KEY_ENV))
             bundle.ship(packed, url)
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
@@ -294,8 +299,10 @@ def _restart_under(config: Path) -> None:
     so the only way to apply them is a process that starts with the variable already set."""
     env = {**os.environ, "OPENSSL_CONF": str(config)}
     # A PyInstaller binary is its own interpreter; otherwise run the package, whatever script started it.
+    # -P: `-m` would otherwise put the working directory first on sys.path, so a module planted there (a
+    # yaml.py in a writable /work) would run as the intake. The console script never did that.
     argv = [sys.executable, *sys.argv[1:]] if getattr(sys, "frozen", False) else \
-        [sys.executable, "-m", "qsentinel", *sys.argv[1:]]
+        [sys.executable, "-P", "-m", "qsentinel", *sys.argv[1:]]
     sys.stdout.flush()
     if os.name == "nt":  # Windows has no exec: the new process would outlive a parent that already returned
         sys.exit(subprocess.call(argv, env=env))

@@ -288,12 +288,16 @@ The intake serves TLS 1.3 only with the hybrid ML-KEM groups only (X25519MLKEM76
 SecP384r1MLKEM1024), because evidence recorded in transit today is exactly the harvest-now risk the
 tool reports on. Python's ssl module cannot set a server's groups before 3.15
 (`set_ecdh_curve("X25519MLKEM768")` is refused), and OpenSSL reads its configuration once, when `_ssl`
-loads. So `qsentinel intake` re-executes itself (`os.execve`, `python -m qsentinel`, or the PyInstaller
-binary itself) with `OPENSSL_CONF` set to the bundled `knowledge/openssl-pq.cnf`. A ctypes call into
+loads. So `qsentinel intake` re-executes itself (`os.execve`, `python -P -m qsentinel`, or the
+PyInstaller binary itself) with `OPENSSL_CONF` set to the bundled `knowledge/openssl-pq.cnf`. The `-P`
+keeps the working directory off `sys.path`: `-m` alone would put it there, and a module planted in a
+writable `/work` would run as the intake. A ctypes call into
 libssl would avoid the restart but depend on how each Python build links OpenSSL. Python cannot report
 the groups in effect either, so at startup the intake sends its own context a ClientHello offering only
-classical groups, using the TLS probe, and refuses to start unless that is refused. An operator's own
-`OPENSSL_CONF` is respected and the same check only warns. TLS 1.3 is also set in code, so a replaced
+classical groups, using the TLS probe, and refuses to start unless that is refused. A probe error counts
+as accepted. An operator's own `OPENSSL_CONF` is used only if the same check passes and the file can be
+read. An environment variable that a base image or a typo can set must not become a second, silent
+escape hatch; an empty one counts as unset. TLS 1.3 is also set in code, so a replaced
 configuration cannot bring back TLS 1.2. OpenSSL older than 3.5 is refused. `--allow-classical-tls` allows
 classical groups and older OpenSSL, with a warning on every start, for estates whose collectors cannot
 negotiate ML-KEM yet. The certificate key is the operator's choice; the intake names it and warns
@@ -346,7 +350,9 @@ judgment, to refit against signed-off engagements. `default` holds uncalibrated 
   to `qsentinel intake`, which holds one key per client; keys are a YAML file the operator protects,
   not a secrets manager, and each must be at least 32 bytes. The hybrid-only groups apply to every TLS
   connection the intake process makes, including model calls under `--assess --allow-llm`; a provider
-  without ML-KEM would be unreachable from it. Outbound TLS elsewhere (`collect --ship`, intel feeds,
+  without ML-KEM, or a TLS-inspecting egress proxy, is unreachable from it (the supported providers offer
+  ML-KEM today; login.microsoftonline.com, for one, does not). The 32-byte minimum is length, not
+  entropy: the docs recommend `secrets.token_urlsafe(32)`. Outbound TLS elsewhere (`collect --ship`, intel feeds,
   model APIs) offers X25519MLKEM768 first on OpenSSL 3.5 or later, but the server chooses. Releases and
   the image are not signed, only checksummed; cosign or Sigstore signing would be ECDSA today. The intake caps connections (16), times each out after 60s idle and cuts any
   request still running after 300s, bounds a bundle to 64 MiB as sent and 256 MiB inflated, and

@@ -523,29 +523,42 @@ intake TLS: hybrid post-quantum key exchange only (X25519MLKEM768, SecP256r1MLKE
   either. The intake warns when the key is anything else. Make one with OpenSSL 3.5 or later:
   `openssl req -x509 -newkey mldsa65 -days 365 -nodes -subj /CN=intake.example.com -addext subjectAltName=DNS:intake.example.com -keyout key.pem -out cert.pem`.
   Collectors trust it through `SSL_CERT_FILE` or the system store, and they need OpenSSL 3.5 too.
-- If you set `OPENSSL_CONF` yourself, the intake uses yours, and the groups are your responsibility. It
-  still runs the check and warns if a classical handshake is accepted. The configuration applies to every
-  TLS connection the intake process makes, including model calls under `--assess --allow-llm`.
-- `--allow-classical-tls` is the escape hatch for clients or hosts without ML-KEM. It accepts classical
-  key exchange and an OpenSSL older than 3.5, and it logs a warning on every start. TLS 1.3 is still
-  required.
+- If you set `OPENSSL_CONF` yourself, the intake uses yours only if it is hybrid-only too. It runs the
+  same check, and refuses to start if a classical handshake is accepted or the file cannot be read. An
+  empty `OPENSSL_CONF` counts as unset.
+- **Outbound connections from the intake need ML-KEM too.** The hybrid-only configuration applies to every
+  TLS connection the intake process makes, not only to the ones it accepts. Model calls under
+  `--assess --allow-llm` therefore need a server that offers a hybrid ML-KEM group. The supported providers
+  do today: the Anthropic API, Bedrock and STS, and Vertex with its OAuth endpoint. Other hosts may not,
+  for example `login.microsoftonline.com`, and nor may a TLS-inspecting egress proxy. Those connections
+  fail. Run `assess` in a separate process if you need them.
+- `--allow-classical-tls` is the only escape hatch, for clients or hosts without ML-KEM. It accepts
+  classical key exchange and an OpenSSL older than 3.5, and it logs a warning on every start. TLS 1.3 is
+  still required.
 
-**Shipping.** `collect --ship` requires TLS 1.3 and warns when its OpenSSL is older than 3.5, because it
-can then only offer classical key exchange.
+**Shipping.** `collect --ship` requires TLS 1.3, verifies the intake's certificate and name, and warns
+when its OpenSSL is older than 3.5, because it can then only offer classical key exchange. It checks the
+bundle key before collecting.
 
-**Bundles.** The index of every bundle is signed with HMAC-SHA256. With a 256-bit key that stays secure
-against a quantum computer, since Grover's search only halves the effective key length. Keys shorter than
-32 bytes are refused for signing and in the intake's keys file. Bundles signed with a shorter key before
-this rule still verify and unpack, with a warning, so earlier evidence stays readable. Generate a key with
-`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+**Bundles.** The index of every bundle is signed with HMAC-SHA256. With a 256-bit random key that stays
+secure against a quantum computer, since Grover's search only halves the effective key length. Keys
+shorter than 32 bytes are refused for signing and in the intake's keys file. That is a check of length,
+not of entropy: a 32-character passphrase passes but is far weaker. Generate every key with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. Bundles signed with a shorter key before
+this rule still verify with `qsentinel unpack`, with a warning, so earlier evidence stays readable.
+
+> **Upgrading:** an intake whose keys file holds any key shorter than 32 bytes refuses to start. Rotate
+> those keys before upgrading: generate a new key for each client, put it in the keys file, and give it to
+> that client's collectors as `QSENTINEL_BUNDLE_KEY`. Collectors with a short key cannot ship until then.
 
 **Hashing.** Evidence files, bundles, the signed-off report, cache keys and prompts are hashed with SHA-256. SHA-1 is used only
 to derive short identifiers for findings and proposals, marked `usedforsecurity=False`. Reviewer rulings
 are recorded against those identifiers, so their values never change.
 
 **What qsentinel does not decide.**
-- Outbound TLS to model providers and intel feeds: on OpenSSL 3.5 or later Python offers X25519MLKEM768
-  first, but the server picks the group.
+- Outbound TLS from any process other than the intake: `collect`, `assess`, `intel sync`, and their model
+  and feed calls. On OpenSSL 3.5 or later, Python offers X25519MLKEM768 first, but the server picks the
+  group, and it may pick a classical one. (Inside the intake, see above: only hybrid groups are offered.)
 - Releases and the image: these are not signed today. Downloads are checked against `SHA256SUMS`, and
   images are pulled from GHCR over TLS. Signing with cosign or Sigstore would use ECDSA, which is
   classical, until those tools support ML-DSA. The PyPI upload, when enabled, carries Sigstore

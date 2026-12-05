@@ -449,7 +449,8 @@ def _warn(message: str) -> None:
 
 def check_tls(context: ssl.SSLContext, cert: Path, allow_classical: bool = False) -> None:
     """Say what the intake's TLS protects against, and refuse to start if it accepts a classical key
-    exchange without ``allow_classical``. An OPENSSL_CONF the operator set is respected, with a warning."""
+    exchange without ``allow_classical``. An OPENSSL_CONF the operator set is used only if it is readable and
+    the check finds it hybrid-only: an environment variable must not be a second, silent escape hatch."""
     algorithm = certificate_key(cert)
     print(f"intake TLS: TLS 1.3 only; {ssl.OPENSSL_VERSION}; certificate key {algorithm}", file=sys.stderr)
     if not algorithm.startswith("ML-DSA"):
@@ -459,20 +460,27 @@ def check_tls(context: ssl.SSLContext, cert: Path, allow_classical: bool = False
         _warn("--allow-classical-tls: classical key exchange is accepted, so a delivery recorded today could be "
               "decrypted by a future quantum computer. Remove the flag once clients and OpenSSL support ML-KEM.")
         return
-    configured = os.environ.get("OPENSSL_CONF")
-    ours = bool(configured) and Path(str(configured)).resolve() == PQ_CONF.resolve()
+    configured = os.environ.get("OPENSSL_CONF") or None  # empty is unset to OpenSSL too
+    ours = configured is not None and Path(configured).resolve() == PQ_CONF.resolve()
+    if configured and not ours:
+        try:
+            Path(configured).read_bytes()
+        except OSError as exc:  # OpenSSL then quietly falls back to defaults that allow classical groups
+            raise ValueError(f"OPENSSL_CONF={configured} cannot be read ({exc.strerror}): fix it, unset it to use "
+                             "the bundled hybrid-only configuration, or pass --allow-classical-tls") from None
     classical = accepts_classical(context)
     if configured and not ours:
-        note = f"OPENSSL_CONF is {configured}, so the key-exchange groups are your responsibility; " \
-               "a classical-only handshake was "
         if classical:
-            _warn(note + "ACCEPTED: the key exchange is not post-quantum")
-        else:
-            print(f"intake TLS: {note}refused", file=sys.stderr)
+            raise ValueError(f"OPENSSL_CONF={configured} lets the intake accept a classical key exchange: allow only "
+                             f"the hybrid ML-KEM groups there (as {PQ_CONF} does), unset it to use that file, or pass "
+                             "--allow-classical-tls")
+        print(f"intake TLS: OPENSSL_CONF is {configured}, so the key-exchange groups are your responsibility; "
+              "a classical-only handshake was refused", file=sys.stderr)
         return
     if classical:
         raise ValueError("this intake would accept a classical key exchange: start it with `qsentinel intake`, which "
-                         f"runs under {PQ_CONF}, or set OPENSSL_CONF to that file, or pass --allow-classical-tls")
+                         f"restarts itself under {PQ_CONF}, or set OPENSSL_CONF to that file, "
+                         "or pass --allow-classical-tls")
     print("intake TLS: hybrid post-quantum key exchange only (X25519MLKEM768, SecP256r1MLKEM768, "
           "SecP384r1MLKEM1024); a classical-only handshake was refused", file=sys.stderr)
 

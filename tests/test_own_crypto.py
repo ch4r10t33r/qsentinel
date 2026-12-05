@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from helpers import FakeLLM, run, system
-from qsentinel import bundle, intake
+from qsentinel import bundle, cli, intake
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.agents.planner import propose_targets
@@ -86,17 +86,31 @@ def _openssl_conf(tmp_path: Path, name: str, groups: str) -> Path:
     return path
 
 
+def _intake_command(tmp_path: Path, cert: Path, key: Path, *flags: str) -> list[str]:
+    """Started as the console script starts it: the working directory is not on sys.path (-P)."""
+    keys = tmp_path / "keys.yaml"
+    keys.write_text(yaml.safe_dump({"test": KEY}))
+    return [sys.executable, "-P", "-m", "qsentinel", "intake", "--root", str(tmp_path / "root"), "--keys", str(keys),
+            "--port", "0", "--cert", str(cert), "--key", str(key), *flags]
+
+
+def _refused(tmp_path: Path, cert: Path, key: Path, *flags: str, env: dict[str, str]) -> str:
+    """Run an intake that must refuse to start; return its error."""
+    done = subprocess.run(_intake_command(tmp_path, cert, key, *flags), env=env, capture_output=True, text=True,
+                          timeout=30)
+    assert done.returncode != 0 and "intake listening" not in done.stdout, done.stdout + done.stderr
+    return done.stderr
+
+
 class Intake:
     """`qsentinel intake` in its own process, as the CLI starts it, so the restart under the bundled
     OpenSSL configuration is part of what is tested."""
 
-    def __init__(self, tmp_path: Path, cert: Path, key: Path, *flags: str, env: dict[str, str] | None = None):
-        keys = tmp_path / "keys.yaml"
-        keys.write_text(yaml.safe_dump({"test": KEY}))
+    def __init__(self, tmp_path: Path, cert: Path, key: Path, *flags: str, env: dict[str, str] | None = None,
+                 cwd: Path | None = None):
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "qsentinel", "intake", "--root", str(tmp_path / "root"), "--keys", str(keys),
-             "--port", "0", "--cert", str(cert), "--key", str(key), *flags],
-            env=env or _environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            _intake_command(tmp_path, cert, key, *flags),
+            env=env or _environment(), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         line = self.process.stdout.readline()  # type: ignore[union-attr]
         found = re.search(r"https://127\.0\.0\.1:(\d+)/", line)
@@ -165,12 +179,45 @@ def test_the_collector_reports_the_intakes_hybrid_key_exchange_and_ml_dsa_certif
 
 
 @PQ
-def test_an_operators_own_openssl_conf_is_respected_and_its_weakness_is_reported(tmp_path, started):
-    own = _openssl_conf(tmp_path, "own.cnf", "X25519:X25519MLKEM768")
+def test_an_operators_own_hybrid_only_openssl_conf_is_used(tmp_path, started):
+    own = _openssl_conf(tmp_path, "own.cnf", "SecP384r1MLKEM1024:X25519MLKEM768")
     started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path), env=_environment(OPENSSL_CONF=str(own))))
-    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).group == "X25519"
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.POST_QUANTUM).group == "SecP384r1MLKEM1024"  # theirs
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).alert is not None
     log = server.stop()
-    assert "groups are your responsibility" in log and "WARNING" in log and "ACCEPTED" in log
+    assert "groups are your responsibility" in log and "WARNING" not in log
+
+
+@PQ
+@pytest.mark.parametrize("setting", ["weakening", "missing"])
+def test_an_openssl_conf_that_weakens_or_is_missing_is_not_a_second_escape_hatch(tmp_path, setting):
+    """A base image, a FIPS setup or a typo can set OPENSSL_CONF: only --allow-classical-tls may downgrade."""
+    conf = _openssl_conf(tmp_path, "own.cnf", "X25519:X25519MLKEM768") if setting == "weakening" \
+        else tmp_path / "no-such.cnf"
+    cert, key = mldsa_cert(tmp_path)
+    error = _refused(tmp_path, cert, key, env=_environment(OPENSSL_CONF=str(conf)))
+    assert f"OPENSSL_CONF={conf}" in error and "--allow-classical-tls" in error
+    assert ("accept a classical key exchange" if setting == "weakening" else "cannot be read") in error
+
+
+@PQ
+def test_an_empty_openssl_conf_is_treated_as_unset(tmp_path, started):
+    started.append(server := Intake(tmp_path, *mldsa_cert(tmp_path), env=_environment(OPENSSL_CONF="")))
+    assert tls_probe.probe("127.0.0.1", server.port, tls_probe.CLASSICAL).alert is not None
+    assert "hybrid post-quantum key exchange only" in server.stop()
+
+
+@PQ
+def test_the_restart_does_not_import_modules_planted_in_the_working_directory(tmp_path, started):
+    """`python -m` puts the working directory on sys.path; in the image that is /work, which the
+    unprivileged user can write. The intake imports yaml, so a yaml.py there would run as the intake."""
+    planted = tmp_path / "work"
+    planted.mkdir()
+    (planted / "yaml.py").write_text("raise SystemExit('a planted module was imported')\n")
+    cert, key = mldsa_cert(tmp_path)
+    started.append(server := Intake(tmp_path, cert, key, cwd=planted))
+    log = server.stop()
+    assert "planted" not in log and "hybrid post-quantum key exchange only" in log
 
 
 def test_allow_classical_tls_serves_classical_clients_and_warns_on_every_start(tmp_path, started):
@@ -230,6 +277,21 @@ def test_the_startup_check_catches_a_context_that_accepts_classical_key_exchange
         intake.check_tls(context, cert)
 
 
+def test_the_startup_check_fails_closed_when_its_probe_cannot_tell(tmp_path, monkeypatch):
+    """A probe that errors proves nothing, so the intake must not start as if classical were refused."""
+    cert, key = ecdsa_cert(tmp_path)
+    context = intake.tls_context(cert, key, allow_classical=True)  # any context: the probe never gets an answer
+
+    def broken(*args, **kwargs):
+        raise tls_probe.ProbeError("first reply is not a ServerHello")
+
+    monkeypatch.setattr(intake.tls_probe, "probe", broken)
+    assert intake.accepts_classical(context)
+    monkeypatch.delenv("OPENSSL_CONF", raising=False)
+    with pytest.raises(ValueError, match="would accept a classical key exchange"):
+        intake.check_tls(context, cert)
+
+
 def test_the_certificate_key_is_named(tmp_path):
     assert intake.certificate_key(ecdsa_cert(tmp_path)[0]) == "ECDSA secp256r1"
     assert intake.certificate_key(mldsa_cert(tmp_path)[0]) == "ML-DSA-65"
@@ -279,6 +341,23 @@ def test_ship_refuses_a_server_without_tls_1_3(tmp_path, monkeypatch):
     current.server_close()
 
 
+@pytest.mark.parametrize("problem", ["address not in the certificate", "certificate from another CA"])
+def test_ship_verifies_the_servers_certificate_and_name(tmp_path, monkeypatch, problem):
+    """TLS 1.3 with hybrid key exchange is worthless against whoever can answer in the intake's place."""
+    cert, key = ecdsa_cert(tmp_path)  # issued for localhost only
+    trusted = cert if problem == "address not in the certificate" else ecdsa_cert(tmp_path / "other")[0]
+    trusting = ssl.create_default_context
+    monkeypatch.setattr(bundle.ssl, "create_default_context", lambda: trusting(cafile=trusted))
+    (tmp_path / "b").write_bytes(b"evidence")
+    receiver = _tls_receiver(cert, key, ssl.TLSVersion.TLSv1_3)
+    host = "127.0.0.1" if problem == "address not in the certificate" else "localhost"
+    try:
+        with pytest.raises(urllib.error.URLError, match="CERTIFICATE_VERIFY_FAILED"):
+            bundle.ship(tmp_path / "b", f"https://{host}:{receiver.server_port}/b.tar.gz", attempts=1)
+    finally:
+        receiver.server_close()
+
+
 def test_ship_warns_when_openssl_cannot_offer_post_quantum_key_exchange(tmp_path, monkeypatch):
     monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", (3, 0, 13, 0, 15))
     (tmp_path / "b").write_bytes(b"evidence")
@@ -300,6 +379,18 @@ def test_a_bundle_key_shorter_than_256_bits_cannot_sign(tmp_path, evidence, key)
         bundle.pack(evidence, tmp_path / "b.tar.gz", key)
     assert not (tmp_path / "b.tar.gz").exists()
     bundle.pack(evidence, tmp_path / "b.tar.gz", "x" * 32)
+    bundle.pack(evidence, tmp_path / "b.tar.gz", "é" * 16)  # 32 bytes in 16 characters: long enough
+
+
+def test_collect_ship_refuses_a_short_key_before_collecting_not_after(tmp_path, monkeypatch, capsys):
+    collected = []
+    monkeypatch.setattr(cli.pipeline, "collect", lambda *a, **kw: collected.append(a) or [])
+    monkeypatch.setenv("QSENTINEL_SHIP_URL", "https://intake.example.com/test/nightly.tar.gz")
+    monkeypatch.setenv(cli.KEY_ENV, SHORT)
+    monkeypatch.setattr(sys, "argv", ["qsentinel", "collect", str(tmp_path / "m.yaml"), "-o", str(tmp_path), "--ship"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert not collected and "at least 32 bytes" in capsys.readouterr().err
 
 
 def test_the_intake_refuses_a_keys_file_with_a_short_key(tmp_path):
