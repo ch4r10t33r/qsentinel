@@ -41,28 +41,28 @@ def fingerprint(profile: Profile) -> dict[str, tuple[str, str]]:
 # Regenerate after a reviewed change: the value and its source must both appear in the diff.
 PINS = {
     'financial_services': {
-        'crqc_horizon_year': ('9212e5e6ef41', '0511d1fa4180'),
+        'crqc_horizon_year': ('9212e5e6ef41', 'd781938302d1'),
         'weights': ('3f85793a202c', '530ee692d761'),
         'milestones': ('c76bb40b56ce', '6de4609feed1'),
         'rubric': ('44136fa355b3', '802599a1b962'),
         'migration_years.default': ('ef2d127de37b', 'a8b36b5d5ad4'),
-        'migration_years.vendor_managed': ('2c624232cdd2', '5ece5c9cf436'),
+        'migration_years.vendor_managed': ('2c624232cdd2', 'ee855dd3e366'),
         'confidentiality_years.public': ('5feceb66ffc8', 'e71f71fc6ad1'),
-        'confidentiality_years.internal': ('7902699be42c', 'ca1e85ffcc1c'),
-        'confidentiality_years.confidential': ('4a44dc153642', '34e0dca01bcb'),
-        'confidentiality_years.restricted': ('b7a56873cd77', '11b20b94d8bf'),
+        'confidentiality_years.internal': ('7902699be42c', 'e7e292746878'),
+        'confidentiality_years.confidential': ('4a44dc153642', 'ee41751f2158'),
+        'confidentiality_years.restricted': ('b7a56873cd77', '93c9336f2bc7'),
     },
     'telecom': {
-        'crqc_horizon_year': ('9212e5e6ef41', '52a440206e5f'),
+        'crqc_horizon_year': ('9212e5e6ef41', '0d7a71d92c7f'),
         'weights': ('e5de842ff1fe', '530ee692d761'),
         'milestones': ('c76bb40b56ce', '6de4609feed1'),
         'rubric': ('44136fa355b3', '802599a1b962'),
         'migration_years.default': ('ef2d127de37b', 'd661d9b5fd5c'),
-        'migration_years.vendor_managed': ('4a44dc153642', '035a7cb2bff1'),
+        'migration_years.vendor_managed': ('4a44dc153642', '45a95dd1e6d7'),
         'confidentiality_years.public': ('5feceb66ffc8', 'e71f71fc6ad1'),
-        'confidentiality_years.internal': ('4e07408562be', '5311a80316b4'),
-        'confidentiality_years.confidential': ('4a44dc153642', '9ef1b2ebec9c'),
-        'confidentiality_years.restricted': ('f5ca38f748a1', 'bd891ad2ccbb'),
+        'confidentiality_years.internal': ('4e07408562be', 'c950f0de4e20'),
+        'confidentiality_years.confidential': ('4a44dc153642', '05f931c7b764'),
+        'confidentiality_years.restricted': ('f5ca38f748a1', '0373e184301a'),
     },
 }
 
