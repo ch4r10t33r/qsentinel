@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections import Counter
 
+from ..collectors import REGISTRY
 from ..knowledge import Algorithm, KnowledgeBase
 from ..models import (
     Confidence,
@@ -68,10 +69,27 @@ def _place(location: str) -> tuple:
     return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", location))
 
 
+def _reads_code(collector: str) -> bool:
+    return getattr(REGISTRY.get(collector), "reads_code", False)
+
+
 def occurrences(obs: list[Observation]) -> list[Occurrence]:
-    counts: Counter = Counter()
+    """Where a finding was seen. Two code readers that saw the same file:line corroborate one occurrence
+    (counted as the larger of their counts, evidence joined) rather than doubling it. Other collectors'
+    counts are connections, which add up even at the same place."""
+    places: dict[tuple, list[Observation]] = {}
     for o in obs:
-        counts[(o.target, o.location, o.evidence)] += o.count
+        places.setdefault((o.target, o.location), []).append(o)
+    counts: Counter = Counter()
+    for (target, location), here in places.items():
+        per_collector: Counter[str] = Counter()
+        for o in here:
+            per_collector[o.collector] += o.count
+        if len(per_collector) == 1 or not all(_reads_code(c) for c in per_collector):
+            for o in here:
+                counts[(target, location, o.evidence)] += o.count
+        else:
+            counts[(target, location, "; ".join(sorted({o.evidence for o in here})))] = max(per_collector.values())
     return [Occurrence(target=t, location=loc, evidence=e, count=n)
             for (t, loc, e), n in sorted(counts.items(), key=lambda kv: (kv[0][0], _place(kv[0][1]), kv[0][2]))]
 
@@ -92,6 +110,7 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
     assets = []
     for key, obs in groups.items():
         system, name, usage, bits, protocol, non_production = key[:6]
+        seen = occurrences(obs)
         asset = CryptoAsset(
             # Production ids are unchanged from earlier versions, so recorded reviewer rulings still apply.
             id=hashlib.sha1("|".join(map(str, key[:5] + key[6:] if not non_production else key)).encode())
@@ -101,8 +120,8 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
             discovery_methods=sorted({o.collector for o in obs}),
             locations=sorted({o.location for o in obs}, key=_place),
             evidence=sorted({o.evidence for o in obs}),
-            observation_count=sum(o.count for o in obs),
-            occurrences=occurrences(obs),
+            observation_count=sum(o.count for o in seen),
+            occurrences=seen,
             llm_derived=all(o.origin == "llm" for o in obs),
             fix_route=_fix_route(obs),
             non_production=non_production,

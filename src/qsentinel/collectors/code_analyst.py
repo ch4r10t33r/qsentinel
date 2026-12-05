@@ -52,6 +52,7 @@ class CodeAnalystCollector(Collector):
     name = "code_analyst"
     kind = "path"
     fix_route = FixRoute.CODE_CHANGE
+    reads_code = True
     needs_llm = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:

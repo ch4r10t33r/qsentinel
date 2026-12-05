@@ -257,7 +257,13 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   at a million), a first-draft calibration; they never lift a finding past its priority cap.
 - The Helm chart is linted, rendered and installed on a kind cluster in CI, where its Job runs to
   completion; it has not been run on a production cluster or with the log-volume mounts.
-- The source collector is regex-based and should be replaced by a Semgrep or CodeQL adapter. Node's
+- The `source_code` collector is regex-based. The `semgrep` collector parses code calls in Python, Java, Go and
+  JavaScript/TypeScript and reads key sizes through constants; its rules do not yet cover C#, PHP, Rust or
+  libsodium, nor configuration, which `source_code` still reads. It is tested with Semgrep 1.188.0 (pinned in CI),
+  reports files over 1 MB and files Semgrep does not read (such as `.mts` and `.cts`) as not scanned, and
+  reports a key size only when the code states it as a number or a curve name. A call that two code-reading
+  collectors report at the same place counts as one occurrence; connection counts from log collectors still
+  add up. The container image does not include Semgrep. Node's
   `sign(null, ...)` is assumed to be Ed25519 (low confidence unless the file names an Edwards curve),
   and non-production code is recognised by path only. Languages without rules (for example
   Kotlin-specific libraries, Elixir, Swift CryptoKit) are scanned only for names common to all, such as

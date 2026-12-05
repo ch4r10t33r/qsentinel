@@ -20,6 +20,8 @@ class Collector(ABC):
     kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
     needs_llm: ClassVar[bool] = False
     fix_route: ClassVar[FixRoute] = FixRoute.UNKNOWN  # for observations that do not set their own
+    # Reads source files: two such collectors at one file:line saw the same call, not two connections.
+    reads_code: ClassVar[bool] = False
 
     def __init__(self, llm=None):
         self.llm = llm  # only LLM-based collectors use it
@@ -41,6 +43,7 @@ from . import (  # noqa: E402,F401  (built-in collectors)
     code_analyst,
     dependencies,
     gcp_audit_logs,
+    semgrep,
     socket_report,
     source_code,
     ssh_endpoint,
