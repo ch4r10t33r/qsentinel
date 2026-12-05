@@ -100,13 +100,16 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
     return coverage
 
 
-def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, today: date | None = None) -> Path:
+def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, today: date | None = None,
+           allow_llm: bool = True) -> Path:
+    """``allow_llm=False`` ignores the manifest's ``llm`` block: the intake assesses manifests that
+    arrived from the client network, and those must not decide how the operator's credentials are spent."""
     manifest = load_manifest(out / "manifest.yaml")
     bundle = (out / "observations.jsonl").read_text()
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
     coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text())]
     kb, profile = with_overlay(load_kb(), intel_dir), load_profile(manifest.profile)
-    llm = llm or make_llm(manifest)
+    llm = llm or (make_llm(manifest) if allow_llm else None)
     log = AgentLog(out / "agent_log.jsonl")
 
     libraries = load_libraries()

@@ -248,7 +248,22 @@ All profile numbers are planning assumptions to calibrate with real engagements.
   it can run permanently. It was tested as a container beside live traffic, not on a mirror port.
 - Bundle shipping uses a shared-secret signature and a single HTTPS PUT. A scheduled collector ships
   to `qsentinel intake`, which holds one key per client; keys are a YAML file the operator protects,
-  not a secrets manager, and the intake has no rate limiting of its own.
+  not a secrets manager. The intake caps connections (16) and times each out after 60s idle, bounds a
+  bundle to 64 MiB as sent and 256 MiB inflated, and inflates nothing beyond the index before the
+  signature checks; it has no per-client rate limit, and a client holding its key can still fill the
+  disk slowly, since `inbox/` keeps every delivery and is never pruned.
+- The intake refuses a bundle whose signed `created` time is not later than the last one it accepted
+  for that client (kept in `intake_state.json`), so replaying an old bundle cannot roll evidence back.
+  The time is the collector's clock: a collector whose clock jumps backwards is refused until it
+  catches up, and the record is reset only by deleting that file.
+- A delivery replaces only the collect-side evidence (`manifest.yaml`, `observations.jsonl`,
+  `coverage.json`). The collector's agent log is kept as `collect_agent_log.jsonl` for that delivery
+  alone; the engagement's own `agent_log.jsonl`, decisions and history are never written by a bundle.
+  Files are written to a staging directory and renamed into place, so a full disk leaves the previous
+  delivery whole; a crash between the renames themselves could still mix two deliveries.
+- `intake --assess` ignores the delivered manifest's `llm` settings, because they arrived from the
+  client network and would otherwise decide how the operator's credentials are spent; `--allow-llm`
+  restores them. Assessment runs after the reply, one at a time per client.
 - The rubric's discovery level measures the systems listed in the manifest; it cannot tell whether
   the manifest lists the whole estate. Its thresholds and level wording are a first draft; profiles
   can override them per dimension, but no vertical profile ships calibrated values yet.

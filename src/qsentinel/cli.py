@@ -99,6 +99,8 @@ def main() -> None:
     p.add_argument("--cert", type=Path, help="TLS certificate chain (PEM)")
     p.add_argument("--key", type=Path, help="TLS private key (PEM)")
     p.add_argument("--assess", action="store_true", help="assess each engagement as its bundle arrives")
+    p.add_argument("--allow-llm", action="store_true",
+                   help="with --assess, let a delivered manifest's llm settings call a model on your credentials")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
     p.add_argument("--by", required=True)
@@ -251,7 +253,8 @@ def _dispatch(args) -> None:
         if bool(args.cert) != bool(args.key):
             raise ValueError("--cert and --key go together")
         intake.serve(args.root, intake.load_keys(args.keys), args.host, args.port, args.cert, args.key,
-                     on_received=(lambda d: print(f"report: {pipeline.assess(d)}")) if args.assess else None)
+                     on_received=(lambda d: print(f"report: {pipeline.assess(d, allow_llm=args.allow_llm)}"))
+                     if args.assess else None)
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)
