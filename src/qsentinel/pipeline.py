@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from . import __version__, intel, review
+from . import __version__, history, intel, review
 from .agents import LLM, AgentLog, AnthropicLLM, Logged
 from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
@@ -192,11 +192,21 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "llm_model": llm.model if llm else None,
         "intel_items": len(items),
         "pending_reviews": waiting,
+        "readiness_score": readiness,
         "observations_sha256": hashlib.sha256(bundle.encode()).hexdigest(),
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
     }
+    inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
+    # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
+    changes = None
+    previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text())
+    run["baseline"] = previous.name if previous else None  # the history/ snapshot the change section is against
+    if previous:
+        before_run, before, _ = history.load(previous)
+        changes = {"since": before_run["generated"], "snapshot": previous.name,
+                   **history.changes(before, assets, coverage)}
     (out / "run.json").write_text(json.dumps(run, indent=2))
-    (out / "inventory.json").write_text(json.dumps([a.model_dump(mode="json") for a in assets], indent=2))
+    (out / "inventory.json").write_text(inventory)
     (out / "dependencies.json").write_text(json.dumps({
         "libraries_version": libraries.version,
         "cryptographic": [d.model_dump(mode="json") for d in dependencies],
@@ -209,6 +219,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
-        dependencies=dependencies, alerted=alerted,
+        dependencies=dependencies, alerted=alerted, changes=changes,
     ))
+    history.snapshot(out)
     return report

@@ -196,6 +196,11 @@ def test_a_socket_package_is_also_assessed_as_a_cryptographic_dependency(tmp_pat
     out = socket_run(tmp_path)
     jwt = deps(out)["jsonwebtoken"]
     assert jwt["package"]["alerts"][0]["ids"] == ["CVE-2022-23529", "GHSA-27h2-hvpr-p74q"]
+    # The export names the lockfile beside it; the CBOM must point there, not inside the export file.
+    places = [o for c in json.loads((out / "cbom.json").read_text())["components"]
+              for o in c["evidence"]["occurrences"] if "npm jsonwebtoken" in o["additionalContext"]]
+    assert places and {(o["location"], o["line"]) for o in places} == {
+        (str(tmp_path / "repo" / "package-lock.json"), 12)}
 
 
 # --- Readers: each format, with the line that declares each package ---

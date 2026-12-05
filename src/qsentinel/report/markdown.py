@@ -119,7 +119,8 @@ def _where(scored: list[CryptoAsset], test_code: list[CryptoAsset], refs: dict[s
     """Every place each finding was seen, so an engineer can go straight to the line to change."""
     parts = ["## Appendix: where each finding was seen",
              "Every location, in file and line order, with the rule and text that matched. Locations are relative "
-             "to the target shown. The finding id is the one `qsentinel decide` takes."]
+             "to the target shown, or to its folder when the target is an export file (such as a Socket scan). "
+             "The finding id is the one `qsentinel decide` takes."]
     for a in _ranked(scored) + _ranked(test_code):
         rows: list[list] = []
         target = None
@@ -318,6 +319,27 @@ def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list
     ]
 
 
+def _changes(changes: dict | None) -> list[str]:
+    if changes is None:
+        return []
+    new, resolved, changed = changes["new"], changes["resolved"], changes["changed"]
+    unexamined = changes["unexamined"]
+    gap = (f", {len(unexamined)} not re-examined because what found them did not re-scan cleanly (not counted as "
+           "resolved)" if unexamined else "")
+    head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
+            f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
+            f"resolved{gap}, {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            "with `qsentinel diff <dir>`.")
+    if not (new or resolved or unexamined or changed):
+        return [head]
+    rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"], ""] for c in new]
+            + [["resolved", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]] for c in resolved]
+            + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["location"], c["reason"]]
+               for c in unexamined]
+            + [["re-rated", c["priority"], c["system"], c["algorithm"], c["location"], c["change"]] for c in changed])
+    return [head, _table(["Change", "Priority", "System", "Algorithm", "Location", "Detail"], rows)]
+
+
 def _method(profile: Profile) -> list[str]:
     w = profile.weights
     margin = ("count, because this profile requires CNSA 2.0" if profile.cnsa_alignment
@@ -383,6 +405,7 @@ def render(
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
     rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
     dependencies: list[DependencyStatus] | None = None, alerted: list | None = None,
+    changes: dict | None = None,
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
@@ -399,6 +422,7 @@ def render(
         "coverage listed below.",
         *_milestones(profile, rubric, rubric_rows),
         *_principal_risks(scored, refs),
+        *_changes(changes),
         "## Exposure overview",
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
         *_defects(scored, refs),
