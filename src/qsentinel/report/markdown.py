@@ -119,7 +119,8 @@ def _where(scored: list[CryptoAsset], test_code: list[CryptoAsset], refs: dict[s
     """Every place each finding was seen, so an engineer can go straight to the line to change."""
     parts = ["## Appendix: where each finding was seen",
              "Every location, in file and line order, with the rule and text that matched. Locations are relative "
-             "to the target shown. The finding id is the one `qsentinel decide` takes."]
+             "to the target shown, or to its folder when the target is an export file (such as a Socket scan). "
+             "The finding id is the one `qsentinel decide` takes."]
     for a in _ranked(scored) + _ranked(test_code):
         rows: list[list] = []
         target = None

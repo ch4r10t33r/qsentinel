@@ -127,6 +127,14 @@ class CountingLLM:
         return self.summary
 
 
+def _report_without_run_time(out):
+    """The report with its generation time masked: two runs a second apart must still compare equal."""
+    generated = json.loads((out / "run.json").read_text())["generated"]
+    report = (out / "report.md").read_text()
+    assert report.count(generated) == 1  # only the header line carries it
+    return report.replace(generated, "<generated>")
+
+
 def test_reassessing_reuses_agent_answers_and_says_so_in_the_audit_log(tmp_path, monkeypatch):
     """Re-running assess after a reviewer decision must not pay for, or wait on, the same model calls,
     and must not let the summary drift between runs that saw identical facts."""
@@ -134,11 +142,11 @@ def test_reassessing_reuses_agent_answers_and_says_so_in_the_audit_log(tmp_path,
     llm = CountingLLM()
     _, _, out = run(tmp_path, [system()], llm=llm)
     assert len(llm.calls) == 2  # triage and narrative
-    summary = (out / "report.md").read_text()
+    summary = _report_without_run_time(out)
 
     pipeline.assess(out, llm=llm, today=TODAY)
     assert len(llm.calls) == 2
-    assert (out / "report.md").read_text() == summary
+    assert _report_without_run_time(out) == summary
     log = [json.loads(line) for line in (out / "agent_log.jsonl").read_text().splitlines()]
     assert [e.get("cached", False) for e in log] == [False, False, True, True]
 

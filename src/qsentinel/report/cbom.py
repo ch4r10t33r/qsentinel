@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import PurePath
+
 from .. import __version__
 from ..models import CryptoAsset, Exposure, Occurrence, Usage
 
@@ -14,12 +16,21 @@ _PRIMITIVE = {
 }
 
 
+EXPORTS = (".json", ".jsonl", ".ndjson")  # file targets (a Socket export): their locations sit beside them
+
+
+def location_root(target: str) -> str:
+    """The folder a target's file:line locations are relative to. Decided from the name alone, since the
+    assessment may run where the target does not exist."""
+    return str(PurePath(target).parent) if PurePath(target).suffix in EXPORTS else target.rstrip("/")
+
+
 def _occurrence(o: Occurrence) -> dict:
     """CycloneDX occurrence: file and line kept apart when the location is file:line."""
     path, _, line = o.location.partition(" ")[0].rpartition(":")
-    # Only a directory target has files and lines; host:443 is a port, not a line.
+    # Only a path target has files and lines; host:443 is a port, not a line.
     if o.target.startswith(("/", ".")) and path and line.isdigit():
-        return {"location": f"{o.target.rstrip('/')}/{path}", "line": int(line), "additionalContext": o.evidence}
+        return {"location": f"{location_root(o.target)}/{path}", "line": int(line), "additionalContext": o.evidence}
     return {"location": o.location, "additionalContext": f"{o.target}: {o.evidence}"}
 
 
