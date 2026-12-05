@@ -135,24 +135,21 @@ def _identity(a: CryptoAsset) -> tuple:
     return a.system, a.algorithm, a.usage, a.key_bits, a.protocol, package
 
 
-def _covers(record: Coverage, target: str) -> bool:
-    # A file collector (socket_report) records the file's folder as the finding's target.
-    return record.target == target or Path(record.target).parent == Path(target)
+def _unscanned(a: CryptoAsset, coverage: list[Coverage]) -> str | None:
+    """Why the later assessment cannot vouch for the finding being gone, or None if it scanned all of it cleanly.
 
-
-def _unscanned(a: CryptoAsset, coverage: list[Coverage]) -> list[str]:
-    """What the later assessment did not scan cleanly: a target the finding was seen on, or a collector that found it.
-
-    Every collector that found it must re-run, since one alone may not see what the other did.
+    Every target it was seen on, and every collector that found it, must have re-run cleanly: one
+    collector alone may not see what another did. Targets are matched exactly, as the manifest names them.
     """
-    if not a.occurrences:
-        return ["unknown target"]
     targets = sorted({o.target for o in a.occurrences})
-    mine = [c for c in coverage if c.system == a.system and c.collector in a.discovery_methods
-            and any(_covers(c, t) for t in targets)]
-    gaps = [t for t in targets if not (found := [c for c in mine if _covers(c, t)]) or not all(c.ok for c in found)]
-    gaps += [f"{m} did not re-run cleanly" for m in a.discovery_methods if not any(c.ok for c in mine if c.collector == m)]
-    return gaps
+    if not targets:
+        return "target not scanned: unknown target"
+    mine = [c for c in coverage if c.system == a.system and c.collector in a.discovery_methods and c.target in targets]
+    if gaps := [t for t in targets if not (found := [c for c in mine if c.target == t]) or not all(c.ok for c in found)]:
+        return f"target not scanned: {', '.join(gaps)}"
+    if idle := [m for m in a.discovery_methods if not any(c.ok for c in mine if c.collector == m)]:
+        return f"{', '.join(idle)} did not re-run cleanly"
+    return None
 
 
 def _test_files(assets: list[CryptoAsset]) -> dict[tuple, set[tuple[str, str]]]:
@@ -196,8 +193,8 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         # Coverage first: a finding whose targets were not scanned is resolved by no route.
         elif coverage is None:
             unexamined.append(row(a, reason="not re-examined (coverage of the later assessment not recorded)"))
-        elif gaps := _unscanned(a, coverage):
-            unexamined.append(row(a, reason=f"not re-examined (target not scanned: {', '.join(gaps)})"))
+        elif gap := _unscanned(a, coverage):
+            unexamined.append(row(a, reason=f"not re-examined ({gap})"))
         elif moved(a):
             resolved.append(row(a, reason="moved to test or example code"))
         else:

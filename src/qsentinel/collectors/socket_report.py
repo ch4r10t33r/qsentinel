@@ -69,7 +69,7 @@ class SocketReportCollector(Collector):
             package = Package(ecosystem=ecosystem, name=name, version=a.get("version"), direct=a.get("direct"),
                               dev=bool(a.get("dev")), declared_at=where,
                               alerts=[_alert(x) for x in a.get("alerts") or []])
-            out.append(Observation(collector=self.name, target=str(path.parent), location=where, algorithm_raw="",
+            out.append(Observation(collector=self.name, target=target, location=where, algorithm_raw="",
                                    confidence=Confidence.MEDIUM, evidence=f"socket {ecosystem} {package.label}",
                                    package=package, non_production=package.dev))
         limitations = [

@@ -323,7 +323,7 @@ def _changes(changes: dict | None) -> list[str]:
         return []
     new, resolved, changed = changes["new"], changes["resolved"], changes["changed"]
     unexamined = changes["unexamined"]
-    gap = (f", {len(unexamined)} not re-examined because their target was not scanned this time (not counted as "
+    gap = (f", {len(unexamined)} not re-examined because what found them did not re-scan cleanly (not counted as "
            "resolved)" if unexamined else "")
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "

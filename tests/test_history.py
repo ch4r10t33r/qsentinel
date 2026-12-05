@@ -7,9 +7,10 @@ import shutil
 import pytest
 from test_dependencies import SOCKET, socket_run
 
-from helpers import REPO, TODAY, run, system
+from helpers import REPO, TODAY, run, system, write_manifest
 from qsentinel import history, pipeline, review
 from qsentinel.history import HISTORY
+from qsentinel.models import Coverage, CryptoAsset
 
 
 def _copy_repo(tmp_path):
@@ -137,7 +138,7 @@ def test_a_fix_is_not_called_a_move_because_tests_already_used_the_algorithm(tmp
 
 
 def test_a_dependency_removed_from_a_socket_export_is_resolved(tmp_path):
-    # socket_report findings name the export's folder as their target; coverage names the file.
+    # The export was read cleanly both times, so a package gone from it is a real removal.
     out = socket_run(tmp_path)
     export = tmp_path / "repo" / "socket.ndjson"
     export.write_text("\n".join(line for line in SOCKET.splitlines() if "jsonwebtoken" not in line) + "\n")
@@ -146,6 +147,39 @@ def test_a_dependency_removed_from_a_socket_export_is_resolved(tmp_path):
     _, _, found = history.compare(out)
     assert found["unexamined"] == []
     assert found["resolved"] and {c["reason"] for c in found["resolved"]} == {"no longer observed"}
+
+
+def test_an_export_dropped_from_the_manifest_is_not_vouched_for_by_its_neighbour(tmp_path):
+    # Another export in the same folder was read; that says nothing about the one no longer read.
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.ndjson").write_text("\n".join(line for line in SOCKET.splitlines() if "jsonwebtoken" not in line))
+    (root / "b.ndjson").write_text("\n".join(line for line in SOCKET.splitlines() if "jsonwebtoken" in line))
+    exports = [{"collector": "socket_report", "target": str(root / n)} for n in ("a.ndjson", "b.ndjson")]
+    assets, _, out = run(tmp_path, [system(targets=exports)], scope_paths=[root])
+    assert any(a["package"] and a["package"]["name"] == "jsonwebtoken" for a in assets.values())
+    pipeline.collect(write_manifest(tmp_path, [system(targets=exports[:1])], [root]), out)
+    pipeline.assess(out, today=TODAY)
+
+    _, _, found = history.compare(out)
+    assert not [c for c in found["resolved"] if c["algorithm"] in ("RSA", "ECDSA")]
+    gone = [c for c in found["unexamined"] if c["algorithm"] in ("RSA", "ECDSA")]
+    assert gone and all(str(root / "b.ndjson") in c["reason"] for c in gone)
+
+
+def test_a_finding_from_two_collectors_needs_both_to_re_run(tmp_path):
+    # One collector alone may not see what the other did, so its silence is not a fix.
+    assets, _, _ = run(tmp_path, [system()])
+    md5 = CryptoAsset(**next(a for a in assets.values() if a["algorithm"] == "MD5"))
+    md5.discovery_methods = ["code_analyst", "source_code"]
+    target = md5.occurrences[0].target
+    source_only = [Coverage(collector="source_code", system=md5.system, target=target, ok=True)]
+    both = source_only + [Coverage(collector="code_analyst", system=md5.system, target=target, ok=True)]
+
+    found = history.changes([md5], [], source_only)
+    assert found["resolved"] == []
+    assert [c["reason"] for c in found["unexamined"]] == ["not re-examined (code_analyst did not re-run cleanly)"]
+    assert [c["reason"] for c in history.changes([md5], [], both)["resolved"]] == ["no longer observed"]
 
 
 def test_two_snapshots_in_the_same_second_keep_time_order(tmp_path):

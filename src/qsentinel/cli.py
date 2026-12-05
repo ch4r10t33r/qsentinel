@@ -221,7 +221,7 @@ def _dispatch(args) -> None:
             print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
             return
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
-              f"{len(changed['unexamined'])} not re-examined (target not scanned; not resolved), "
+              f"{len(changed['unexamined'])} not re-examined (not re-scanned cleanly; not resolved), "
               f"{len(changed['changed'])} re-rated")
         for kind, detail in (("new", None), ("resolved", "reason"), ("unexamined", "reason"), ("changed", "change")):
             for item in changed[kind]:
