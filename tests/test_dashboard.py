@@ -5,6 +5,7 @@ shows and never appear as a new finding, and dismissed, test-code and no-risk fi
 import json
 import re
 import shutil
+from datetime import UTC, datetime
 from html import escape
 
 import pytest
@@ -31,10 +32,18 @@ def _on_copy(tmp_path, **extra):
     return repo, out
 
 
+def _rows(html):
+    return re.findall(r"<tr><td>([^<]*)</td><td>([^<]*)</td>" + r"<td>(\d+)</td>" * 4 + "<td>([^<]*)</td></tr>", html)
+
+
 def _trend(html):
     """Trend table rows: (label, readiness, [critical, high, medium, low])."""
-    rows = re.findall(r"<tr><td>([^<]*)</td><td>([^<]*)</td>" + r"<td>(\d+)</td>" * 4 + "</tr>", html)
-    return [(r[0], r[1], [int(c) for c in r[2:]]) for r in rows]
+    return [(r[0], r[1], [int(c) for c in r[2:6]]) for r in _rows(html)]
+
+
+def _unexamined(html):
+    """Trend table's last column: findings not re-examined, with their last known priorities."""
+    return [r[6] for r in _rows(html)]
 
 
 def _tile(html, name):
@@ -135,6 +144,107 @@ def test_an_unsigned_report_is_marked_draft_and_a_signed_one_issued(tmp_path):
     review.signoff(out, "Asha Rao")
     html = dashboard.render(out)
     assert "DRAFT" not in html and "<b>Issued.</b> Signed off by Asha Rao" in html
+
+
+def _two_systems(tmp_path):
+    repos = {}
+    for name in ("payments", "ledger"):
+        repos[name] = tmp_path / name
+        shutil.copytree(REPO, repos[name])
+    systems = [system(name=n, targets=[{"collector": "source_code", "target": str(r)}]) for n, r in repos.items()]
+    _, _, out = run(tmp_path, systems, scope_paths=tuple(repos.values()))
+    return repos, out
+
+
+def test_a_target_that_was_not_scanned_does_not_lower_the_counts(tmp_path):
+    # Half the findings vanishing because one system's scan failed is the false assurance the tool exists
+    # to prevent: they stay counted, apart and at their last known priority, until a scan settles them.
+    repos, out = _two_systems(tmp_path)
+    shutil.rmtree(repos["ledger"])
+    _rerun(out)
+    assert any(c["system"] == "ledger" and not c["ok"] for c in json.loads((out / "coverage.json").read_text()))
+
+    html = dashboard.render(out)
+    (_, _, before), (_, _, after) = _trend(html)
+    gone = sum(before) - sum(after)
+    assert gone > 0  # ledger's findings are missing from the scan ...
+    first, latest = _unexamined(html)
+    assert first == "0" and latest.startswith(f"{gone} (")  # ... and carried apart, with their priorities
+    assert _tile(html, "Critical \\+ high") == str(before[0] + before[1])
+    assert "Coverage gap.</b> " + str(gone) in html and "may be overstated" in html
+    assert "0 resolved" in _change_section(html) and f"{gone} not re-examined" in _change_section(html)
+
+    code = repos["payments"] / "payments.py"  # a later assessment with ledger still unscanned keeps carrying them
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+    html = dashboard.render(out)
+    assert len(_trend(html)) == 3 and _unexamined(html)[-1] == latest
+    assert _tile(html, "Critical \\+ high") == str(before[0] + before[1])
+
+    shutil.copytree(REPO, repos["ledger"])  # scanned again: the carried findings are settled, not counted twice
+    _rerun(out)
+    html = dashboard.render(out)
+    assert _trend(html)[-1][2] == [before[0], before[1], before[2] - 1, before[3]]  # only payments' MD5 fix
+    assert _unexamined(html)[-1] == "0" and "Coverage gap" not in html
+
+
+def test_a_snapshot_without_coverage_does_not_count_anything_as_fixed(tmp_path):
+    repo, out = _on_copy(tmp_path)
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+    (history.runs(out)[-1] / "coverage.json").unlink()  # as recorded before coverage was kept
+
+    html = dashboard.render(out)
+    (_, _, before), (_, _, after) = _trend(html)
+    assert after[2] == before[2] - 1 and _unexamined(html)[-1] == "1 (1 medium)"
+    assert "0 resolved, 1 not re-examined" in _change_section(html)
+
+
+def test_change_is_against_the_previous_assessment_not_the_first(tmp_path):
+    repo, out = _on_copy(tmp_path)
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+    code.write_text(code.read_text() + "\n\ndef old_link():\n    return hashlib.sha1(b'x')\n")
+    _rerun(out)
+    assert len(history.runs(out)) == 3
+
+    changes = _change_section(dashboard.render(out))
+    assert "1 new, 0 resolved" in changes and "SHA-1" in changes and "MD5" not in changes
+
+
+def _sign_off(out):
+    _, waiting = review.pending(out)
+    for finding in waiting:
+        review.decide(out, finding["id"], approved=True, by="Asha Rao")
+    for dimension in review.unrated(out):
+        review.rate(out, dimension, 1, "Asha Rao", "rated for this test")
+    pipeline.assess(out, today=TODAY)
+    review.signoff(out, "Asha Rao")
+
+
+@pytest.mark.parametrize("restored", [("report.md",), ("report.md", "run.json")])
+def test_a_restored_issued_report_does_not_vouch_for_later_figures(tmp_path, monkeypatch, restored):
+    repo, out = _on_copy(tmp_path)
+    _sign_off(out)
+    kept = {name: (out / name).read_text() for name in restored}
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2030, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(pipeline, "datetime", Later)
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    _rerun(out)
+    for name, text in kept.items():
+        (out / name).write_text(text)
+    assert (out / "report.md").read_text().startswith("> **ISSUED**")
+
+    html = dashboard.render(out)
+    assert "DRAFT: not signed off." in html and "Issued." not in html
 
 
 def _fake_history(out, runs):
