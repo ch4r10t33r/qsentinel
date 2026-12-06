@@ -401,8 +401,11 @@ A pack that never enrolled reviewers works as before.
   `manifest.yaml`, or in an intel pack's `pack.yaml`. Once pinned, a registry with another root is refused,
   and so is a log whose enrolments were cut out. Keep the pin where the people who can write the directory
   cannot change it (for example, under review in version control).
-- Short of rewriting everything, removing the enrolments is noticed: a log that no longer starts with the
-  lines pinned in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused.
+- Short of rewriting everything, removing lines is noticed: a log that no longer starts with the lines pinned
+  in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused. The anchor file is plain JSON,
+  though, so the newest lines can be cut off and the anchor rewritten to match until `assess` (or a signed
+  sign-off) has copied the head elsewhere; a pin does not prevent that. Keep the issued report and `run.json`
+  outside the directory too.
 
 ### Move evidence out of the client network
 
