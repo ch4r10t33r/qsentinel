@@ -192,12 +192,28 @@ def transcripts(out: Path) -> str | None:
     return f"{'full' if full else 'redacted'} when packed"
 
 
-def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> None:
+# How long, in total, ``ship`` keeps retrying while the intake is busy with this engagement. An assessment with
+# the LLM allowed can take many minutes; past this the collector gives up, and its next scheduled run delivers.
+BUSY_WAIT = 900
+
+
+class StillBusy(urllib.error.HTTPError):
+    """The intake stayed busy with this engagement for longer than ``ship`` was allowed to wait."""
+
+
+def ship(bundle: Path, url: str, attempts: int | None = None, max_wait: float = 120,
+         busy_wait: float = BUSY_WAIT) -> None:
     """Upload with an HTTP PUT. HTTPS only, and TLS 1.3 only, except to localhost for testing.
 
-    A 503 (the intake is busy with this engagement) is retried after its Retry-After. Sending the same
-    bundle again is safe: the intake answers 200 for the bundle it last accepted.
+    A 503 (the intake is busy with this engagement) is retried after its Retry-After (at most ``max_wait``
+    seconds each time) until ``busy_wait`` seconds of waiting in all, or ``attempts`` uploads if given, then
+    raises StillBusy, saying the next scheduled run will deliver. Sending the same bundle again is safe: the
+    intake answers 200 for the bundle it last accepted.
     """
+    if attempts is not None and attempts < 1:  # 0 would return having sent nothing, which reads as delivered
+        raise ValueError(f"attempts must be at least 1, not {attempts}")
+    if busy_wait < 0:
+        raise ValueError(f"busy_wait must not be negative, not {busy_wait}")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
         raise ValueError("refusing to ship evidence over an unencrypted connection")
@@ -209,13 +225,21 @@ def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> No
             warnings.warn(f"{ssl.OPENSSL_VERSION} cannot offer post-quantum key exchange (OpenSSL 3.5 or later "
                           "can): this upload's key exchange is classical", stacklevel=2)
     data = Path(bundle).read_bytes()
-    for attempt in range(attempts):
+    waited, sent = 0.0, 0
+    while True:
         request = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": "application/gzip"})
+        sent += 1
         try:
             with urllib.request.urlopen(request, timeout=120, context=context):
                 return
         except urllib.error.HTTPError as exc:
-            if exc.code != 503 or attempt == attempts - 1:
+            if exc.code != 503:
                 raise
-            wait = exc.headers.get("Retry-After", "")
-            time.sleep(min(float(wait) if wait.isdigit() else 30, max_wait))
+            told = exc.headers.get("Retry-After", "")
+            wait = min(float(told) if told.isdigit() else 30, max_wait)
+            if sent == attempts or waited + wait > busy_wait:
+                raise StillBusy(url, 503, f"the intake was still busy with this engagement after {waited:.0f}s of "
+                                f"retrying; {Path(bundle).name} was not delivered. The next scheduled run will "
+                                "deliver a newer bundle, which supersedes this one", exc.headers, None) from None
+            time.sleep(wait)
+            waited += wait

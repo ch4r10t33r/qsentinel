@@ -308,8 +308,10 @@ signed bundle.
    The URL is a [qsentinel intake](#run-scheduled-collection-with-the-intake) (its first path segment
    is the `client_id`) or a pre-signed object-store URL. It must serve TLS 1.3. The intake accepts only
    hybrid ML-KEM key exchange, so the collector's Python needs OpenSSL 3.5 or later; the image has it.
-   Only a busy intake (HTTP 503) is retried, up to five times. Any other failure, such as a refused
-   connection, a timeout, a TLS error or another HTTP error, ends the run with exit status 1, leaving the
+   Only a busy intake (HTTP 503, while it assesses this engagement) is retried, after its Retry-After,
+   for up to 15 minutes in all; `--busy-wait <seconds>` changes that. If it is still busy then, the run
+   ends with exit status 1 and says the next scheduled run will deliver: that run's newer bundle
+   supersedes this one. Any other failure, such as a refused connection, a timeout, a TLS error or another HTTP error, ends the run with exit status 1, leaving the
    evidence and `bundle.tar.gz` in the output directory. Under cron or a CronJob, watch for failed runs;
    the next scheduled run collects and sends again.
 
@@ -626,6 +628,7 @@ and the collectors (the image has it).
 | `-o`, `--out <dir>` | `run`, `collect`, `plan` | Engagement directory to write (created if missing) |
 | `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
+| `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
 
 ### Review and sign-off
@@ -648,7 +651,7 @@ and the collectors (the image has it).
 |---|---|
 | `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
 | `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it with its signed index as `bundle.json`, which the report reads to say whether the agent log travelled whole; refuses a bundle that does not match, or whose index calls a log redacted that is not |
-| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]] [--allow-classical-tls]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`, with the bundle's signed index as `bundle.json`. A bundle whose index says its agent log is redacted is refused if it is not. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Its TLS is post-quantum: TLS 1.3 and hybrid ML-KEM key exchange only, on OpenSSL 3.5 or later; `--allow-classical-tls` accepts classical key exchange and older OpenSSL, with a warning on every start (see [qsentinel's own cryptography](#qsentinels-own-cryptography)). Every key in the keys file must be at least 32 bytes. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
+| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]] [--allow-classical-tls]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries (for `--busy-wait` seconds in all). A request with a missing or malformed Content-Length gets 411, after the body that arrives within a couple of seconds is discarded, as for 404 and 413, so the sender sees the reply rather than a reset. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`, with the bundle's signed index as `bundle.json`. A bundle whose index says its agent log is redacted is refused if it is not. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Its TLS is post-quantum: TLS 1.3 and hybrid ML-KEM key exchange only, on OpenSSL 3.5 or later; `--allow-classical-tls` accepts classical key exchange and older OpenSSL, with a warning on every start (see [qsentinel's own cryptography](#qsentinels-own-cryptography)). Every key in the keys file must be at least 32 bytes. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
 
 ### Guidance intelligence
 

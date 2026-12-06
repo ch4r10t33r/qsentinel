@@ -46,6 +46,11 @@ def main() -> None:
         "--ship", action="store_true",
         help="then pack the evidence and PUT it to the URL in QSENTINEL_SHIP_URL",
     )
+    sub.choices["collect"].add_argument(
+        "--busy-wait", type=float, default=bundle.BUSY_WAIT, metavar="SECONDS",
+        help="with --ship, how long in all to keep retrying while the intake is busy assessing this engagement "
+             f"(default {bundle.BUSY_WAIT:.0f}); after that the next scheduled run delivers",
+    )
     p = sub.add_parser("bundle", help="pack the evidence into one verifiable file")
     p.add_argument("out", type=Path)
     p.add_argument("-o", "--file", type=Path, required=True)
@@ -131,7 +136,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         _dispatch(args)
-    except ValueError as exc:
+    except (ValueError, bundle.StillBusy) as exc:
         parser.exit(1, f"error: {exc}\n")
 
 
@@ -292,7 +297,7 @@ def _dispatch(args) -> None:
         if getattr(args, "ship", False):
             assert url is not None
             packed = bundle.pack(args.out, args.out / "bundle.tar.gz", os.environ.get(KEY_ENV))
-            bundle.ship(packed, url)
+            bundle.ship(packed, url, busy_wait=args.busy_wait)
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
             if args.no_cache:

@@ -8,9 +8,11 @@ import contextlib
 import gzip
 import io
 import json
+import os
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tarfile
 import threading
@@ -471,6 +473,124 @@ def test_the_collector_retries_while_its_engagement_is_busy(tmp_path, collected,
     finally:
         release.set()
         httpd.shutdown()
+
+
+@pytest.mark.parametrize("length", ["abc", "0", "-1"])
+def test_a_bad_content_length_with_a_large_body_is_answered_411_rather_than_reset(tmp_path, length):
+    """Issue #37: the 411 reply did not drain the body, so a sender with a malformed Content-Length and a large
+    body saw a connection reset and no reason. It is drained, as for 404 and 413, within DRAIN seconds."""
+    httpd, root, base = _start(tmp_path, max_bytes=100)
+    try:
+        for _ in range(5):
+            assert _put(base, "/test/b.tar.gz", bytes(16 << 20), length=length)[0] == 411
+        assert not root.exists()
+    finally:
+        httpd.shutdown()
+
+
+class _Busy:
+    """A stand-in intake answering 503 (Retry-After: 30) to the first ``busy`` PUTs, then 201; it counts PUTs."""
+
+    def __init__(self, busy: int):
+        import http.server
+
+        owner, self.busy, self.puts = self, busy, 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_PUT(self):  # noqa: N802
+                self.rfile.read(int(self.headers["Content-Length"]))
+                owner.puts += 1
+                self.send_response(503 if owner.puts <= owner.busy else 201)
+                self.send_header("Retry-After", "30")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/test/b.tar.gz"
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(bundle, "time", types.SimpleNamespace(sleep=slept.append))
+    return slept
+
+
+def test_ship_refuses_zero_attempts_rather_than_report_a_delivery_it_never_made(tmp_path):
+    """Issue #37: ship(attempts=0) returned without sending or raising, which the collector reads as delivered."""
+    intake_ = _Busy(0)
+    (tmp_path / "b.tar.gz").write_bytes(b"x")
+    try:
+        for attempts in (0, -1):
+            with pytest.raises(ValueError, match="attempts must be at least 1"):
+                bundle.ship(tmp_path / "b.tar.gz", intake_.url, attempts=attempts)
+        assert intake_.puts == 0
+        bundle.ship(tmp_path / "b.tar.gz", intake_.url, attempts=1)
+        assert intake_.puts == 1
+    finally:
+        intake_.httpd.shutdown()
+
+
+def test_ship_given_attempts_tries_that_many_times_whatever_wait_is_left(tmp_path, no_sleep):
+    """attempts still caps the uploads (tests and callers use attempts=1 for a single try)."""
+    intake_ = _Busy(10**6)
+    (tmp_path / "b.tar.gz").write_bytes(b"x")
+    try:
+        with pytest.raises(bundle.StillBusy):
+            bundle.ship(tmp_path / "b.tar.gz", intake_.url, attempts=2)
+        assert intake_.puts == 2 and no_sleep == [30]
+    finally:
+        intake_.httpd.shutdown()
+
+
+def test_ship_outlasts_an_assessment_longer_than_two_minutes_by_default(tmp_path, no_sleep):
+    """An assessment with the LLM allowed can keep the engagement busy for many minutes. The old default gave up
+    after about two (four waits of 30 s) and reported a failure; the default now waits up to BUSY_WAIT."""
+    intake_ = _Busy(10)  # five minutes of 503s
+    (tmp_path / "b.tar.gz").write_bytes(b"x")
+    try:
+        bundle.ship(tmp_path / "b.tar.gz", intake_.url)
+        assert intake_.puts == 11 and sum(no_sleep) == 300
+    finally:
+        intake_.httpd.shutdown()
+
+
+def test_ship_stops_at_its_total_busy_wait_and_says_the_next_run_will_deliver(tmp_path, no_sleep):
+    """The total wait is what is configured, not a count of tries, and giving up says the evidence is not lost."""
+    intake_ = _Busy(10**6)
+    (tmp_path / "b.tar.gz").write_bytes(b"x")
+    try:
+        with pytest.raises(bundle.StillBusy) as raised:
+            bundle.ship(tmp_path / "b.tar.gz", intake_.url, busy_wait=100)
+        assert no_sleep == [30, 30, 30] and intake_.puts == 4  # a fourth wait would pass 100 s
+        assert raised.value.code == 503 and "next scheduled run will deliver" in str(raised.value)
+        no_sleep.clear()
+        with pytest.raises(bundle.StillBusy):
+            bundle.ship(tmp_path / "b.tar.gz", intake_.url)
+        assert sum(no_sleep) == bundle.BUSY_WAIT
+        with pytest.raises(ValueError, match="busy_wait"):
+            bundle.ship(tmp_path / "b.tar.gz", intake_.url, busy_wait=-1)
+    finally:
+        intake_.httpd.shutdown()
+
+
+def test_collect_ship_takes_the_busy_wait_and_reports_giving_up_as_an_error_not_a_traceback(tmp_path, collected):
+    """A scheduled collector's log should say plainly that this run's delivery waits for the next run."""
+    intake_ = _Busy(10**6)
+    try:
+        env = {**os.environ, "QSENTINEL_SHIP_URL": intake_.url, "QSENTINEL_BUNDLE_KEY": KEYS["test"]}
+        done = subprocess.run([sys.executable, "-m", "qsentinel.cli", "collect", str(collected / "manifest.yaml"),
+                               "-o", str(tmp_path / "out"), "--ship", "--busy-wait", "0"],
+                              capture_output=True, text=True, env=env, timeout=120)
+        assert done.returncode == 1 and intake_.puts == 1  # no wait allowed: one try
+        assert done.stderr.startswith("error: ") and "next scheduled run will deliver" in done.stderr
+        assert "Traceback" not in done.stderr
+    finally:
+        intake_.httpd.shutdown()
 
 
 def test_an_oversized_upload_is_answered_413_rather_than_reset(tmp_path):

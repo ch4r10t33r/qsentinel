@@ -75,6 +75,7 @@ MAX_CONNECTIONS = 16
 RETRY_AFTER = 30  # seconds a collector is told to wait while its engagement is busy
 CLOCK_SKEW = timedelta(minutes=10)  # how far ahead of the intake's clock a bundle may be dated
 DRAIN = 2.0  # seconds spent discarding the body before an early reply, so the client sees it, not a reset
+UNKNOWN_LENGTH = 1 << 62  # a body of unstated size, drained until it stops, ends or DRAIN runs out
 STATE = "intake_state.json"  # the signed `created` time and hash of the last bundle accepted
 COLLECT_LOG = "collect_agent_log.jsonl"
 # Where each bundle file lands in the engagement. The collector's agent log is renamed so it can
@@ -246,8 +247,8 @@ def make_handler(root: Path, keys: dict[str, str], on_received: Callable[[Path],
             valid = re.fullmatch(r"[0-9]{1,15}", declared) is not None
             if not match:
                 return self._early(404, "expected PUT /<client_id>/<name>.tar.gz", int(declared) if valid else 0)
-            if not valid or int(declared) == 0:
-                return self._early(411, "a positive Content-Length is required", 0)
+            if not valid or int(declared) == 0:  # how much body follows is unknown: drain what comes within DRAIN
+                return self._early(411, "a positive Content-Length is required", UNKNOWN_LENGTH)
             length = int(declared)
             if length > max_bytes:
                 return self._early(413, f"bundle larger than {max_bytes} bytes", length)
