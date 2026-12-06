@@ -501,3 +501,102 @@ def test_a_client_with_a_certificate_is_not_a_server(tmp_path):
     found = json.loads((tmp_path / "out" / "inventory.json").read_text())
     roles = {a["role"] for a in found if a["protocol"] == "TLS"}
     assert "server" not in roles and "client" in roles
+
+
+# --- Issue #10: the languages and libraries Semgrep had no rules for ---
+
+MORE_LANGUAGES = {
+    "Keys.cs": "using System.Security.Cryptography;\nclass K {\n  const int Bits = 3072;\n  void M() {\n"
+               "    var a = RSA.Create(Bits);\n    var b = ECDsa.Create(ECCurve.NamedCurves.nistP384);\n"
+               "    var c = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);\n    var d = SHA1.Create();\n"
+               "    var e = new AesGcm(new byte[32]);\n    var f = TripleDES.Create();\n    // RSA.Create(1024);\n  }\n}\n",
+    "keys.php": "<?php\n$k = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA]);\n"
+                "$h = hash('sha1', $data);\n$m = md5_file($path);\n$x = hash_hmac('sha256', $data, $key);\n"
+                "$c = openssl_encrypt($data, 'aes-128-cbc', $key);\n$kp = sodium_crypto_box_keypair();\n"
+                "$s = sodium_crypto_sign_detached($msg, $sk);\n$b = sodium_crypto_secretbox($msg, $nonce, $key);\n",
+    "main.rs": "use ring::{agreement, signature};\nconst BITS: usize = 2048;\nfn main() {\n"
+               "    let k = rsa::RsaPrivateKey::new(&mut rng, BITS);\n"
+               "    let a = &signature::ECDSA_P384_SHA384_ASN1_SIGNING;\n    let b = &agreement::ECDH_P256;\n"
+               "    let c = &agreement::X25519;\n    let d = sha1::Sha1::new();\n    let e = Aes256Gcm::new(&key);\n"
+               "    let f = p256::ecdsa::SigningKey::random(&mut rng);\n"
+               "    let g = ed25519_dalek::SigningKey::generate(&mut rng);\n}\n",
+    "box.c": "#include <sodium.h>\nint main(void) {\n  crypto_box_keypair(pk, sk);\n  crypto_sign_keypair(pk2, sk2);\n"
+             "  crypto_aead_aes256gcm_encrypt(c, &n, m, mlen, 0, 0, 0, nonce, key);\n  return 0;\n}\n",
+    "nacl_use.py": "import nacl.public, nacl.signing\nk = nacl.public.PrivateKey.generate()\n"
+                   "s = nacl.signing.SigningKey.generate()\n",
+    "w.js": "const sodium = require('libsodium-wrappers');\nconst kp = sodium.crypto_box_keypair();\n",
+}
+
+
+@needs_semgrep
+def test_csharp_php_rust_and_libsodium_calls_are_read_with_their_sizes(tmp_path):
+    """Before these rules a C#, PHP or Rust repository scanned by Semgrep alone came back empty, which reads as
+    no cryptography. Sizes come through constants (Bits, BITS) and curve names, as for the other languages."""
+    found, _, limitations = _scan(tmp_path, MORE_LANGUAGES)
+    expected = {
+        ("Keys.cs:5", "RSA", "unknown", 3072), ("Keys.cs:6", "ECDSA", "signature", 384),
+        ("Keys.cs:7", "ECDH", "key_exchange", 256), ("Keys.cs:8", "SHA1", "hash", None),
+        ("Keys.cs:9", "AES", "encryption", None), ("Keys.cs:10", "TripleDES", "encryption", None),
+        ("keys.php:2", "RSA", "unknown", None), ("keys.php:3", "sha1", "hash", None), ("keys.php:4", "md5", "hash", None),
+        ("keys.php:5", "HMAC-sha256", "hash", None), ("keys.php:6", "aes-128", "encryption", None),
+        ("keys.php:7", "X25519", "key_exchange", None), ("keys.php:8", "Ed25519", "signature", None),
+        ("keys.php:9", "ChaCha20", "encryption", None),
+        ("main.rs:4", "RSA", "unknown", 2048), ("main.rs:5", "ECDSA", "signature", 384),
+        ("main.rs:6", "ECDH", "key_exchange", 256), ("main.rs:7", "X25519", "key_exchange", None),
+        ("main.rs:8", "Sha1", "hash", None), ("main.rs:9", "AES-256", "encryption", None),
+        ("main.rs:10", "ECDSA", "signature", 256), ("main.rs:11", "Ed25519", "signature", None),
+        ("box.c:3", "X25519", "key_exchange", None), ("box.c:4", "Ed25519", "signature", None),
+        ("box.c:5", "AES-256", "encryption", None),
+        ("nacl_use.py:2", "X25519", "key_exchange", None), ("nacl_use.py:3", "Ed25519", "signature", None),
+        ("w.js:2", "X25519", "key_exchange", None),
+    }
+    assert found == expected  # nothing else: the commented-out RSA.Create(1024) is not a call
+    assert any("scanned 6 file(s)" in lim for lim in limitations)
+    assert not any(lim.startswith("NOT SCANNED") for lim in limitations)
+
+
+@needs_semgrep
+def test_a_semgrep_run_counts_as_examining_application_code(tmp_path):
+    """Run alone, Semgrep must not leave the application code area reported as never examined, nor as fully
+    examined: configuration, certificates and keys are left to source_code. Beside source_code it is full."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.py").write_text("import hashlib\nhashlib.md5(b'x')\n", encoding="utf-8")
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "semgrep", "target": str(root),
+                                                "options": {"semgrep": BINARY}}])], scope_paths=[root])
+    areas = {a["id"]: a for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
+    assert areas["application_code"]["status"] == "covered"
+    assert "Partly: semgrep parses code calls only" in areas["application_code"]["detail"]
+    _, _, out = run(tmp_path / "both", [system(targets=[{"collector": "semgrep", "target": str(root),
+                                                         "options": {"semgrep": BINARY}},
+                                                        {"collector": "source_code", "target": str(root)}])],
+                    scope_paths=[root])
+    areas = {a["id"]: a for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
+    assert "Partly" not in areas["application_code"]["detail"]
+
+
+
+@needs_semgrep
+@pytest.mark.parametrize("suffix", [".cs", ".php", ".rs", ".c"])
+def test_a_skipped_file_in_a_new_language_is_reported_not_scanned(tmp_path, suffix):
+    """Coverage must know these languages too, or a file Semgrep skipped would pass for scanned and clean."""
+    _, _, limitations = _scan(tmp_path, {f"big{suffix}": "//" + "x" * MAX_BYTES + "\n"})
+    assert any(lim.startswith("NOT SCANNED: 1 file(s)") for lim in limitations)
+
+
+
+@needs_semgrep
+def test_dotnet_keys_made_with_platform_defaults_or_cng_classes_are_found(tmp_path):
+    """ECDsa.Create() and new RSACng(2048) are the common .NET forms; missing them leaves a C# service's keys out of
+    the inventory. A size the code does not state is unknown: the default differs by platform."""
+    code = ("using System.Security.Cryptography;\nclass B {\n  void M() {\n    var a = ECDsa.Create();\n"
+            "    var b = ECDiffieHellman.Create();\n    var c = new RSACng(2048);\n    var d = new ECDsaCng(256);\n"
+            "    var e = new DSACryptoServiceProvider();\n    var f = new ECDiffieHellmanCng();\n    var g = RSA.Create();\n"
+            "    var h = new ECDiffieHellmanCng(ECCurve.NamedCurves.nistP384);\n  }\n}\n")
+    found, _, _ = _scan(tmp_path, {"B.cs": code})
+    assert found == {
+        ("B.cs:4", "ECDSA", "signature", None), ("B.cs:5", "ECDH", "key_exchange", None),
+        ("B.cs:6", "RSA", "unknown", 2048), ("B.cs:7", "ECDSA", "signature", 256),
+        ("B.cs:8", "DSA", "signature", None), ("B.cs:9", "ECDH", "key_exchange", None),
+        ("B.cs:10", "RSA", "unknown", None), ("B.cs:11", "ECDH", "key_exchange", 384),
+    }

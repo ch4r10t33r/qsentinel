@@ -25,9 +25,18 @@ SCHEMAS = Path(__file__).parent / "data" / "cyclonedx"
 
 # --- CBOM against the official CycloneDX 1.6 schema ---
 
+# Vendored unchanged from https://github.com/CycloneDX/specification/tree/1.6/schema (tag 1.6), each file at
+# https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/<name>. Git blob ids at that tag:
+UPSTREAM_BLOBS = {
+    "bom-1.6.schema.json": "d52d4631b42c3c6370bc545e369611327ff6e1c8",
+    "spdx.schema.json": "d081ef979232166476cb25eb4e33edb1f6ba83da",
+    "jsf-0.82.schema.json": "f46bfb1e52731ad1280123ff3e2bd29bd18d4bc2",
+}
+
+
 def cyclonedx_validator() -> Draft7Validator:
-    """bom-1.6, spdx and jsf-0.82 schemas, vendored unchanged from github.com/CycloneDX/specification (tag 1.6)."""
-    schemas = {p.name: json.loads(p.read_text()) for p in SCHEMAS.glob("*.schema.json")}
+    """bom-1.6, with the spdx and jsf-0.82 schemas it references (see UPSTREAM_BLOBS)."""
+    schemas = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in SCHEMAS.glob("*.schema.json")}
     registry = Registry().with_resources(
         [(name, Resource.from_contents(s)) for name, s in schemas.items()]
         + [(s["$id"], Resource.from_contents(s)) for s in schemas.values() if "$id" in s]
@@ -54,6 +63,17 @@ def test_example_cbom_is_valid_cyclonedx_so_other_tools_can_import_it(tmp_path, 
     assert not validator.is_valid(bom)  # the schema is really applied, references included
 
 
+def test_the_vendored_schemas_are_the_official_ones_byte_for_byte():
+    """Validation proves portability only against the real schema: a copy edited to make a test pass would
+    hide the very deviation the test exists to catch. Compared as git stores them, line endings normalised,
+    so a Windows checkout reads the same."""
+    import hashlib
+    for name, blob in UPSTREAM_BLOBS.items():
+        data = (SCHEMAS / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == blob, name
+    assert {p.name for p in SCHEMAS.glob("*.schema.json")} == set(UPSTREAM_BLOBS)
+
+
 # --- Feed relevance ---
 
 def rss(*items: tuple[str, str]) -> str:
@@ -76,7 +96,7 @@ def test_government_feeds_keep_post_quantum_guidance_and_drop_lookalikes():
         ("Cryptanalysis of a legacy password hash", "Why old hashes fail."),
         ("Phishing awareness week", "Spot the signs."),
     )
-    assert kept(feed) == ["Next steps in preparing for post-quantum cryptography", "NIST releases FIPS 206 draft"]
+    assert set(kept(feed)) == {"Next steps in preparing for post-quantum cryptography", "NIST releases FIPS 206 draft"}
 
 
 def test_research_feed_needs_the_title_to_be_about_post_quantum():
@@ -180,7 +200,7 @@ def test_failures_and_unusable_answers_are_never_cached(tmp_path):
 def settings_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    (repo / "settings.py").write_text('UNRELATED_FLAG = True\nTOKEN_SCHEME = "pkcs1v15/sha256"\n')
+    (repo / "settings.py").write_text('UNRELATED_FLAG = True\nTOKEN_SCHEME = "PS256"\n')
     (repo / "auth.py").write_text(
         "import jwt\nfrom settings import TOKEN_SCHEME\n\n"
         "def issue(key, payload):\n    return jwt.encode(payload, key, algorithm=TOKEN_SCHEME)\n"
@@ -198,7 +218,7 @@ def test_algorithm_chosen_in_an_imported_settings_file_is_found(tmp_path):
         if "source code" not in system_prompt:
             return ""
         prompts.append(prompt)
-        if prompt.startswith("File: auth.py") and "pkcs1v15/sha256" in prompt:
+        if prompt.startswith("File: auth.py") and "PS256" in prompt:
             return json.dumps([{"line": 5, "quote": "algorithm=TOKEN_SCHEME", "algorithm": "RSA", "usage": "signature"}])
         return "[]"
 

@@ -5,6 +5,7 @@ Append-only: a changed mind is a new line, and the full history stays for audit.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from . import reviewers
 from .models import CryptoAsset, FindingKind, Review
 
 SubjectType = Literal["target", "finding", "report", "rubric", "area"]
@@ -33,6 +35,14 @@ class Decision(BaseModel):
     # Accept and reject: the (target, file) pairs the person saw. The ruling covers those and nothing else.
     # A reject recorded before rejections were scoped has none, and still covers every place (see ruling_on).
     files: list[tuple[str, str]] | None = None
+    # Written only where the engagement authenticates its reviewers (reviewers.py): the enrolled reviewer's id,
+    # the role the decision was made under, and their signature over the line. Older lines have none.
+    reviewer: str | None = None
+    role: str | None = None
+    sig: str | None = None
+    # A signed sign-off only: the registry and log head it was made against (reviewers.ANCHOR), so the issued
+    # report's own decision says which reviewers and which decisions stood behind it.
+    anchor: dict | None = None
 
     @property
     def ruling(self) -> Verdict:
@@ -97,28 +107,42 @@ class DecisionStore:
     def add(
         self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
         verdict: Verdict | None = None, files: list[tuple[str, str]] | None = None,
+        signer: reviewers.Signer | None = None, anchor: dict | None = None,
     ) -> Decision:
-        decision = Decision(
-            subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
-            at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
-        )
-        unset = {name for name in ("verdict", "files") if getattr(decision, name) is None}  # older lines' shape
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(decision.model_dump_json(exclude=unset) + "\n")
-        return decision
+        """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
+        one, under their enrolled name; elsewhere ``by`` is free text, as it always was. The whole log is checked
+        first: a line is never appended to a log that was cut short or changed, which would launder it."""
+        with reviewers.locked(self.path.parent):  # no other writer between the check and the append
+            registry = reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).registry
+            if registry is not None and signer is None:
+                raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
+                                 "reviewer (--as <id> --key <file>), not with --by")
+            if signer is not None:
+                if registry is None or registry.engagement != signer.engagement:
+                    raise ValueError("the signing key was loaded for another engagement's reviewers")
+                signer = reviewers.refresh(registry, signer)  # revoked or re-keyed since it was loaded: refused
+                role, by = signer.require(subject_type), signer.reviewer.name
+            decision = Decision(
+                subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
+                at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
+                reviewer=signer.reviewer.id if signer else None, role=role if signer else None, anchor=anchor,
+            )
+            # Older lines' shape: fields a decision does not use are left out, not written as null.
+            unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
+                     if getattr(decision, name) is None}
+            fields = reviewers.write(self.path.parent, reviewers.ENGAGEMENT_LOG, registry,
+                                     json.loads(decision.model_dump_json(exclude=unset)), signer)
+            decision.sig = fields.get("sig")
+            return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
-        """The most recent decision per subject."""
-        if not self.path.exists():
-            return {}
+        """The most recent decision per subject, after checking the whole log (see reviewers.verify)."""
         decisions = []
-        for n, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
-            if not line:
-                continue
+        for entry in reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).entries:
             try:
-                decisions.append(Decision.model_validate_json(line))
+                decisions.append(Decision.model_validate({k: v for k, v in entry.items() if k != "_line"}))
             except ValidationError as exc:
                 problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'line'}: {e['msg']}" for e in exc.errors())
-                raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
+                raise ValueError(f"{self.path}, line {entry['_line']}, is not a valid decision ({problems}); "
                                  "correct or remove that line") from None
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

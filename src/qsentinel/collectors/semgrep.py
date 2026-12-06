@@ -2,7 +2,7 @@
 
 Semgrep parses the code, so it matches calls rather than text: comments and strings do not
 match, and constants are followed, so a key size held in a variable is still read. It covers
-Python, Java, Go and JavaScript/TypeScript. Configuration files, certificates, PEM keys and JWT
+Python, Java, Go, JavaScript/TypeScript, C#, PHP and Rust, and libsodium calls in C. Configuration files, certificates, PEM keys and JWT
 settings are left to ``source_code``; run both on the same tree. So are .vue and .svelte components,
 Jupyter notebooks, Cython and Groovy, which Semgrep 1.188.0 does not read with these rules, and files
 whose suffix is in upper case (App.PY), which it skips: those are counted as not scanned.
@@ -43,14 +43,18 @@ from .source_code import (
 )
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
-LANGUAGES = "Python, Java, Go, JavaScript and TypeScript"
-EXTENSIONS = {".py", ".java", ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+LANGUAGES = "Python, Java, Go, JavaScript, TypeScript, C#, PHP, Rust and C"
+EXTENSIONS = {".py", ".java", ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".cs", ".php", ".rs",
+              ".c"}
 # qsentinel: describes-crypto-begin rule descriptions, and the algorithm names and curve sizes in Semgrep's matches
 COVERS = ("Rules cover Python's cryptography, PyCryptodome and hashlib (RSA, DSA, DH, EC, Ed25519, X25519, "
           "hashes, AES); Java's JCA getInstance calls (key pairs, signatures, digests, ciphers, key agreement); "
-          "Go's standard library (RSA, ECDSA, ECDH, X25519, Ed25519, ML-KEM, md5/sha1/sha256/sha512); and Node's "
-          "crypto module (key pairs, hashes, HMAC, ciphers, ECDH). TLS set up in code is found in Python's ssl and "
-          "server settings (uvicorn, Flask, gunicorn), Go's crypto/tls, Node's tls and https, and Java's SSLContext, "
+          "Go's standard library (RSA, ECDSA, ECDH, X25519, Ed25519, ML-KEM, md5/sha1/sha256/sha512); Node's "
+          "crypto module (key pairs, hashes, HMAC, ciphers, ECDH); .NET's System.Security.Cryptography (RSA, ECDsa, "
+          "ECDiffieHellman, DSA, hashes, AES, 3DES, DES); PHP's OpenSSL key types, hash, hash_hmac, md5, sha1 and "
+          "openssl_encrypt; Rust's rsa, ring, RustCrypto (p256/p384, sha1/sha2, aes-gcm, chacha20poly1305) and dalek "
+          "crates; and libsodium (box, kx, sign, secretbox, AEAD) from C, PHP, PyNaCl and libsodium-wrappers. "
+          "TLS set up in code is found in Python's ssl and server settings (uvicorn, Flask, gunicorn), Go's crypto/tls, Node's tls and https, and Java's SSLContext, "
           "with legacy protocol floors and named curves; what a context negotiates is listed to confirm at run "
           "time. Other libraries, and in-house wrappers around these, are not followed.")
 # A key size the code states: an integer literal, or a curve name (SECP384R1, P-256, prime256v1,
@@ -80,6 +84,15 @@ def _algorithm(raw: str, parse: str | None) -> str:
         return raw.split("/")[0]
     if parse == "lower":
         return raw.lower()
+    if parse == "lower_base":  # PHP's md5_file -> md5
+        return raw.lower().removesuffix("_file")
+    if parse == "dotnet":  # SHA1CryptoServiceProvider -> SHA1, AesGcm -> AES, ChaCha20Poly1305 -> ChaCha20
+        base = re.sub(r"(CryptoServiceProvider|Managed)$", "", raw)
+        return "AES" if base.startswith("Aes") else "ChaCha20" if base.startswith("ChaCha20") else base
+    if parse == "aead":  # Aes256Gcm, AES_256_GCM -> AES-256; ChaCha20Poly1305 -> ChaCha20
+        if m := re.match(r"(?i)aes_?(128|256)", raw):
+            return f"AES-{m[1]}"
+        return "ChaCha20" if "chacha20" in raw.lower() else raw
     if m := _CIPHER.match(raw):
         return m[1]
     return {"EC": "ECC", "ec": "ECC"}.get(raw, raw)

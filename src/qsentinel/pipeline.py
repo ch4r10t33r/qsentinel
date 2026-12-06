@@ -13,8 +13,8 @@ from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from . import __version__, history, intel, review
-from .agents import LLM, AgentLog, AnthropicLLM, Logged
+from . import __version__, history, intel, review, reviewers
+from .agents import LLM, AgentLog, AnthropicLLM, Cached, parse_json_list
 from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
 from .agents.triage import triage
@@ -25,18 +25,23 @@ from .engine.areas import area_statuses
 from .engine.context import apply_context
 from .engine.dependencies import expand
 from .engine.inventory import build_inventory
+from .engine.migration import plan as migration_plan
 from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import accepted, dismissed, readiness_score, score
 from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
-from .manifest import Manifest, Target, load_manifest
+from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
 from .report.cbom import to_cbom
 from .report.markdown import render
 
 
 def make_llm(manifest: Manifest) -> LLM | None:
-    c = manifest.llm
+    return llm_from(manifest.llm)
+
+
+def llm_from(c: LLMConfig) -> LLM | None:
+    """The model an ``llm`` configuration names, or None when it is not enabled."""
     return AnthropicLLM(c.model, c.provider, c.region, c.project_id) if c.enabled else None
 
 
@@ -70,7 +75,10 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
     if any(getattr(REGISTRY.get(t.collector), "needs_llm", False) for ts in targets.values() for t in ts):
         llm = llm or make_llm(manifest)
         if llm is not None:
-            llm = Logged(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst")
+            # A reply is reused only while the file and its context are unchanged; "[]" (nothing found) is an
+            # answer worth keeping, a reply that is not a JSON list is not.
+            llm = Cached(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst",
+                         usable=lambda r: r.strip() == "[]" or bool(parse_json_list(r)))
 
     observations: list[Observation] = []
     coverage: list[Coverage] = []
@@ -153,6 +161,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         d.finding_ids = [a.id for a in mine]
         d.used_in_code = any(a.used_in_code for a in mine)
     alerted = [x for x in declared if x.package.alerts]
+    migration = migration_plan(manifest, dependencies, assets)
     readiness = readiness_score(assets, manifest)
     shipped = [a for a in assets if not a.non_production]
     # Rated findings only: TLS set up in code is counted on its own, below.
@@ -190,7 +199,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
             for a in sorted((a for a in rated if not accepted(a)), key=lambda a: -a.risk_score)[:5]
         ],
     }
-    summary, ai_drafted = draft_summary(facts, llm, log)
+    summary, ai_drafted = draft_summary(facts, llm, log, kb.version)
 
     items = intel.load(intel_dir) if intel_dir else []
     run = {
@@ -211,10 +220,15 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "intel_items": len(items),
         "pending_reviews": waiting,
         "readiness_score": readiness,
+        "migration": migration,
         "observations_sha256": hashlib.sha256(bundle.encode()).hexdigest(),
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
         "agent_transcripts": transcripts(out),
     }
+    if anchor := reviewers.read_anchor(out):  # a copy, so that removing the anchor file alone is noticed
+        run["reviewers_anchor"] = anchor
+    if registry := reviewers.load(out):  # what a client checks the issued report's root against
+        run["reviewers_root"] = {"engagement": registry.engagement, "fingerprint": registry.root}
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None
@@ -234,11 +248,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     }, indent=2), encoding="utf-8")
     (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2), encoding="utf-8")
     report = out / "report.md"
-    report.write_text(render(
+    text = render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
-        dependencies=dependencies, alerted=alerted, changes=changes,
-    ), encoding="utf-8")
+        dependencies=dependencies, alerted=alerted, changes=changes, migration=migration,
+    )
+    report.write_text(text, encoding="utf-8")
+    run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
+    (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     history.snapshot(out)
     return report

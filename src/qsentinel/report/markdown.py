@@ -78,6 +78,9 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
         f"_{freshness}_",
+        *([f"_Reviewer decisions are signed under root of trust `{root['fingerprint']}` (engagement "
+           f"{root['engagement']}): check it against the fingerprint agreed with the assessor._"]
+          if (root := run.get("reviewers_root")) else []),
     ]
 
 
@@ -365,6 +368,39 @@ def _routes(scored: list[CryptoAsset]) -> list[str]:
     ]
 
 
+def _migration(migration: dict | None) -> list[str]:
+    if not migration or not migration["systems"]:
+        return []
+
+    def name(ref: str) -> str:
+        return ref.removeprefix("system:")
+
+    rows = []
+    for s in migration["systems"]:
+        blockers = "; ".join(
+            f"{b['id']} ({b['state']}" + (f", through {', '.join(name(v) for v in b['via'])}" if b["via"] else "") + ")"
+            for b in s["blockers"])
+        rows.append([s["wave"], s["system"], ", ".join(name(w) for w in s["waits_on"]) or "-",
+                     ", ".join(s["upgrades"]) or "-", blockers or "nothing recorded"])
+    held = {n["id"]: [s["system"] for s in migration["systems"] if any(b["id"] == n["id"] for b in s["blockers"])]
+            for n in migration["nodes"] if n["kind"] != "system"}
+    blocking = [n for n in migration["nodes"] if held.get(n["id"])]
+    return [
+        "## Migration order",
+        "Systems in the order to migrate them. A system comes after every system it waits on; systems in the same "
+        "wave can move in parallel. *Blocked*: the component has no post-quantum path. *Unknown*: nobody has "
+        "established one yet. Either holds up every system that depends on it, directly or through another system, "
+        "until it is resolved or recorded in the manifest's `components`. Upgrades have a known path: they are work "
+        "to schedule first, not blockers. Dependencies come from lockfiles and SBOMs, protocols and key services from "
+        "the findings, vendors from vendor-managed systems, and the rest from the manifest's `depends_on`.",
+        _table(["Wave", "System", "Migrate after", "Upgrade first", "Blocked by"], rows),
+        *([_table(["Blocker", "State", "Why", "Holds up"],
+                  [[n["id"], n["state"], n["reason"], ", ".join(held[n["id"]])] for n in blocking])] if blocking else []),
+        *([("Cycles: these depend on each other, so each cycle is planned as one wave until a dependency is broken: "
+            + "; ".join(" -> ".join(c) for c in migration["cycles"]) + ".")] if migration["cycles"] else []),
+    ]
+
+
 def _review(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]:
     return [
         "## Findings awaiting human review",
@@ -544,10 +580,15 @@ def _method(profile: Profile) -> list[str]:
         "- Dependencies are matched against a knowledge base of cryptographic libraries and runtimes. Each brings "
         "the algorithms it offers into the inventory; until the system's own code is seen using the same algorithm, "
         "such a finding is ranked no higher than medium.\n"
-        f"- Findings observed in use are scaled by traffic: x (1 + {PREVALENCE_MAX} x log10(connections) / "
-        f"{math.log10(PREVALENCE_SATURATION):.0f}), at most x {1 + PREVALENCE_MAX}, from {PREVALENCE_SATURATION:,} "
-        "connections, and at most 100. Priority caps apply after it, so traffic alone never makes quantum "
-        "exposure critical.\n"
+        f"- Findings with connection counts from logs or the sensor are scaled by traffic: x (1 + {_most(profile)} x "
+        f"volume x share), where volume = log10(connections) / {math.log10(_saturation(profile)):.0f} (at most 1, from "
+        f"{_saturation(profile):,} connections) and share is the finding's part of every connection counted for the "
+        "same system and usage, accepted and dismissed findings included, so a ruling on one finding never moves "
+        "another's score. An accepted risk gets no uplift. Other findings observed in use more than once (by probes) "
+        f"are scaled x (1 + {_most(profile)} x log10(times seen) / {math.log10(_saturation(profile)):.0f}). So at most "
+        f"x {1 + _most(profile)}, and at most 100; a finding that scores 0 stays 0. Priority caps apply after it, so "
+        "traffic alone never makes quantum exposure critical. These weights are not yet calibrated on engagement "
+        "data.\n"
         "- Readiness score = 100 minus the average finding score, each finding weighted by its system's "
         "criticality (1-5): sum(criticality x score) / sum(criticality). It is an average, so read it with the "
         "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed, or whose "
@@ -559,6 +600,14 @@ def _method(profile: Profile) -> list[str]:
         "- Areas listed with internet-facing and internal rows are examined per hop: a scan counts only for the "
         "exposure the manifest declares for its target or system, and for neither if none is declared.",
     ]
+
+
+def _most(profile: Profile) -> float:
+    return profile.traffic.max_uplift if profile.traffic else PREVALENCE_MAX
+
+
+def _saturation(profile: Profile) -> int:
+    return profile.traffic.saturation if profile.traffic else PREVALENCE_SATURATION
 
 
 def _guidance(intel: list[IntelItem]) -> list[str]:
@@ -580,7 +629,7 @@ def render(
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
     rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
     dependencies: list[DependencyStatus] | None = None, alerted: list | None = None,
-    changes: dict | None = None,
+    changes: dict | None = None, migration: dict | None = None,
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
@@ -614,6 +663,7 @@ def render(
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),
         *_routes(scored),
+        *_migration(migration),
         *_review(waiting, cleared),
         *_accepted(risks, refs),
         *_coverage(areas, coverage, proposals, _unexamined(assets), run.get("agent_transcripts")),

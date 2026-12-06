@@ -46,8 +46,9 @@ def _run_id(generated: str) -> str:
 
 
 def _comparable(run: dict) -> dict:
-    # The baseline is derived from history, so leaving it out keeps a re-run of unchanged evidence identical.
-    return {k: v for k, v in run.items() if k not in ("generated", "baseline")}
+    # The baseline is derived from history, so leaving it out keeps a re-run of unchanged evidence identical; the
+    # report's digest changes with its generation time.
+    return {k: v for k, v in run.items() if k not in ("generated", "baseline", "report_sha256")}
 
 
 def runs(out: Path) -> list[Path]:
