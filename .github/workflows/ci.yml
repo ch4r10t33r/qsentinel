@@ -90,3 +90,5 @@ jobs:
         run: test "$(docker run --rm --entrypoint id qsentinel:ci -u)" != "0"
       - name: CLI starts
         run: docker run --rm qsentinel:ci --help
+      - name: Semgrep is in the image, at the pinned version
+        run: test "$(docker run --rm --entrypoint semgrep qsentinel:ci --version)" = "1.188.0"

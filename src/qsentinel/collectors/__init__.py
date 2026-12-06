@@ -17,13 +17,18 @@ REGISTRY: dict[str, type[Collector]] = {}
 
 class Collector(ABC):
     name: ClassVar[str]
-    kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
+    kind: ClassVar[str]  # "host", "path" or "cloud": which scope allow-list applies
     needs_llm: ClassVar[bool] = False
     fix_route: ClassVar[FixRoute] = FixRoute.UNKNOWN  # for observations that do not set their own
     # Reads source files: two such collectors at one file:line saw the same call, not two connections.
     reads_code: ClassVar[bool] = False
     # What its locations name, for observations that do not set their own: host:443 is a port, not a line.
     location_kind: ClassVar[LocationKind] = LocationKind.FILE
+    # A host target is the endpoint examined. False for a service queried for others' telemetry (a SIEM):
+    # its address says nothing about which hop the connections it reports were on.
+    target_is_endpoint: ClassVar[bool] = True
+    # What it examined is whatever its query returned: it covers an area with a protocol only if it reported it.
+    covers_what_it_reports: ClassVar[bool] = False
 
     def __init__(self, llm=None):
         self.llm = llm  # only LLM-based collectors use it
@@ -57,11 +62,13 @@ def register(cls: type[Collector]) -> type[Collector]:
 from . import (  # noqa: E402,F401  (built-in collectors)
     alb_logs,
     azure_activity_logs,
+    cloud_inventory,
     cloudtrail_kms,
     code_analyst,
     dependencies,
     gcp_audit_logs,
     semgrep,
+    siem,
     socket_report,
     source_code,
     ssh_endpoint,

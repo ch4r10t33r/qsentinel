@@ -62,9 +62,11 @@ class Algorithm(BaseModel):
 class KnowledgeBase:
     def __init__(
         self, version: str, algorithms: list[Algorithm], as_of: str = "", nsa_basis: str = "",
-        containment: list[str] | None = None,
+        containment: list[str] | None = None, released: list[str] | None = None,
     ):
         self.version = version
+        # Knowledge-base proposals (intel/proposals.py) folded into this release: an intel pack's overlay skips them.
+        self.released = released or []
         self.as_of = as_of  # date the classifications were last checked against published guidance
         self.nsa_basis = nsa_basis
         self.containment = containment or []
@@ -87,6 +89,16 @@ class DimensionOverride(BaseModel):
     levels: list[str] = []
 
 
+class Traffic(BaseModel):
+    """Overrides for the traffic weighting in engine/scoring.py: the calibration hook for issue #13.
+
+    Bounded so that no profile can let traffic outweigh exposure, criticality or urgency.
+    """
+
+    max_uplift: float = Field(0.15, ge=0.0, le=0.25)  # 0.25: scoring.PREVALENCE_CEILING
+    saturation: int = Field(1_000_000, ge=10)  # connections at which the volume term reaches 1
+
+
 class Profile(BaseModel):
     name: str
     description: str = ""
@@ -100,6 +112,8 @@ class Profile(BaseModel):
     cnsa_alignment: bool = False
     # Per-vertical calibration of the readiness rubric, keyed by dimension id.
     rubric: dict[str, DimensionOverride] = {}
+    # Left out, the traffic weighting uses the defaults in engine/scoring.py.
+    traffic: Traffic | None = None
     # Where each value comes from, keyed by field name or `field.key` (for example `migration_years.default`).
     sources: dict[str, str] = {}
 
@@ -128,8 +142,14 @@ class CoverageArea(BaseModel):
     name: str
     includes: str
     covered_by: list[str] = []  # collectors whose successful run counts as covering the area
+    # Collectors in covered_by that examine only part of the area, with what they leave out. An area examined
+    # by these alone is reported with that said, so a partial look never reads as a full one.
+    partly: dict[str, str] = {}
     # Examined separately for internet-facing and internal hops: one external scan says nothing inside.
     split_by_exposure: bool = False
+    # The protocol it is about, by prefix of an observation's protocol ("TLS", "SSH"). A collector whose results
+    # depend on the search it was given counts for the area only if it reported that protocol.
+    protocol: str | None = None
 
     @property
     def ids(self) -> list[str]:
@@ -237,11 +257,18 @@ def known_name(raw: object) -> str | None:
     return algo.name if algo else None
 
 
-def load_kb() -> KnowledgeBase:
-    data = yaml.safe_load(resources.files(__package__).joinpath("algorithms.yaml").read_text(encoding="utf-8"))
+def kb_text() -> str:
+    """The packaged ``algorithms.yaml``, as text."""
+    return resources.files(__package__).joinpath("algorithms.yaml").read_text(encoding="utf-8")
+
+
+def load_kb(text: str | None = None) -> KnowledgeBase:
+    """The packaged knowledge base, or the one in ``text`` (an ``algorithms.yaml``, such as a release candidate)."""
+    data = yaml.safe_load(kb_text() if text is None else text)
     return KnowledgeBase(
         data["version"], [Algorithm(**a) for a in data["algorithms"]], as_of=data.get("as_of", ""),
         nsa_basis=data.get("nsa_basis", ""), containment=data.get("containment", []),
+        released=data.get("released_proposals", []),
     )
 
 

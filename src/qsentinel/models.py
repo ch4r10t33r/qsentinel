@@ -186,6 +186,8 @@ class Coverage(BaseModel):
     target: str
     ok: bool
     observations: int = 0
+    # Protocols of what it reported (TLSv1.3, SSH-2, ...): what a search-driven run examined depends on its results.
+    protocols: list[str] = []
     limitations: list[str] = []
     error: str | None = None
     # Whether a path target is a file (a Socket export, a single log) rather than a folder, recorded when it was
@@ -223,6 +225,10 @@ class CryptoAsset(BaseModel):
     locations: list[str]
     evidence: list[str]
     observation_count: int
+    # Connections counted by log and sensor collectors (engine.scoring.TRAFFIC_COLLECTORS); None if none saw it.
+    connections: int | None = None
+    # Its share of those connections for its system and usage; None without connection counts.
+    traffic_share: float | None = None
     occurrences: list[Occurrence] = []  # every place it was seen, in file and line order
     package: Package | None = None  # the dependency that brings it, for findings from dependencies
     used_in_code: bool = False  # for a dependency finding: the system's own code uses the same algorithm
@@ -267,3 +273,6 @@ class IntelItem(BaseModel):
     url: str
     published: str = ""
     summary: str = ""
+    category: str = ""  # from intel.classify: guidance, research or administrative ("" for a page of statements)
+    relevance: float = 0.0  # its ranking score among the feed's items
+    classified_by: str = ""  # who set category and relevance: "model" (agents.feed_triage) or "rules" (intel.classify)

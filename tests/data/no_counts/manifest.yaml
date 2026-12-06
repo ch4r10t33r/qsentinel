@@ -1,0 +1,25 @@
+client_id: no-counts
+authorized_by: fixture
+profile: default
+scope:
+  hosts:
+  - a.example
+  - b.example
+  - c.example
+systems:
+- name: edge
+  criticality: 2
+  data_classification: public
+  targets:
+  - collector: tls_endpoint
+    target: a.example:443
+  - collector: tls_endpoint
+    target: b.example:443
+  - collector: tls_endpoint
+    target: c.example:443
+- name: ops
+  criticality: 3
+  data_classification: internal
+  targets:
+  - collector: ssh_endpoint
+    target: c.example:22

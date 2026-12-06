@@ -1,0 +1,169 @@
+{
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations": {
+  "locations": [
+   {
+    "name": "projects/acme-prod/locations/global",
+    "locationId": "global"
+   }
+  ],
+  "nextPageToken": "t2"
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations?pageToken=t2": {
+  "locations": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1",
+    "locationId": "europe-west1"
+   }
+  ]
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/global/keyRings": {},
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/europe-west1/keyRings": {
+  "keyRings": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments"
+   }
+  ],
+  "totalSize": 1
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys": {
+  "cryptoKeys": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/sign",
+    "purpose": "ASYMMETRIC_SIGN"
+   },
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/data",
+    "purpose": "ENCRYPT_DECRYPT"
+   },
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/pq",
+    "purpose": "ASYMMETRIC_SIGN"
+   }
+  ]
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/sign/cryptoKeyVersions": {
+  "cryptoKeyVersions": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/sign/cryptoKeyVersions/1",
+    "state": "ENABLED",
+    "protectionLevel": "HSM",
+    "algorithm": "EC_SIGN_P256_SHA256"
+   },
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/sign/cryptoKeyVersions/2",
+    "state": "DESTROYED",
+    "protectionLevel": "HSM",
+    "algorithm": "RSA_SIGN_PSS_3072_SHA256"
+   }
+  ]
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/data/cryptoKeyVersions": {
+  "cryptoKeyVersions": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/data/cryptoKeyVersions/1",
+    "state": "ENABLED",
+    "protectionLevel": "SOFTWARE",
+    "algorithm": "GOOGLE_SYMMETRIC_ENCRYPTION"
+   }
+  ]
+ },
+ "https://cloudkms.googleapis.com/v1/projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/pq/cryptoKeyVersions": {
+  "cryptoKeyVersions": [
+   {
+    "name": "projects/acme-prod/locations/europe-west1/keyRings/payments/cryptoKeys/pq/cryptoKeyVersions/1",
+    "state": "ENABLED",
+    "protectionLevel": "SOFTWARE",
+    "algorithm": "PQ_SIGN_ML_DSA_65"
+   }
+  ]
+ },
+ "https://certificatemanager.googleapis.com/v1/projects/acme-prod/locations/-/certificates": {
+  "certificates": [
+   {
+    "name": "projects/acme-prod/locations/global/certificates/web",
+    "pemCertificate": "-----BEGIN CERTIFICATE-----\nMIICJzCCAa6gAwIBAgIUePwEchBz1FtCePO6RAqb4GBqOwUwCgYIKoZIzj0EAwMw\nIjEgMB4GA1UEAwwXRXhhbXBsZSBJbnRlcm1lZGlhdGUgQ0EwHhcNMjYwMTAxMDAw\nMDAwWhcNMzUxMjMwMDAwMDAwWjAbMRkwFwYDVQQDDBBzaG9wLmV4YW1wbGUuY29t\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtTj17ZjKzvuCO/stOuZY\nkdUx1Sf91zAyugZ9ePUoNL9DSyjaD/dwXyCBa+jGjsQ4F3khNPvRqceYEVAQJWrM\nT0+UQQkPHyFPIQV+P+xXaDPDdkczO6iYJM1oOrN8CVc7zXvVfq9R90sX1SPUpcDQ\njtGVupHQdACKYXke44gDGwworsLLTFH2urtMpIwvOkUSY9y1X10rSSvX2ZKhRW6e\nwAa/znhwJ0+GAZgp+tZTe3GyRt4pKgZO4k8k27W3C6KVOqJuRDIv87+80z0J7GIo\nxy9rEWEH+ltKlo+oREl1ga0kyTfypOlFyhb4NWsjiF/CcUgc8mb8q8c1Diu+OBBX\nAQIDAQABMAoGCCqGSM49BAMDA2cAMGQCMH+JXDIcqICbJncWnsuaFPIwEIfcahi6\nvPEWT3h5CtXAh5ycRLCQJb9KL8hWnTqd+QIwMqvWP+Xg8eO8khwF+p4kM31Qw3qn\nQ2Rg1jaT2l4xldRCDIcrLwcHPijYsR8u3Fuj\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIBnDCB/6ADAgECAhR34kILeKvXzbuF1N6jN+ctpYfPxzAKBggqhkjOPQQDAzAa\nMRgwFgYDVQQDDA9FeGFtcGxlIFJvb3QgQ0EwHhcNMjYwMTAxMDAwMDAwWhcNMzUx\nMjMwMDAwMDAwWjAiMSAwHgYDVQQDDBdFeGFtcGxlIEludGVybWVkaWF0ZSBDQTB2\nMBAGByqGSM49AgEGBSuBBAAiA2IABJQGapehBuHhotsA9JryiJJSKPolrSQ0GSAF\nOuWub6H13tr81rVl21wB1aSIB0jLWUvIHupkEl86TFnT2enLCqj0peWxoemw7hxH\nL0fIzvo5cBUmxcriwihamQ3g37QbqDAKBggqhkjOPQQDAwOBiwAwgYcCQUP3Z8KH\nSGT7m+SOn8hpOV9PbWm4X70vfAdtmXhS/ajrIuEF9OASYgEvlIc+UEhWfxRcr6W0\nYeYYX2wRNzAV9Ra8AkIA8vncB7SV98ftBUz0kIhJ1Vj5KpsG+YHFl/YqZ/eWaHWH\n7OJi6xB6DxgFaF6kPRynagKaVzR9Gs0Ki7WiuVeYYPU=\n-----END CERTIFICATE-----\n",
+    "sanDnsnames": [
+     "shop.example.com"
+    ]
+   }
+  ]
+ },
+ "https://compute.googleapis.com/compute/v1/projects/acme-prod/aggregated/sslCertificates": {
+  "items": {
+   "global": {
+    "sslCertificates": [
+     {
+      "name": "legacy-cert",
+      "type": "SELF_MANAGED",
+      "certificate": "-----BEGIN CERTIFICATE-----\nMIICJzCCAa6gAwIBAgIUePwEchBz1FtCePO6RAqb4GBqOwUwCgYIKoZIzj0EAwMw\nIjEgMB4GA1UEAwwXRXhhbXBsZSBJbnRlcm1lZGlhdGUgQ0EwHhcNMjYwMTAxMDAw\nMDAwWhcNMzUxMjMwMDAwMDAwWjAbMRkwFwYDVQQDDBBzaG9wLmV4YW1wbGUuY29t\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtTj17ZjKzvuCO/stOuZY\nkdUx1Sf91zAyugZ9ePUoNL9DSyjaD/dwXyCBa+jGjsQ4F3khNPvRqceYEVAQJWrM\nT0+UQQkPHyFPIQV+P+xXaDPDdkczO6iYJM1oOrN8CVc7zXvVfq9R90sX1SPUpcDQ\njtGVupHQdACKYXke44gDGwworsLLTFH2urtMpIwvOkUSY9y1X10rSSvX2ZKhRW6e\nwAa/znhwJ0+GAZgp+tZTe3GyRt4pKgZO4k8k27W3C6KVOqJuRDIv87+80z0J7GIo\nxy9rEWEH+ltKlo+oREl1ga0kyTfypOlFyhb4NWsjiF/CcUgc8mb8q8c1Diu+OBBX\nAQIDAQABMAoGCCqGSM49BAMDA2cAMGQCMH+JXDIcqICbJncWnsuaFPIwEIfcahi6\nvPEWT3h5CtXAh5ycRLCQJb9KL8hWnTqd+QIwMqvWP+Xg8eO8khwF+p4kM31Qw3qn\nQ2Rg1jaT2l4xldRCDIcrLwcHPijYsR8u3Fuj\n-----END CERTIFICATE-----\n"
+     }
+    ]
+   },
+   "regions/us-central1": {
+    "warning": {
+     "code": "NO_RESULTS_ON_PAGE",
+     "message": "There are no results"
+    }
+   }
+  }
+ },
+ "https://compute.googleapis.com/compute/v1/projects/acme-prod/aggregated/sslPolicies": {
+  "items": {
+   "global": {
+    "sslPolicies": [
+     {
+      "name": "compat",
+      "profile": "COMPATIBLE",
+      "minTlsVersion": "TLS_1_0",
+      "enabledFeatures": [
+       "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+       "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+       "TLS_RSA_WITH_AES_128_GCM_SHA256",
+       "TLS_RSA_WITH_3DES_EDE_CBC_SHA"
+      ]
+     }
+    ]
+   }
+  },
+  "nextPageToken": "s2"
+ },
+ "https://compute.googleapis.com/compute/v1/projects/acme-prod/aggregated/targetHttpsProxies": {
+  "items": {
+   "global": {
+    "targetHttpsProxies": [
+     {
+      "name": "shop-proxy",
+      "sslPolicy": "https://compute.googleapis.com/compute/v1/projects/acme-prod/global/sslPolicies/modern"
+     },
+     {
+      "name": "old-proxy"
+     }
+    ]
+   }
+  }
+ },
+ "https://compute.googleapis.com/compute/v1/projects/acme-prod/global/targetSslProxies": {
+  "items": [
+   {
+    "name": "tcp-proxy"
+   }
+  ]
+ },
+ "https://compute.googleapis.com/compute/v1/projects/acme-prod/aggregated/sslPolicies?pageToken=s2": {
+  "items": {
+   "global": {
+    "sslPolicies": [
+     {
+      "name": "modern",
+      "profile": "RESTRICTED",
+      "minTlsVersion": "TLS_1_2",
+      "enabledFeatures": [
+       "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+       "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

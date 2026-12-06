@@ -33,11 +33,27 @@ UNCONFIRMED_DEPENDENCY_CAP = Priority.MEDIUM
 # Usages whose compromise exposes recorded traffic. Unknown usage is treated as the worse case.
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION, Usage.UNKNOWN}
 _SEVERITY = list(Priority)  # most severe first
-# Traffic seen using a finding raises its score by up to this share: a key exchange carrying a million
-# connections matters more than one seen once. Log-scaled, so it reaches the maximum at 10^6
-# connections and never outweighs exposure, criticality or urgency. Priority caps still apply after it.
+# Traffic weighting (issue #13). Two cases, told apart by whether a finding has connection counts:
+# - Connection counts (``CryptoAsset.connections``, counted only from TRAFFIC_COLLECTORS: logs and the sensor):
+#   raised by up to PREVALENCE_MAX x volume x share, where
+#     volume = log10(connections) / log10(PREVALENCE_SATURATION), at most 1: is there enough traffic to mean anything;
+#     share  = its connections / every connection counted for the same system and usage, whatever their exposure
+#              and whatever a person ruled: how much of what the system does this way is exposed.
+#   Share, not a raw count, because a count grows with the length of the log window. A finding a person accepted
+#   gets no uplift, but its traffic stays in the share of the others, so no ruling moves another finding's score.
+# - No connection counts (code, dependencies, probes, inventories): the weighting is exactly as it was before
+#   share existed, 1 + PREVALENCE_MAX x log10(observations) / log10(PREVALENCE_SATURATION) for a high-confidence
+#   finding seen more than once, so an engagement without logs scores as it always did.
+# Either way it is a multiplier, so a finding that scores 0 (resistant, dismissed, TLS set up in code) stays 0, and
+# readiness still leaves out accepted risks. Priority caps apply after it.
+# These numbers are a judgment, not calibrated on engagement data: see docs/CALIBRATION.md, "Traffic weighting".
+# A profile can override them in a `traffic:` block (the calibration hook), never past PREVALENCE_CEILING.
 PREVALENCE_MAX = 0.15
 PREVALENCE_SATURATION = 1_000_000
+PREVALENCE_CEILING = 0.25  # the most any profile may set; knowledge.Traffic enforces it
+# Collectors whose observation counts are connections seen in traffic, not places or probes.
+TRAFFIC_COLLECTORS = frozenset({"zeek_logs", "tls_access_logs", "alb_logs", "cloudtrail_kms", "gcp_audit_logs",
+                                "azure_activity_logs", "splunk_search", "sentinel_query"})
 # Which source files can call a dependency, by the ecosystems the dependencies collector reads. Code in one
 # language never shows that a library of another is used: webhooks.js signing with Ed25519 says nothing
 # about the Python `cryptography` package. Runtimes go by their language. Only source code is judged by
@@ -56,12 +72,37 @@ LANGUAGES: dict[str, frozenset[str]] = {
 RUNTIME_LANGUAGES: dict[str, frozenset[str]] = {"python": _PY, "node": _JS, "go": _GO, "java": _JVM, "dotnet": _DOTNET}
 
 
-def prevalence(asset: CryptoAsset) -> float:
-    """1.0 unless the finding was observed in use; then 1 + PREVALENCE_MAX x log10(connections) / 6."""
+def traffic_shares(assets: list[CryptoAsset]) -> dict[str, float]:
+    """Finding id -> its share of the connections counted for its system and usage, for findings with counts.
+
+    Counted production and test code apart, whatever their exposure (a key exchange that carries 10% of a
+    system's handshakes, the rest already hybrid, is a smaller exposure than one that carries all of them) and
+    whatever a person ruled, so that accepting or dismissing one finding never changes another's score.
+    """
+    def key(a: CryptoAsset) -> tuple:
+        return a.system, a.usage, a.non_production
+
+    seen = [a for a in assets if a.confidence is Confidence.HIGH and a.connections]
+    totals: dict[tuple, int] = {}
+    for a in seen:
+        totals[key(a)] = totals.get(key(a), 0) + (a.connections or 0)
+    return {a.id: (a.connections or 0) / totals[key(a)] for a in seen}
+
+
+def prevalence(asset: CryptoAsset, share: float | None = None, profile: Profile | None = None) -> float:
+    """The traffic multiplier (see above). ``share`` is the finding's entry in ``traffic_shares``; a finding with
+    connection counts and no share given counts as all of its system's traffic."""
     if asset.confidence is not Confidence.HIGH or asset.observation_count <= 1:
         return 1.0
-    share = min(1.0, math.log10(asset.observation_count) / math.log10(PREVALENCE_SATURATION))
-    return 1 + PREVALENCE_MAX * share
+    traffic = profile.traffic if profile is not None and profile.traffic is not None else None
+    most = traffic.max_uplift if traffic else PREVALENCE_MAX
+    saturation = traffic.saturation if traffic else PREVALENCE_SATURATION
+    if not asset.connections:  # no traffic counted: the weighting from before share, unchanged
+        return 1 + most * min(1.0, math.log10(asset.observation_count) / math.log10(saturation))
+    if accepted(asset):  # a decision about it, not more exposure
+        return 1.0
+    volume = min(1.0, math.log10(asset.connections) / math.log10(saturation))
+    return 1 + most * volume * (1.0 if share is None else share)
 
 
 def exposure_weight(exposure: Exposure, profile: Profile) -> float:
@@ -134,7 +175,9 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
     systems = {s.name: s for s in manifest.systems}
     horizon = max(1, profile.crqc_horizon_year - today.year)
     in_code = _in_code(assets)
+    shares = traffic_shares(assets)
     for asset in assets:
+        asset.traffic_share = round(shares[asset.id], 4) if asset.id in shares else None
         # Only a direct dependency is credited with the code's use of an algorithm: a transitive one may
         # sit unused behind a library the code never calls for it. Source code counts only in a language that
         # can call the package; configuration counts for every package.
@@ -167,7 +210,7 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
         asset.risk_score = round(min(
             100.0,
             100 * exposure_weight(asset.exposure, profile)
-            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency) * prevalence(asset),
+            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency) * prevalence(asset, shares.get(asset.id), profile),
         ), 1)
         capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
         asset.priority = band(asset.risk_score, capped)

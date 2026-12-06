@@ -5,7 +5,8 @@
 #   algorithm   the algorithm, or "$VAR" to take it from a metavariable (normalised in semgrep.py)
 #   usage       key_exchange, signature, encryption, hash or unknown
 #   bits        optional "$VAR" holding a key size or a curve name such as SECP384R1 or P256
-#   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher, lower)
+#   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher, lower, dotnet,
+#               lower_base, aead)
 #   protocol    optional: the protocol the algorithm is used in (TLS), as the source_code collector records it
 #   role        optional: server or client, for a TLS context whose role the code shows
 #   pins        optional: true when the match sets TLS groups in code; the file's TLS contexts are then
@@ -322,6 +323,304 @@ rules:
     message: value=$CURVE
     pattern: $C.createECDH($CURVE)
     metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+
+  # ---------------- C#: System.Security.Cryptography ----------------
+  # A size or curve the code states is read; with none (RSA.Create(), new ECDsaCng()) the platform default
+  # applies, which differs by platform and version, so the size is reported as unknown.
+  - id: cs-rsa-sized
+    languages: [csharp]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: RSA.Create($BITS)
+      - pattern: new RSACryptoServiceProvider($BITS, ...)
+      - pattern: new RSACng($BITS)
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: cs-rsa
+    languages: [csharp]
+    severity: INFO
+    message: RSA
+    pattern-either:
+      - pattern: RSA.Create()
+      - pattern: new RSACryptoServiceProvider()
+      - pattern: new RSACng()
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown}}
+  - id: cs-ecdsa
+    languages: [csharp]
+    severity: INFO
+    message: value=$CURVE
+    pattern-either:
+      - pattern: ECDsa.Create($CURVE)
+      - pattern: new ECDsaCng($CURVE)
+      - pattern: new ECDsaOpenSsl($CURVE)
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature, bits: $CURVE}}
+  - id: cs-ecdsa-default
+    languages: [csharp]
+    severity: INFO
+    message: ECDSA
+    pattern-either:
+      - pattern: ECDsa.Create()
+      - pattern: new ECDsaCng()
+      - pattern: new ECDsaOpenSsl()
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature}}
+  - id: cs-ecdh
+    languages: [csharp]
+    severity: INFO
+    message: value=$CURVE
+    pattern-either:
+      - pattern: ECDiffieHellman.Create($CURVE)
+      - pattern: new ECDiffieHellmanCng($CURVE)
+      - pattern: new ECDiffieHellmanOpenSsl($CURVE)
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+  - id: cs-ecdh-default
+    languages: [csharp]
+    severity: INFO
+    message: ECDH
+    pattern-either:
+      - pattern: ECDiffieHellman.Create()
+      - pattern: new ECDiffieHellmanCng()
+      - pattern: new ECDiffieHellmanOpenSsl()
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange}}
+  - id: cs-dsa
+    languages: [csharp]
+    severity: INFO
+    message: DSA
+    pattern-either:
+      - pattern: DSA.Create(...)
+      - pattern: new DSACryptoServiceProvider(...)
+      - pattern: new DSACng(...)
+    metadata: {qsentinel: {algorithm: DSA, usage: signature}}
+  - id: cs-hash
+    languages: [csharp]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $ALG.Create()
+          - pattern: $ALG.HashData(...)
+          - pattern: new $ALG()
+      - metavariable-regex: {metavariable: $ALG, regex: '^(MD5|SHA1|SHA256|SHA384|SHA512)(CryptoServiceProvider|Managed)?$'}
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash, parse: dotnet}}
+  - id: cs-cipher
+    languages: [csharp]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $ALG.Create()
+          - pattern: new $ALG(...)
+      - metavariable-regex: {metavariable: $ALG, regex: '^(Aes|AesGcm|AesCcm|TripleDES|DES|RC2|ChaCha20Poly1305)(CryptoServiceProvider|Managed)?$'}
+    metadata: {qsentinel: {algorithm: $ALG, usage: encryption, parse: dotnet}}
+
+  # ---------------- PHP: OpenSSL, hash and sodium ----------------
+  - id: php-openssl-keytype
+    languages: [php]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern: $K
+      - metavariable-regex: {metavariable: $K, regex: '^OPENSSL_KEYTYPE_(?P<ALG>RSA|DSA|DH|EC)$'}
+    metadata: {qsentinel: {algorithm: $ALG, usage: unknown}}
+  - id: php-hash
+    languages: [php]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: hash("$ALG", ...)
+      - pattern: hash_init("$ALG", ...)
+      - pattern: hash_file("$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+  - id: php-hmac
+    languages: [php]
+    severity: INFO
+    message: value=$ALG
+    pattern: hash_hmac("$ALG", ...)
+    metadata: {qsentinel: {algorithm: HMAC-$ALG, usage: hash}}
+  - id: php-md5-sha1
+    languages: [php]
+    severity: INFO
+    message: value=$F
+    patterns:
+      - pattern: $F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(md5|sha1|md5_file|sha1_file)$'}
+    metadata: {qsentinel: {algorithm: $F, usage: hash, parse: lower_base}}
+  - id: php-cipher
+    languages: [php]
+    severity: INFO
+    message: value=$ALG
+    pattern-either:
+      - pattern: openssl_encrypt($D, "$ALG", ...)
+      - pattern: openssl_decrypt($D, "$ALG", ...)
+    metadata: {qsentinel: {algorithm: $ALG, usage: encryption}}
+  - id: php-rsa-encrypt
+    languages: [php]
+    severity: INFO
+    message: RSA
+    pattern-either:
+      - pattern: openssl_public_encrypt(...)
+      - pattern: openssl_private_decrypt(...)
+    metadata: {qsentinel: {algorithm: RSA, usage: encryption}}
+
+  # ---------------- Rust: rsa, ring, RustCrypto, dalek ----------------
+  - id: rust-rsa-keygen
+    languages: [rust]
+    severity: INFO
+    message: value=$BITS
+    pattern-either:
+      - pattern: RsaPrivateKey::new($R, $BITS)
+      - pattern: rsa::RsaPrivateKey::new($R, $BITS)
+    metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
+  - id: rust-ring-ecdsa
+    languages: [rust]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: $M::$ALG
+      - metavariable-regex: {metavariable: $ALG, regex: '^ECDSA_(?P<CURVE>P256|P384)_SHA\d+_(ASN1|FIXED)(_SIGNING)?$'}
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature, bits: $CURVE}}
+  - id: rust-ring-ecdh
+    languages: [rust]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: $M::$ALG
+      - metavariable-regex: {metavariable: $ALG, regex: '^ECDH_(?P<CURVE>P256|P384)$'}
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+  - id: rust-ring-rsa
+    languages: [rust]
+    severity: INFO
+    message: RSA
+    patterns:
+      - pattern: $M::$ALG
+      - metavariable-regex: {metavariable: $ALG, regex: '^RSA_(PKCS1|PSS)_\w+$'}
+    metadata: {qsentinel: {algorithm: RSA, usage: signature}}
+  - id: rust-x25519
+    languages: [rust]
+    severity: INFO
+    message: X25519
+    pattern-either:
+      - pattern: agreement::X25519
+      - pattern: ring::agreement::X25519
+      - pattern: x25519_dalek::$F::$G(...)
+      - pattern: StaticSecret::random_from_rng(...)
+      - pattern: EphemeralSecret::random_from_rng(...)
+    metadata: {qsentinel: {algorithm: X25519, usage: key_exchange}}
+  - id: rust-ed25519
+    languages: [rust]
+    severity: INFO
+    message: Ed25519
+    pattern-either:
+      - pattern: signature::ED25519
+      - pattern: ring::signature::ED25519
+      - pattern: Ed25519KeyPair::$F(...)
+      - pattern: SigningKey::generate(...)
+      - pattern: ed25519_dalek::SigningKey::generate(...)
+    metadata: {qsentinel: {algorithm: Ed25519, usage: signature}}
+  - id: rust-p-curve-ecdsa
+    languages: [rust]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern-either:
+          - pattern: $CURVE::ecdsa::SigningKey::random(...)
+          - pattern: $CURVE::ecdsa::SigningKey::from_bytes(...)
+      - metavariable-regex: {metavariable: $CURVE, regex: '^p(256|384|521)$'}
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature, bits: $CURVE}}
+  - id: rust-hash
+    languages: [rust]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $ALG::new()
+          - pattern: $ALG::digest(...)
+          - pattern: $M::$ALG::new()
+          - pattern: $M::$ALG::digest(...)
+      - metavariable-regex: {metavariable: $ALG, regex: '^(Md5|Sha1|Sha256|Sha384|Sha512)$'}
+    metadata: {qsentinel: {algorithm: $ALG, usage: hash}}
+  - id: rust-md5-compute
+    languages: [rust]
+    severity: INFO
+    message: MD5
+    pattern: md5::compute(...)
+    metadata: {qsentinel: {algorithm: MD5, usage: hash}}
+  - id: rust-aead
+    languages: [rust]
+    severity: INFO
+    message: value=$ALG
+    patterns:
+      - pattern-either:
+          - pattern: $ALG::new(...)
+          - pattern: $M::$ALG::new(...)
+          - pattern: $M::$ALG
+      - metavariable-regex: {metavariable: $ALG, regex: '^(Aes128Gcm|Aes256Gcm|ChaCha20Poly1305|XChaCha20Poly1305|AES_128_GCM|AES_256_GCM|CHACHA20_POLY1305)$'}
+    metadata: {qsentinel: {algorithm: $ALG, usage: encryption, parse: aead}}
+
+  # ---------------- libsodium: C, PHP, Python (PyNaCl) and JavaScript (libsodium-wrappers) ----------------
+  - id: sodium-box
+    languages: [c, php, javascript, typescript]
+    severity: INFO
+    message: X25519
+    patterns:
+      - pattern-either:
+          - pattern: $F(...)
+          - pattern: $S.$F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(sodium_)?crypto_(box|kx|scalarmult)(_\w+)?$'}
+    metadata: {qsentinel: {algorithm: X25519, usage: key_exchange}}
+  - id: sodium-sign
+    languages: [c, php, javascript, typescript]
+    severity: INFO
+    message: Ed25519
+    patterns:
+      - pattern-either:
+          - pattern: $F(...)
+          - pattern: $S.$F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(sodium_)?crypto_sign(_\w+)?$'}
+    metadata: {qsentinel: {algorithm: Ed25519, usage: signature}}
+  - id: sodium-chacha
+    languages: [c, php, javascript, typescript]
+    severity: INFO
+    message: ChaCha20
+    patterns:
+      - pattern-either:
+          - pattern: $F(...)
+          - pattern: $S.$F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(sodium_)?crypto_(secretbox|aead_x?chacha20poly1305(_ietf)?|secretstream_xchacha20poly1305)(_\w+)?$'}
+    metadata: {qsentinel: {algorithm: ChaCha20, usage: encryption}}
+  - id: sodium-aes
+    languages: [c, php, javascript, typescript]
+    severity: INFO
+    message: AES-256
+    patterns:
+      - pattern-either:
+          - pattern: $F(...)
+          - pattern: $S.$F(...)
+      - metavariable-regex: {metavariable: $F, regex: '^(sodium_)?crypto_aead_aes256gcm(_\w+)?$'}
+    metadata: {qsentinel: {algorithm: AES-256, usage: encryption}}
+  - id: py-nacl-box
+    languages: [python]
+    severity: INFO
+    message: X25519
+    pattern-either:
+      - pattern: nacl.public.PrivateKey(...)
+      - pattern: nacl.public.PrivateKey.generate()
+      - pattern: nacl.public.Box(...)
+      - pattern: nacl.public.SealedBox(...)
+    metadata: {qsentinel: {algorithm: X25519, usage: key_exchange}}
+  - id: py-nacl-sign
+    languages: [python]
+    severity: INFO
+    message: Ed25519
+    pattern-either:
+      - pattern: nacl.signing.SigningKey(...)
+      - pattern: nacl.signing.SigningKey.generate()
+    metadata: {qsentinel: {algorithm: Ed25519, usage: signature}}
+  - id: py-nacl-secretbox
+    languages: [python]
+    severity: INFO
+    message: ChaCha20
+    pattern: nacl.secret.SecretBox(...)
+    metadata: {qsentinel: {algorithm: ChaCha20, usage: encryption}}
 
   # ---------------- TLS contexts set up in code ----------------
   # The code shows that the system terminates (role: server) or originates (role: client) TLS, but not

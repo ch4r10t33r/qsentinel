@@ -3,6 +3,9 @@
 # not at all. An area the client does not have is declared under `not_applicable` in the manifest.
 # A finding-free report is only as good as this list.
 #
+# partly: {collector: what it leaves out} -> a listed collector that examines only part of the area; when
+# only such collectors ran, the report says what they left out.
+#
 # split_by_exposure: true -> the area is examined separately for external (internet-facing) and
 # internal hops, as `<id>.external` and `<id>.internal`. A collector run counts for the hop its target
 # or system declares as `exposure` in the manifest; with none declared it counts for neither.
@@ -10,22 +13,34 @@ areas:
   - id: tls
     split_by_exposure: true
     name: TLS in transit
+    protocol: TLS
     includes: Internet-facing services, internal APIs, databases, message brokers, CDN-to-origin hops
-    covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs]
+    covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs, splunk_search, sentinel_query, aws_inventory, azure_inventory, gcp_inventory]
+    partly:
+      aws_inventory: reads load balancer TLS policies, not the endpoints themselves
+      azure_inventory: reads Application Gateway SSL policies, not the endpoints themselves
+      gcp_inventory: reads SSL policies and proxies, not the endpoints themselves
   - id: pki
     split_by_exposure: true
     name: Certificates and certificate authorities
     includes: Web PKI, internal CAs, mutual TLS in service meshes, Kubernetes certificates
-    covered_by: [tls_endpoint, zeek_logs]
+    covered_by: [tls_endpoint, zeek_logs, aws_inventory, azure_inventory, gcp_inventory]
+    partly:
+      aws_inventory: lists ACM certificates only, not certificates held elsewhere or private CAs
+      azure_inventory: lists Key Vault certificates only, not certificates held elsewhere or private CAs
+      gcp_inventory: lists Certificate Manager and Compute certificates only, not certificates held elsewhere
   - id: ssh
     split_by_exposure: true
     name: SSH
+    protocol: SSH
     includes: Host keys, user keys, SSH certificate authorities, KexAlgorithms overrides
-    covered_by: [ssh_endpoint, zeek_logs]
+    covered_by: [ssh_endpoint, zeek_logs, splunk_search, sentinel_query]
   - id: application_code
     name: Application cryptography
     includes: Cryptographic API calls, configuration files and key files in source repositories
-    covered_by: [source_code, code_analyst]
+    covered_by: [source_code, semgrep, code_analyst]
+    partly:
+      semgrep: parses code calls only; configuration, certificates, PEM keys and JWT settings are read by source_code
   - id: dependencies
     name: Dependencies and runtimes
     includes: Libraries, frameworks and language runtimes each system ships with, from lockfiles, manifests, images and SBOMs
@@ -33,7 +48,7 @@ areas:
   - id: key_management
     name: Key management
     includes: Cloud KMS keys, HSMs, envelope encryption and key wrapping
-    covered_by: [cloudtrail_kms, azure_activity_logs, gcp_audit_logs]
+    covered_by: [cloudtrail_kms, azure_activity_logs, gcp_audit_logs, aws_inventory, azure_inventory, gcp_inventory]
   - id: data_at_rest
     name: Long-lived encrypted data
     includes: Archives and backups encrypted or wrapped under public keys

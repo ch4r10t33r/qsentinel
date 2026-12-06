@@ -14,12 +14,12 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-from .. import history
+from .. import history, reviewers
 from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, Priority
-from ..review import ISSUED
+from ..review import ISSUED, report_body
 
 _PRIORITY = list(Priority)
 # Status steps for severity; low is neutral so the eye goes to what needs work. Each is at least 3:1
@@ -174,7 +174,8 @@ def _issued(out: Path, latest_generated: str) -> str | None:
     report, run_file = out / "report.md", out / "run.json"
     if not (report.is_file() and run_file.is_file()):
         return None
-    first, _, body = report.read_text(encoding="utf-8").partition("\n")
+    text = report.read_text(encoding="utf-8")
+    first, body = text.partition("\n")[0], report_body(text)
     if not first.startswith(ISSUED):  # an assessment in the signed-off one's second rewrites it as a DRAFT
         return None
     decision = DecisionStore(out).latest("report").get(hashlib.sha256(body.encode()).hexdigest())
@@ -271,6 +272,13 @@ def render(out: Path) -> str:
     warning = (f'<p class="status draft"><b>Coverage gap.</b> {sum(gone.values())} finding(s) that need work were '
                f"{UNEXAMINED} in the latest assessment because their target was not scanned. They are counted at "
                "their last known priority, not as fixed.</p>" if gone else "")
+    registry = reviewers.load(out)  # the root from the checked log, not as run.json says it
+    recorded = run.get("reviewers_root")
+    if recorded and (registry is None or recorded != {"engagement": registry.engagement, "fingerprint": registry.root}):
+        raise ValueError(f"the latest assessment's run.json records reviewer root {recorded}, but the decision log's is "
+                         f"{registry.root if registry else 'none'}; re-run assess")
+    root = (f" Reviewer decisions are signed under root of trust <code>{escape(registry.root)}</code> (engagement "
+            f"{escape(registry.engagement)})." if registry else "")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>qsentinel: {escape(run['client_id'])}</title><style>{CSS}</style></head><body>
@@ -278,7 +286,7 @@ def render(out: Path) -> str:
 {_status(out, run["generated"], run.get("pending_reviews", 0))}{warning}
 <p class="muted">{len(snaps)} assessment(s), latest recorded {escape(run['generated'])} (a re-assessment that
 changed nothing is not recorded again). Profile {escape(run['profile'])},
-knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.</p>
+knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen])}
 <h2>Findings that need work, by priority</h2>

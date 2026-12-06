@@ -4,13 +4,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
+from . import reviewers
 from .decisions import Decision, DecisionStore, files
 from .knowledge import load_coverage_areas, load_rubric
 from .models import CryptoAsset, FindingKind
+from .reviewers import Signer
 
 DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
+# Opens the block `signoff` appends to an issued report: the signed sign-off line, the signer's public key and the
+# registry's root, so the report carries what is needed to check its signature.
+SIGNATURE = "\n## Sign-off signature\n"
+
+
+def report_body(text: str) -> str:
+    """What a sign-off covers: the report without its status line and without the signature block."""
+    _, _, body = text.partition("\n")
+    return body.split(SIGNATURE, 1)[0]
+
+
+def report_digest(text: str) -> str:
+    return hashlib.sha256(report_body(text).encode()).hexdigest()
 
 
 def load_proposals(out: Path) -> list[dict]:
@@ -33,7 +49,8 @@ def pending(out: Path) -> tuple[list[dict], list[dict]]:
     return targets, findings
 
 
-def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = "") -> Decision:
+def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = "",
+           signer: Signer | None = None) -> Decision:
     proposal = next((p for p in load_proposals(out) if p["id"] == subject_id), None)
     if proposal:
         if approved and not proposal["in_scope"]:
@@ -41,7 +58,7 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
                 f"{proposal['target']} is outside the authorised scope. Scope is contractual: "
                 "get the client's agreement and add it to the manifest before approving."
             )
-        return DecisionStore(out).add("target", subject_id, approved, by, reason)
+        return DecisionStore(out).add("target", subject_id, approved, by, reason, signer=signer)
     inventory = Path(out) / "inventory.json"
     found = [a for a in json.loads(inventory.read_text(encoding="utf-8")) if a["id"] == subject_id] if inventory.exists() else []
     if found:
@@ -49,17 +66,18 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
         # anywhere else, the rejection lapses and the finding waits for a new ruling.
         finding = CryptoAsset(**found[0])
         return DecisionStore(out).add("finding", subject_id, approved, by, reason,
-                                      files=files(finding) if not approved else None)
+                                      files=files(finding) if not approved else None, signer=signer)
     raise ValueError(f"no proposed target or finding with id {subject_id}")
 
 
-def accept(out: Path, finding_id: str, by: str, reason: str) -> Decision:
+def accept(out: Path, finding_id: str, by: str, reason: str, signer: Signer | None = None) -> Decision:
     """Record that a person accepts a real finding's risk. It stays listed in the report and the CBOM, apart from
     open work. Only a finding can be accepted: a target is in scope or it is not.
 
     The acceptance covers the files the finding is seen in now, as the last assessment recorded them. If it is
     later seen anywhere else, the acceptance lapses and the finding waits for a new ruling.
     """
+    by = signer.reviewer.name if signer else by
     if not by.strip():
         raise ValueError("accepting a risk needs the name of the person accepting it")
     if not reason.strip():
@@ -73,7 +91,7 @@ def accept(out: Path, finding_id: str, by: str, reason: str) -> Decision:
         raise ValueError(f"{finding_id} records where TLS is set up, not a risk with a score to accept; "
                          "confirm it with approve")
     return DecisionStore(out).add("finding", finding_id, True, by, reason, verdict="accept",
-                                  files=files(finding))
+                                  files=files(finding), signer=signer)
 
 
 def unrated(out: Path) -> list[str]:
@@ -82,7 +100,7 @@ def unrated(out: Path) -> list[str]:
     return [d.id for d in load_rubric().dimensions if d.scored_by == "reviewer" and d.id not in rated]
 
 
-def rate(out: Path, dimension_id: str, level: int, by: str, reason: str) -> Decision:
+def rate(out: Path, dimension_id: str, level: int, by: str, reason: str, signer: Signer | None = None) -> Decision:
     """Record a reviewer's level for a rubric dimension that the scan cannot score."""
     rateable = {d.id: d for d in load_rubric().dimensions if d.scored_by == "reviewer"}
     if dimension_id not in rateable:
@@ -94,7 +112,7 @@ def rate(out: Path, dimension_id: str, level: int, by: str, reason: str) -> Deci
         raise ValueError(f"level must be 0 to {len(rateable[dimension_id].levels) - 1}")
     if not reason.strip():
         raise ValueError("a rating needs a reason: say what evidence supports it")
-    return DecisionStore(out).add("rubric", dimension_id, True, by, reason, level)
+    return DecisionStore(out).add("rubric", dimension_id, True, by, reason, level, signer=signer)
 
 
 def uncovered(out: Path) -> list[str]:
@@ -105,7 +123,7 @@ def uncovered(out: Path) -> list[str]:
     return [a["id"] for a in json.loads(run.read_text(encoding="utf-8")).get("areas", []) if a["status"] == "not_covered"]
 
 
-def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
+def cover(out: Path, area_id: str, by: str, reason: str, signer: Signer | None = None) -> Decision:
     """Record that a person examined an area no collector reaches, e.g. code signing by interview.
 
     For an area split by exposure, `tls.internal` records one hop and `tls` records every hop.
@@ -115,16 +133,23 @@ def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
         raise ValueError(f"unknown area {area_id} (known: {', '.join(sorted(areas))})")
     if not reason.strip():
         raise ValueError("a manual review needs a reason: say what was examined and how")
-    return DecisionStore(out).add("area", area_id, True, by, reason)
+    return DecisionStore(out).add("area", area_id, True, by, reason, signer=signer)
 
 
-def signoff(out: Path, by: str) -> None:
+def signoff(out: Path, by: str, signer: Signer | None = None) -> None:
     """Issue the report. Refused while any finding awaits review or any reviewer-rated activity is unrated.
 
     Both are read from the last assessment, so a ruling or rating recorded since needs `assess` re-run:
     the issued report must be the one that shows it.
     """
     out = Path(out)
+    if signer is not None:
+        signer.require("report")  # who may sign off is settled before whether the report is ready
+    with reviewers.locked(out):  # the sign-off line read back below is the one just written
+        _signoff(out, by, signer)
+
+
+def _signoff(out: Path, by: str, signer: Signer | None) -> None:
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     if waiting := run["pending_reviews"]:
         raise ValueError(f"{waiting} finding(s) still await review; resolve them and re-run assess first")
@@ -132,7 +157,43 @@ def signoff(out: Path, by: str) -> None:
     if unscored:
         raise ValueError(f"rubric activities not rated: {', '.join(unscored)}. Rate each with `qsentinel rate` "
                          "and re-run assess first")
+    _check_run(out, run)
     report = out / "report.md"
-    _, body = report.read_text(encoding="utf-8").split("\n", 1)
-    decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by)
-    report.write_text(f"{ISSUED} Signed off by {by} on {decision.at[:10]}.\n{body}", encoding="utf-8")
+    text = report.read_text(encoding="utf-8")
+    body = report_body(text)
+    if run.get("report_sha256") != report_digest(text):
+        raise ValueError(f"{report} is not the report the last assessment wrote (it was changed since, or the "
+                         "assessment recorded no digest of it); re-run assess and sign off the report it writes")
+    registry = reviewers.load(out)
+    if registry is not None and (stray := set(re.findall(r"ed25519:[0-9a-f]{64}", body)) - {registry.root}):
+        raise ValueError(f"{report} names root of trust {', '.join(sorted(stray))}, but this engagement's reviewers "
+                         f"are rooted in {registry.root}; re-run assess")
+    decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by, signer=signer,
+                                      anchor=reviewers.read_anchor(out) if signer else None)
+    if registry is None or decision.reviewer is None:
+        report.write_text(f"{ISSUED} Signed off by {decision.by} on {decision.at[:10]}.\n{body}", encoding="utf-8")
+        return
+    line = json.loads(reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)[-1])
+    signer_key = registry.get(decision.reviewer).public_key  # type: ignore[union-attr]  # enrolled: it just signed
+    block = {"line": line, "public_key": signer_key, "fingerprint": reviewers.fingerprint(signer_key),
+             "root": registry.root, "engagement": registry.engagement}
+    who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {registry.root})"
+    report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}{SIGNATURE}\n"
+                      "The sign-off line as recorded in the engagement's `decisions.jsonl`, with the signer's public key "
+                      "and the registry's root of trust. It signs the SHA-256 of this report above this section "
+                      "(less the first line), as `subject_id`.\n\n"
+                      f"```json\n{json.dumps(block, indent=2)}\n```\n", encoding="utf-8")
+
+
+def _check_run(out: Path, run: dict) -> None:
+    """The last assessment's record must be of these inputs and of this engagement's registry."""
+    inputs = {"manifest_sha256": (out / "manifest.yaml", lambda p: p.read_bytes()),  # as assess hashed each
+              "observations_sha256": (out / "observations.jsonl", lambda p: p.read_text(encoding="utf-8").encode())}
+    for key, (path, read) in inputs.items():
+        if path.exists() and run.get(key) != hashlib.sha256(read(path)).hexdigest():
+            raise ValueError(f"{path.name} has changed since the last assessment; re-run assess first")
+    registry = reviewers.load(out)
+    recorded = run.get("reviewers_root")
+    actual = {"engagement": registry.engagement, "fingerprint": registry.root} if registry else None
+    if recorded != actual:
+        raise ValueError(f"run.json records reviewer root {recorded}, but the decision log's is {actual}; re-run assess")

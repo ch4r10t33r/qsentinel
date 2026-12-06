@@ -93,7 +93,9 @@ Numbers are stable, because code and tests cite them.
       `vertex`, because some clients will not let source code leave their estate.
 11. **Guidance intelligence is central and reaches the knowledge base only through review.** Feed text is
     untrusted and the knowledge base moves every client's scores. So `intel sync` builds a pack, the analyst
-    agent drafts proposals, and only accepted changes apply, as a marked overlay.
+    agent drafts proposals, and only accepted changes apply, as a marked overlay. Proposals are decided in the
+    same review flow as findings (`review --intel`, `decide --intel`), and `intel release` folds accepted ones
+    into a new versioned knowledge base that records which proposals it includes.
 12. **Output is a CycloneDX 1.6 CBOM.** A standard format removes lock-in and feeds CMDB and GRC tools.
     A file:line location is made absolute against its target: a folder, or a file target's folder (a Socket
     export names lockfiles beside it). Whether a path target is a file is recorded in coverage when it is
@@ -199,14 +201,20 @@ Numbers are stable, because code and tests cite them.
   `https.Agent`, or Java's `SSLContext.getDefault()` or `setEnabledProtocols`. Comment splitting cannot track
   every string form (JSX text, for one).
 - Non-production code is recognised by path and dev-dependency flags only. `code_analyst` sees only
-  same-repository definitions.
+  same-repository definitions: constants it uses and wrapper functions it calls (Python, JavaScript/TypeScript,
+  Go, Rust; Java and C# methods are not recognised), one import away, within a budget. What it is sent passes
+  an allow-list (identifiers, algorithm names from closed vocabularies, key sizes), so an algorithm chosen only
+  through a value outside it (a name the knowledge base does not know, a size not given by name or beside a
+  cryptographic call, most shell words, a construct the scanner cannot classify) reaches the model as
+  `<withheld>`. Bare identifiers stay: in code a value is a literal, so `PW = Hunter2` is a name, not a secret.
 - Dependencies are matched by name and version, with no call graph. Of 52 libraries in the knowledge base,
   27 were researched and have no post-quantum version, and 4 are not yet researched. npm, pnpm and Yarn monorepos are not split per workspace.
 - The TLS probe tries only the groups it knows. The SSH collector lists what the server offers, not what each
   client negotiates, and reads host keys only from servers that offer elliptic-curve key exchange.
 - A hostname target with no declared `exposure` counts for neither hop, and a target cannot see both.
-- Log collectors are tested on documented sample formats. Only `zeek_logs` has run on real output. No
-  collector queries a SIEM. The sensor has run beside live traffic, not on a mirror port.
+- Log collectors are tested on documented sample formats. Only `zeek_logs` has run on real output.
+  `splunk_search` and `sentinel_query` are tested against a local server answering in the documented API
+  shapes, not a real Splunk or Sentinel. The sensor has run beside live traffic, not on a mirror port.
 
 **Intake and transport**
 - Bundles are signed with a shared secret per client, kept in a YAML file rather than a secrets manager.
