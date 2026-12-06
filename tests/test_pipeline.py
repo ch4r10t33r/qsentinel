@@ -361,7 +361,7 @@ def test_bundle_round_trip_and_tampering_is_refused(tmp_path):
     _, _, out = run(tmp_path, [system()])
     packed = bundle.pack(out, tmp_path / "b.tar.gz", key=SECRET)
     assert bundle.unpack(packed, tmp_path / "arrived", key=SECRET) == [
-        "coverage.json", "manifest.yaml", "observations.jsonl"]
+        "bundle.json", "coverage.json", "manifest.yaml", "observations.jsonl"]  # the signed index is kept
     assert (tmp_path / "arrived" / "observations.jsonl").read_bytes() == (out / "observations.jsonl").read_bytes()
 
     with pytest.raises(ValueError, match="signature"):

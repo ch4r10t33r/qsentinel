@@ -26,6 +26,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
+from ..knowledge import UNRECOGNISED, known_name
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, markers, register
 from .common import certificate_findings, public_key_algorithm, ssh_host_key, ssh_kex
@@ -101,7 +102,8 @@ class Rule:
             if algorithm is None:
                 continue
             bits = bits or _size_hint(algorithm, line)
-            out.append((self.id, algorithm, self.usage, int(bits) if bits else None, m.group(0)[:40], self.route))
+            out.append((self.id, algorithm, self.usage, int(bits) if bits else None,
+                        _token(self.id, m.group(0), alg, bits), self.route))
         return out
 
 
@@ -124,8 +126,44 @@ class ListRule:
         out: list[Hit] = []
         for name in (n.strip() for n in listed.split(self.separator)):
             if mapped := self.mapper(name):
-                out.append((self.id, mapped[0], self.usage, mapped[1], name[:40], FixRoute.CONFIGURATION))
+                # Any word can stand in a list: only a name the knowledge base knows is recorded, as written
+                # if it knows that spelling (SecP256r1MLKEM768), else by its own name (ecdh-sha2-nistp256: ECDH).
+                if (known := known_name(mapped[0])) is None:
+                    out.append((self.id, UNRECOGNISED, self.usage, None, UNRECOGNISED, FixRoute.CONFIGURATION))
+                else:
+                    token = name[:40] if known_name(name) else known
+                    out.append((self.id, mapped[0], self.usage, mapped[1], token, FixRoute.CONFIGURATION))
         return out
+
+
+# Evidence records which API or name a rule matched, never the call's arguments or other text on the line:
+# those can hold key literals, passphrases, paths and identifiers, and evidence leaves the client network.
+_ARGUMENTS = re.compile(r"\(.*", re.DOTALL)
+_ALG_SETTING = re.compile(r"\balg\w*(?=\s*[:=])")  # a setting named alg..., matched only for its prefix
+
+
+def _token(rule_id: str, text: str, alg: str = "", bits: object = None) -> str:
+    if rule_id == "ssh-keygen":  # the options that choose the key, not the passphrase or file beside them
+        return f"ssh-keygen -t {alg}" + (f" -b {bits}" if bits else "")
+    return _ALG_SETTING.sub("alg", _ARGUMENTS.sub("(", text))[:40]
+
+
+def match_key(evidence: str) -> str:
+    """Evidence as compared between assessments. Before issue #57 the token was the first 40 characters of
+    the match, arguments included; this maps old and new evidence alike to what is recorded now (ssh-keygen
+    to the command alone, since an old token may have been cut before its -t), so a marked finding in an
+    earlier snapshot still matches the marker that covers it now."""
+    rule, sep, token = evidence.partition(" match:")
+    if not sep or not rule.startswith("rule:"):
+        return evidence
+    rule_id = rule.removeprefix("rule:")
+    if rule_id == "ssh-keygen":
+        token = "ssh-keygen"
+    elif mapper := _LIST_MAPPERS.get(rule_id):
+        token = (known_name(mapped[0]) if (mapped := mapper(token)) else None) or UNRECOGNISED
+    else:
+        token = _token(rule_id, token)
+    return f"{rule} match:{token}"
 
 
 def _size_hint(algorithm: str, line: str) -> str | None:
@@ -290,6 +328,7 @@ RULES: list[Rule | ListRule] = [
     ListRule("envoy-curves", re.compile(r"\becdh_curves\s*:\s*\[(?P<list>[^\]]+)\]"), ",",
              lambda n: _tls_group(n.strip(" '\"")), Usage.KEY_EXCHANGE),
 ]
+_LIST_MAPPERS = {r.id: r.mapper for r in RULES if isinstance(r, ListRule)}
 
 
 # Python's hashlib takes usedforsecurity=False for a digest that protects nothing (an identifier, a cache

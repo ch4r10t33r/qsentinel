@@ -15,7 +15,7 @@ import warnings
 from collections import Counter
 from pathlib import Path
 
-from .collectors.source_code import NOT_FOR_SECURITY
+from .collectors.source_code import NOT_FOR_SECURITY, match_key
 from .engine.scoring import accepted, dismissed
 from .models import Coverage, CryptoAsset, FindingKind
 
@@ -220,18 +220,19 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
                 "location": next(iter(a.locations), ""), **extra}
 
     # Matched by file and by what matched (rule and token), not by line: adding a -begin or -file marker
-    # adds a line above the code, which moves it.
-    marks = {(c.system, o.target, _file(o.location), o.evidence): o.suppressed
+    # adds a line above the code, which moves it. Tokens are compared as recorded now (see match_key).
+    marks = {(c.system, o.target, _file(o.location), match_key(o.evidence)): o.suppressed
              for c in coverage or [] for o in c.suppressed}
     # A marker explains a gone finding only if it covers more such matches than before. A marked example
     # already there before (say, a table of names further down the file) did not take the finding away:
     # when the real call is deleted beside it, that is a fix.
-    now, earlier = (Counter((c.system, o.target, _file(o.location), o.evidence) for c in cov or [] for o in c.suppressed)
+    now, earlier = (Counter((c.system, o.target, _file(o.location), match_key(o.evidence))
+                            for c in cov or [] for o in c.suppressed)
                     for cov in (coverage, before_coverage))
 
     def marked_reason(a: CryptoAsset) -> str | None:
         return next((r for o in a.occurrences for evidence in o.evidence.split("; ")
-                     if (r := marks.get(key := (a.system, o.target, _file(o.location), evidence)))
+                     if (r := marks.get(key := (a.system, o.target, _file(o.location), match_key(evidence))))
                      and (before_coverage is None or now[key] > earlier[key])), None)
 
     resolved, unexamined, marked, accepted_ = [], [], [], []

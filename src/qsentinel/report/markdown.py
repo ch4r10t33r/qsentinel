@@ -398,13 +398,25 @@ def _accepted(risks: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     ]
 
 
+# How the agent log travels, from bundle.transcripts: said whenever client source text leaves in it.
+TRANSCRIPTS = {
+    "full": "SOURCE TEXT LEFT THE CLIENT NETWORK: the evidence bundle this assessment was made from carried the "
+            "agents' full transcripts (`agent_log.jsonl`), which quote client source lines. Its signed index says "
+            "so: the engagement manifest set `bundle.include_agent_transcripts`, or the bundle predates redaction.",
+    "full when packed": "The engagement manifest sets `bundle.include_agent_transcripts`: an evidence bundle made "
+                        "from this directory carries the agents' full transcripts (`agent_log.jsonl`), which "
+                        "quote client source lines.",
+}
+
+
 def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list[dict],
-              unexamined: tuple[dict[str, int], dict[str, int]]) -> list[str]:
+              unexamined: tuple[dict[str, int], dict[str, int]], transcripts: str | None = None) -> list[str]:
     servers, unknown = unexamined
     return [
         "## Coverage and blind spots",
         "Absence of a finding is not evidence of absence. Each area of a typical estate, and whether it was "
         "examined. Record a manual review with `qsentinel cover <dir> <area> --by <name> --reason <how>`.",
+        *([TRANSCRIPTS[transcripts]] if transcripts in TRANSCRIPTS else []),
         _table(["Area", "Status", "Detail"], [[a.name, _AREA_STATUS[a.status], a.detail] for a in areas]),
         *([
             "NOT EXAMINED: TLS servers found in code that no scan is confirmed to have reached: "
@@ -604,7 +616,7 @@ def render(
         *_routes(scored),
         *_review(waiting, cleared),
         *_accepted(risks, refs),
-        *_coverage(areas, coverage, proposals, _unexamined(assets)),
+        *_coverage(areas, coverage, proposals, _unexamined(assets), run.get("agent_transcripts")),
         *_method(profile),
         *_guidance(intel),
         *_where(scored, test_code, risks, refs),

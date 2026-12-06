@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from ..knowledge import known_name
+
 
 class LLM(Protocol):
     model: str
@@ -70,8 +72,9 @@ class AgentLog:
     def __init__(self, path: Path):
         self.path = path
 
-    def record(self, agent: str, model: str, prompt: str, output: str, cached: bool = False) -> None:
-        entry: dict[str, str | bool | int] = {
+    def record(self, agent: str, model: str, prompt: str, output: str, cached: bool = False,
+               refs: list[str] | None = None) -> None:
+        entry: dict[str, str | bool | int | list[str]] = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
             "model": model,
@@ -81,32 +84,61 @@ class AgentLog:
         }
         if m := SUBJECT.match(prompt):
             entry["subject"] = m.group(1)
+        if refs is not None:
+            entry["refs"] = refs  # the findings the call was about, by id
         if cached:
             entry["cached"] = True  # reused from an earlier run, not a new model call
         with self.path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
 
-# What a redacted entry keeps: who was asked, when, by hashes what was said, and nothing in free text.
-_KEPT = ("at", "agent", "model", "prompt_sha256", "prompt_chars", "subject", "cached",
-         "output_sha256", "output_chars", "claims", "unparsed")
-# From each object in a JSON reply, only fields whose values cannot hold a quotation: integers, a closed
-# set of words, and algorithm names written as a single token (no spaces, quotes or brackets).
-_NUMBERS = ("line", "key_bits")
-_WORDS = {"usage": {"key_exchange", "signature", "encryption", "hash", "unknown"},
-          "verdict": {"confirmed", "false_positive", "needs_human"}}
-_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,31}")
-_ID = re.compile(r"[0-9a-f]{8,64}")
+# A redacted entry: who was asked, when, by hash what was said, and nothing in free text. Each field it may
+# keep, with the test its value must pass. ``ctx`` is the entry itself, for checks that depend on the agent.
+Check = Callable[[object, dict], bool]
+_ID = re.compile(r"[0-9a-f]{12}")  # a finding id (engine.inventory): only triage is sent them
+_SHA = re.compile(r"[0-9a-f]{64}")
+_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:\d\d|Z)?")
+_AGENT = re.compile(r"[a-z_]{1,32}")
+_MODEL = re.compile(r"[\w.:/@-]{1,200}")  # model ids, Bedrock ARNs and Vertex names
 
 
-def _claim(item: dict) -> dict:
-    kept: dict = {k: item[k] for k in _NUMBERS if type(item.get(k)) is int}
-    kept |= {k: item[k] for k, allowed in _WORDS.items() if item.get(k) in allowed}
-    if isinstance(alg := item.get("algorithm"), str) and _TOKEN.fullmatch(alg):
-        kept["algorithm"] = alg
-    if isinstance(ref := item.get("id"), str) and _ID.fullmatch(ref):
-        kept["id"] = ref
-    return kept
+def _matches(pattern: re.Pattern[str]) -> Check:
+    return lambda v, ctx: isinstance(v, str) and pattern.fullmatch(v) is not None
+
+
+def _count(v: object, ctx: dict) -> bool:
+    return type(v) is int  # not a bool, which is an int to Python
+
+
+def _path_like(value: object) -> bool:
+    return isinstance(value, str) and len(value) <= 512 and not any(c in value for c in "\n\"'`;=(){}<>")
+
+
+_FIELDS: dict[str, Check] = {
+    "at": _matches(_AT), "agent": _matches(_AGENT), "model": _matches(_MODEL),
+    "prompt_sha256": _matches(_SHA), "prompt_chars": _count,
+    "output_sha256": _matches(_SHA), "output_chars": _count,
+    "cached": lambda v, ctx: v is True, "unparsed": lambda v, ctx: v is True,
+    # The file a code_analyst call was about: already in the findings' locations.
+    "subject": lambda v, ctx: ctx.get("agent") == "code_analyst" and _path_like(v),
+    # The findings triage was asked about, by id.
+    "refs": lambda v, ctx: ctx.get("agent") == "triage" and isinstance(v, list)
+    and all(isinstance(r, str) and _ID.fullmatch(r) for r in v),
+}
+# From each object in a JSON reply, only fields whose values cannot hold a quotation: integers, a closed set
+# of words, an algorithm the knowledge base knows (by its name there), and a finding id triage was sent.
+_CLAIM: dict[str, Check] = {
+    "line": _count, "key_bits": _count,
+    "usage": lambda v, ctx: v in {"key_exchange", "signature", "encryption", "hash", "unknown"},
+    "verdict": lambda v, ctx: v in {"confirmed", "false_positive", "needs_human"},
+    "algorithm": lambda v, ctx: isinstance(v, str) and known_name(v) == v,
+    "id": lambda v, ctx: v in ctx.get("refs", []),  # refs are kept only for triage, so only triage keeps ids
+}
+
+
+def _claim(item: dict, ctx: dict) -> dict:
+    item = item | {"algorithm": known_name(item.get("algorithm"))}
+    return {k: item[k] for k, ok in _CLAIM.items() if k in item and ok(item[k], ctx)}
 
 
 def redact_entry(entry: dict) -> dict:
@@ -117,18 +149,25 @@ def redact_entry(entry: dict) -> dict:
     """
     if isinstance(output := entry.get("output"), str):
         entry = entry | {"output_sha256": hashlib.sha256(output.encode()).hexdigest(), "output_chars": len(output)}
-        claims = parse_json_list(output)
-        if claims:
-            entry["claims"] = [_claim(c) for c in claims]
+        if parsed := parse_json_list(output):
+            entry["claims"] = parsed
         elif output.strip() not in ("", "[]"):
             entry["unparsed"] = True  # a narrative or a reply that was not the JSON asked for
-    if isinstance(entry.get("subject"), str) and not _path_like(entry["subject"]):
-        entry = {k: v for k, v in entry.items() if k != "subject"}
-    return {k: entry[k] for k in _KEPT if k in entry} | {"redacted": True}
+    kept = {k: entry[k] for k, ok in _FIELDS.items() if k in entry and ok(entry[k], entry)}
+    if isinstance(claims := entry.get("claims"), list):
+        kept["claims"] = [_claim(c, kept) for c in claims if isinstance(c, dict)]
+    return kept | {"redacted": True}
 
 
-def _path_like(value: str) -> bool:
-    return len(value) <= 512 and not any(c in value for c in "\n\"'`;=(){}<>")
+def is_redacted(entry: object) -> bool:
+    """Whether ``entry`` holds only what ``redact_entry`` keeps: how the intake checks a bundle's word for it."""
+    if not isinstance(entry, dict) or entry.get("redacted") is not True:
+        return False
+    fields = {k: v for k, v in entry.items() if k not in ("redacted", "claims")}
+    claims = entry.get("claims", [])
+    return (all(k in _FIELDS and _FIELDS[k](v, entry) for k, v in fields.items())
+            and isinstance(claims, list) and all(isinstance(c, dict) for c in claims)
+            and all(k in _CLAIM and _CLAIM[k](v, entry) for c in claims for k, v in c.items()))
 
 
 def redact_log(text: str) -> str:
@@ -141,8 +180,19 @@ def redact_log(text: str) -> str:
             entry = json.loads(line)
         except ValueError:
             entry = None
-        out.append(json.dumps(redact_entry(entry) if isinstance(entry, dict) else {"redacted": True, "unparsed": True}))
+        out.append(json.dumps(redact_entry(entry) if isinstance(entry, dict) else {"unparsed": True, "redacted": True}))
     return "".join(f"{line}\n" for line in out)
+
+
+def unredacted_lines(text: str) -> int:
+    """How many lines of an agent log are not redacted entries."""
+    count = 0
+    for line in text.splitlines():
+        try:
+            count += not is_redacted(json.loads(line))
+        except ValueError:
+            count += 1
+    return count
 
 
 class Logged:
@@ -161,7 +211,7 @@ NO_CACHE_ENV = "QSENTINEL_NO_AGENT_CACHE"  # set to bypass the cache and ask the
 
 
 def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: str, kb_version: str = "",
-                    usable: Callable[[str], bool] = bool) -> str:
+                    usable: Callable[[str], bool] = bool, refs: list[str] | None = None) -> str:
     """Ask the model, or reuse its earlier answer to exactly the same question.
 
     Keyed by agent, model, knowledge-base version, system prompt and input, so any change asks
@@ -172,10 +222,10 @@ def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: st
     path = log.path.parent / "agent_cache" / f"{key}.json"
     if not os.environ.get(NO_CACHE_ENV) and path.exists():
         output = json.loads(path.read_text())["output"]
-        log.record(agent, llm.model, prompt, output, cached=True)
+        log.record(agent, llm.model, prompt, output, cached=True, refs=refs)
         return output
     output = llm.complete(system, prompt)
-    log.record(agent, llm.model, prompt, output)
+    log.record(agent, llm.model, prompt, output, refs=refs)
     if usable(output):
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps({"agent": agent, "model": llm.model, "kb_version": kb_version, "output": output}))

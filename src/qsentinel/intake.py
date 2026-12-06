@@ -14,7 +14,8 @@ and only from a client it holds a key for:
 - the bundle is kept under ``<root>/<client_id>/inbox/`` and its evidence replaces the evidence in
   ``<root>/<client_id>/``, which is that client's engagement directory. Only the collect-side files are
   replaced: reviewer decisions, history and the assessment's own ``agent_log.jsonl`` are never touched.
-  The collector's agent log, if the bundle has one, is kept as ``collect_agent_log.jsonl``.
+  The collector's agent log, if the bundle has one, is kept as ``collect_agent_log.jsonl``, and the signed
+  index as ``bundle.json``. A bundle whose index says its agent log is redacted is refused if it is not.
 
 The client network still only makes outbound HTTPS requests. Serve TLS here with ``--cert`` and
 ``--key``, or put the intake behind a TLS-terminating proxy; it refuses to listen in plain HTTP on
@@ -79,7 +80,8 @@ COLLECT_LOG = "collect_agent_log.jsonl"
 # Where each bundle file lands in the engagement. The collector's agent log is renamed so it can
 # never replace the assessment's append-only audit log.
 _STORED_AS = {"manifest.yaml": "manifest.yaml", "observations.jsonl": "observations.jsonl",
-              "coverage.json": "coverage.json", "agent_log.jsonl": COLLECT_LOG}
+              "coverage.json": "coverage.json", "agent_log.jsonl": COLLECT_LOG,
+              bundle.INDEX: bundle.INDEX}  # the signed index: the assessment reads how the agent log travelled
 PQ_CONF = Path(__file__).parent / "knowledge" / "openssl-pq.cnf"  # hybrid-only groups, TLS 1.3 only
 ML_DSA = {"2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
           "2.16.840.1.101.3.4.3.19": "ML-DSA-87"}  # by OID, so older cryptography releases still name them
@@ -155,7 +157,8 @@ def receive(root: Path, keys: dict[str, str], client: str, name: str, upload: Bi
     key = keys.get(client)
     if key is None:
         raise UnknownClient(client)
-    index, contents = bundle.verify(upload, key, limit)  # no lock: this touches nothing shared
+    envelope, contents = bundle.open_bundle(upload, key, limit)  # no lock: this touches nothing shared
+    index = envelope["index"]
     claimed = Manifest.model_validate(yaml.safe_load(contents["manifest.yaml"])).client_id
     if claimed != client:
         raise ValueError(f"bundle is for client {claimed!r}, not {client!r}")
@@ -187,6 +190,7 @@ def receive(root: Path, keys: dict[str, str], client: str, name: str, upload: Bi
         try:
             for member, data in contents.items():
                 (staging / _STORED_AS[member]).write_bytes(data)
+            (staging / bundle.INDEX).write_text(json.dumps(envelope, indent=2))
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
             kept = f"{stamp}-{uuid.uuid4().hex[:8]}-{name}"
             upload.seek(0)

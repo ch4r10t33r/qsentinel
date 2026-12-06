@@ -7,6 +7,7 @@ report can state exactly which knowledge version produced it.
 from __future__ import annotations
 
 import re
+from functools import cache
 from importlib import resources
 from pathlib import Path
 from typing import Literal
@@ -218,6 +219,22 @@ def _package_key(ecosystem: str, name: str) -> str:
 def load_libraries() -> Libraries:
     data = yaml.safe_load(resources.files(__package__).joinpath("libraries.yaml").read_text())
     return Libraries(data["version"], [Library.model_validate(lib) for lib in data["libraries"]])
+
+
+# Recorded instead of a name read from client text that the knowledge base does not know: the text itself
+# could be anything (an identifier, a secret), and it would leave the client network in the evidence.
+UNRECOGNISED = "unrecognised"
+
+
+@cache
+def _packaged() -> KnowledgeBase:
+    return load_kb()
+
+
+def known_name(raw: object) -> str | None:
+    """The packaged knowledge base's name for ``raw``, or None if it is not an algorithm it knows."""
+    algo = _packaged().lookup(raw) if isinstance(raw, str) else None
+    return algo.name if algo else None
 
 
 def load_kb() -> KnowledgeBase:

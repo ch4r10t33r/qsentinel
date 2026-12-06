@@ -27,6 +27,7 @@ from pathlib import Path
 
 import yaml
 
+from ..knowledge import UNRECOGNISED, known_name
 from ..models import Confidence, FixRoute, Observation, Usage
 from . import Collector, markers, register
 from .source_code import (
@@ -228,6 +229,9 @@ class SemgrepCode(Collector):
             algorithm, bits = meta.get("algorithm", "unknown"), None
             if "$" in algorithm:
                 algorithm = _fill(algorithm, _value(r) or "unknown")
+                # Filled from the matched source: only a name the knowledge base knows may leave in evidence.
+                if known_name(_algorithm(algorithm, meta.get("parse"))) is None:
+                    algorithm = UNRECOGNISED
             if meta.get("bits"):
                 bits = _bits(_value(r))
             confidence = Confidence(meta.get("confidence", "medium"))
@@ -243,7 +247,7 @@ class SemgrepCode(Collector):
                 not_for_security += 1
             out.append(Observation(
                 collector=self.name, target=target, location=f"{relative}:{r['start']['line']}",
-                algorithm_raw=_algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
+                algorithm_raw=algorithm if algorithm == UNRECOGNISED else _algorithm(algorithm, meta.get("parse")), usage=Usage(meta.get("usage", "unknown")),
                 key_bits=bits, protocol=meta.get("protocol"), role=meta.get("role"),
                 confidence=confidence,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
