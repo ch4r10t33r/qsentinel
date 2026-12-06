@@ -88,7 +88,7 @@ def _decisions(directory: Path) -> tuple[reviewers.Registry | None, list[dict]]:
     """The pack's registry (None without enrolled reviewers) and its decisions as written, each with its line
     number under ``_line``. Where reviewers are enrolled, raises on any line they did not sign (see reviewers)."""
     path = Path(directory) / DECISIONS
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    lines = reviewers.read_log(path)
     decisions = []
     for n, line in enumerate(lines, 1):
         if not line:
@@ -155,7 +155,7 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
     Where the pack enrols reviewers, only ``signer`` (holding ``knowledge``) may decide, under their enrolled
     name, and the line is signed over the decision and the change it accepts.
     """
-    _authorise(directory, signer, "proposal")
+    registry = _authorise(directory, signer, "proposal")
     if signer is not None:
         by = signer.reviewer.name
     proposal = next((p for p in load(directory) if p["id"] == proposal_id), None)
@@ -180,10 +180,12 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
     decision = {"id": proposal_id, "accepted": accept, "applied": applied, "by": by, "reason": reason, "at": at}
     if signer is not None:
         decision |= {"change_sha256": change_digest(proposal.get("change_type"), proposal.get("change")),
-                     "reviewer": signer.reviewer.id, "role": "knowledge"}
+                     "reviewer": signer.reviewer.id, "role": "knowledge", **reviewers.chain(Path(directory) / DECISIONS)}
         decision["sig"] = signer.sign(decision)
     with (Path(directory) / DECISIONS).open("a", encoding="utf-8") as f:
-        f.write(json.dumps(decision) + "\n")
+        f.write(json.dumps(decision, ensure_ascii=True) + "\n")  # a U+2028 in a reason cannot split the line
+    if registry is not None:
+        reviewers.record_anchor(directory, registry)
     return decision
 
 

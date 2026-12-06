@@ -335,6 +335,13 @@ Every later line must be signed by an enrolled reviewer, made under a role they 
 it was signed. `assess`, `backlog` and the dashboard refuse the log otherwise, and name the line, as they
 do for a malformed line.
 
+Each signed line also carries its line number (`seq`) and the hash of the line above it (`prev`), inside
+the signature, so an old signed line appended again, lines reordered, or a line spliced in from a copy of
+the log is refused. Cutting lines off the end leaves the chain whole, so every decision also pins the log's
+length and hash in `reviewers_anchor.json`, and `assess` keeps a copy in `run.json`: a log that no longer
+starts with the pinned lines is refused. Lines are written in ASCII (a Unicode line separator pasted into
+a reason is escaped) and split on newlines only.
+
 **Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting decisions dated after
 that moment. Past decisions are checked against the roles held now, so to take a role away, revoke the
 identity and enrol a new id.

@@ -123,13 +123,16 @@ class DecisionStore:
         )
         # Older lines' shape: fields a decision does not use are left out, not written as null.
         unset = {name for name in ("verdict", "files", "reviewer", "role", "sig") if getattr(decision, name) is None}
-        line = decision.model_dump_json(exclude=unset)
+        fields = json.loads(decision.model_dump_json(exclude=unset))
         if signer is not None:
-            fields = json.loads(line)
+            fields |= reviewers.chain(self.path)  # its place in the log, signed with it
             decision.sig = fields["sig"] = signer.sign(fields)
-            line = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        # ASCII only: a line separator such as U+2028 in a reason is escaped, so it can never split the line.
+        line = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
         with self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
+        if registry is not None:
+            reviewers.record_anchor(self.path.parent, registry)
         return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
@@ -137,7 +140,7 @@ class DecisionStore:
         if not self.path.exists():
             return {}
         decisions, raw = [], []
-        lines = self.path.read_text(encoding="utf-8").splitlines()
+        lines = reviewers.read_log(self.path)
         for n, line in enumerate(lines, 1):
             if not line:
                 continue

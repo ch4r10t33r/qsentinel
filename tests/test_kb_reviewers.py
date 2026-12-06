@@ -6,6 +6,7 @@ every proposal decision must be signed by one of them, and a release includes on
 signed so, or was recorded before the first enrolment. A pack without reviewers works as it always did.
 """
 
+import hashlib
 import json
 
 import pytest
@@ -41,11 +42,13 @@ def append(directory, line):
         f.write(line + "\n")
 
 
-def signed_line(signer, proposal_id, **overrides):
-    """A proposal decision as `decide` writes it, signed by ``signer`` for whatever registry it was loaded from."""
+def signed_line(signer, proposal_id, after=None, **overrides):
+    """A proposal decision as `decide` writes it, signed by ``signer`` for whatever registry it was loaded from,
+    chained to the end of the log in ``after`` (a pack directory), or as the first line."""
+    place = reviewers.chain(after / proposals.DECISIONS) if after else {"seq": 1, "prev": hashlib.sha256(b"").hexdigest()}
     fields = {"id": proposal_id, "accepted": False, "applied": False, "by": signer.reviewer.name, "reason": "",
               "at": "2026-12-06T00:00:00+00:00", "change_sha256": "0" * 64, "reviewer": signer.reviewer.id,
-              "role": "knowledge"} | overrides
+              "role": "knowledge", **place} | overrides
     fields["sig"] = signer.sign(fields)
     return json.dumps(fields)
 
@@ -133,15 +136,16 @@ def test_a_line_not_signed_by_a_knowledge_reviewer_is_refused_and_named(kb_pack,
         append(directory, json.dumps(first | {"id": ids[HQC], "sig": first["sig"]}))
     elif tamper == "edited":
         (directory / proposals.DECISIONS).write_text(json.dumps(first | {"reason": "edited"}) + "\n", encoding="utf-8")
+        (directory / reviewers.ANCHOR).unlink()  # caught by the anchor too; here, by the signature
     elif tamper == "unsigned":
         append(directory, json.dumps({"id": ids[HQC], "accepted": False, "applied": False, "by": "Asha Rao",
                                       "reason": "", "at": first["at"]}))
     elif tamper == "wrong role":
-        append(directory, signed_line(me, ids[HQC], role="review"))
+        append(directory, signed_line(me, ids[HQC], directory, role="review"))
     elif tamper == "not enrolled":
-        append(directory, signed_line(me, ids[HQC], reviewer="mallory"))
+        append(directory, signed_line(me, ids[HQC], directory, reviewer="mallory"))
     else:
-        append(directory, signed_line(me, ids[HQC], by="Someone Else"))
+        append(directory, signed_line(me, ids[HQC], directory, by="Someone Else"))
     with pytest.raises(ValueError, match=problem):
         proposals.load(directory)
 
@@ -154,7 +158,7 @@ def test_a_revoked_reviewer_decisions_before_revocation_stand_and_later_ones_are
     assert {p["id"]: p["status"] for p in proposals.load(directory)}[ids[BREAK]] == "accepted"
     with pytest.raises(ValueError, match="revoked"):
         reviewers.signer(directory, "arao", tmp_path / "arao.key")
-    append(directory, signed_line(me, ids[HQC], at="2999-01-01T00:00:00+00:00"))  # a key kept after revocation
+    append(directory, signed_line(me, ids[HQC], directory, at="2999-01-01T00:00:00+00:00"))  # a key kept after revocation
     with pytest.raises(ValueError, match="line 2: recorded after arao was revoked"):
         proposals.load(directory)
 
@@ -295,3 +299,53 @@ def test_a_pack_registry_does_not_authenticate_an_engagement_or_the_reverse(kb_p
     enrol(engagement, tmp_path, "brao", roles=("review",))
     with pytest.raises(ValueError, match="enrols reviewers for an engagement, but .* is used as an intel pack"):
         proposals.load(engagement)
+
+
+def test_a_pack_log_is_chained_and_its_head_pinned_like_an_engagements(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    proposals.decide(directory, ids[HQC], False, "", "draft", signer=me)
+    proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
+    first, second = log(directory)
+    append(directory, first)
+    with pytest.raises(ValueError, match="line 3: out of sequence"):
+        proposals.load(directory)
+    (directory / proposals.DECISIONS).write_text(first + "\n", encoding="utf-8")  # the acceptance cut off
+    with pytest.raises(ValueError, match="pinned in reviewers_anchor.json"):
+        proposals.load(directory)
+
+
+def test_a_line_separator_in_a_proposal_reason_keeps_the_pack_readable(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    proposals.decide(directory, ids[HQC], False, "", "a b\u0085c", signer=me)
+    assert {p["id"]: p for p in proposals.load(directory)}[ids[HQC]]["reason"] == "a b\u0085c"
+
+
+def test_a_line_from_a_forked_copy_of_the_log_breaks_the_chain(kb_pack, tmp_path):
+    """Two copies of a pack that went separate ways each hold valid signed lines numbered alike. Splicing one
+    copy's line into the other keeps every signature and line number valid; only the hash of the line above
+    shows that the next line was not written after it."""
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    proposals.decide(directory, ids[HQC], True, "", "in one copy", signer=me)
+    forked = log(directory)[0]
+    (directory / proposals.DECISIONS).write_text("", encoding="utf-8")
+    (directory / reviewers.ANCHOR).unlink()
+    (directory / proposals.OVERLAY).unlink()
+    proposals.decide(directory, ids[HQC], False, "", "in the other", signer=me)
+    proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
+    (directory / proposals.DECISIONS).write_text("\n".join([forked, log(directory)[1]]) + "\n", encoding="utf-8")
+    (directory / reviewers.ANCHOR).unlink()  # caught by the anchor too; here, by the chain alone
+    with pytest.raises(ValueError, match="line 2: out of sequence"):
+        proposals.load(directory)
+
+
+def test_a_line_pushed_down_by_an_inserted_blank_line_is_out_of_sequence(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    proposals.decide(directory, ids[HQC], False, "", "draft", signer=me)
+    (directory / proposals.DECISIONS).write_text("\n" + log(directory)[0] + "\n", encoding="utf-8")
+    (directory / reviewers.ANCHOR).unlink()
+    with pytest.raises(ValueError, match="line 2: out of sequence"):
+        proposals.load(directory)

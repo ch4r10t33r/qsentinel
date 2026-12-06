@@ -17,6 +17,12 @@ Older engagements have no ``reviewers.yaml`` and keep working exactly as before,
 the first reviewer is enrolled, the decisions already in the log are pinned by count and hash as *legacy*: they
 stay in force (they were valid when made) and are shown as unauthenticated. Every line after them must be
 signed by an enrolled reviewer holding the role, or the log is refused, as a malformed line is.
+
+Each signed line also carries its line number (``seq``) and the hash of the line above it (``prev``), so a signed
+line replayed, moved or removed from among the others breaks the chain. Removing lines from the end leaves the
+chain whole, so the log's length and hash are also pinned outside it, in ``reviewers_anchor.json`` (updated on
+every decision, and copied into ``run.json`` by ``assess``): a log shorter than that, or with other lines
+there, is refused.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from pydantic import BaseModel, Field, field_validator
 
 FILE = "reviewers.yaml"
+ANCHOR = "reviewers_anchor.json"  # the log's head, kept outside the log so that truncating it is noticed
 PASSPHRASE_ENV = "QSENTINEL_REVIEWER_PASSPHRASE"  # decrypts (and, at keygen, encrypts) a reviewer's private key
 Role = Literal["scope", "review", "signoff", "knowledge"]
 ROLES: tuple[Role, ...] = ("scope", "review", "signoff", "knowledge")
@@ -123,13 +130,52 @@ def _save(out: Path, registry: Registry) -> None:
     (Path(out) / FILE).write_text(text, encoding="utf-8")
 
 
+def read_log(path: Path) -> list[str]:
+    """A decision log's lines, split on newlines only: a U+2028 or U+0085 inside a line is text, not a break."""
+    if not Path(path).exists():
+        return []
+    lines = Path(path).read_text(encoding="utf-8").split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
+
 def _log_lines(out: Path, log: str) -> list[str]:
-    path = Path(out) / log
-    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    return read_log(Path(out) / log)
 
 
 def _digest(lines: list[str]) -> str:
     return hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def chain(path: Path) -> dict:
+    """The ``seq`` and ``prev`` of the next line of the log at ``path``: its line number and the hash of the line
+    above it (of nothing, for the first)."""
+    lines = read_log(path)
+    return {"seq": len(lines) + 1, "prev": _sha(lines[-1] if lines else "")}
+
+
+def read_anchor(out: Path) -> dict | None:
+    """The pinned head of ``out``'s decision log: the anchor file, or the copy the last ``assess`` kept in
+    ``run.json`` if the file is gone."""
+    for path, key in ((Path(out) / ANCHOR, None), (Path(out) / "run.json", "reviewers_anchor")):
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise ValueError(f"cannot read {path} ({exc}); restore it") from None
+            if key is None or data.get(key):
+                return data if key is None else data[key]
+    return None
+
+
+def record_anchor(out: Path, registry: Registry) -> None:
+    """Pin the decision log's head as it stands now. Called by whatever appends to the log."""
+    lines = _log_lines(out, registry.log)
+    anchor = {"log_lines": len(lines), "log_sha256": _digest(lines)}
+    (Path(out) / ANCHOR).write_text(json.dumps(anchor, indent=2) + "\n", encoding="utf-8")
 
 
 def _log_for(out: Path) -> Log:
@@ -267,13 +313,17 @@ def check_log(out: Path, registry: Registry, lines: list[str], decisions: list[d
     if legacy.lines > len(lines) or _digest(lines[:legacy.lines]) != legacy.sha256:
         raise ValueError(f"{path}: the {legacy.lines} decision line(s) recorded before reviewers were enrolled have "
                          f"been changed since ({FILE} pins them); restore them")
+    if (anchor := read_anchor(out)) and (anchor["log_lines"] > len(lines)
+                                         or _digest(lines[:anchor["log_lines"]]) != anchor["log_sha256"]):
+        raise ValueError(f"{path}: the first {anchor['log_lines']} decision line(s), pinned in {ANCHOR}, have been "
+                         "removed or changed since (the log was truncated or rewritten); restore them")
     for d in decisions:
-        if d["_line"] > legacy.lines and (problem := _problem(registry, d)):
+        if d["_line"] > legacy.lines and (problem := _problem(registry, d, lines)):
             raise ValueError(f"{path}, line {d['_line']}: {problem}. Every decision after reviewers were enrolled "
                              "must be recorded by an enrolled reviewer with their key; remove that line")
 
 
-def _problem(registry: Registry, d: dict) -> str | None:
+def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
     if not d.get("reviewer") or not d.get("sig"):
         return "not signed by an enrolled reviewer"
     reviewer = registry.get(d["reviewer"])
@@ -293,6 +343,10 @@ def _problem(registry: Registry, d: dict) -> str | None:
         return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
     if reviewer.revoked and d.get("at", "") > reviewer.revoked:
         return f"recorded after {reviewer.id} was revoked"
+    n = d["_line"]
+    if d.get("seq") != n or d.get("prev") != _sha(lines[n - 2] if n > 1 else ""):
+        return ("out of sequence: it is not chained to the line above it (a signed line was replayed, moved or "
+                "removed)")
     return None
 
 
