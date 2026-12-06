@@ -1,5 +1,6 @@
 """Active discovery: one TLS handshake per endpoint, then (see ``tls_scan``) every protocol version, cipher
 suite and group the server accepts and the certificate chain it sends, plus key-exchange probes for TLS 1.3.
+A server that refuses TLS 1.2 and 1.3 is enumerated with the hand-built hellos alone and reported as legacy TLS.
 ``options.enumerate: false`` records only the negotiated suite."""
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ from . import Collector, register
 from .common import certificate_findings, suite_findings
 from .tls_probe import CLASSICAL, GROUPS, POST_QUANTUM, ProbeError, accepted_groups, probe
 from .tls_scan import SUITES, TLS13_SUITES, scan
+
+# OpenSSL's reasons when the server answers below TLS 1.2, or alerts that it speaks neither TLS 1.2 nor 1.3.
+_VERSION_REFUSED = {"UNSUPPORTED_PROTOCOL", "TLSV1_ALERT_PROTOCOL_VERSION"}
 
 
 @register
@@ -30,11 +34,31 @@ class TLSEndpointCollector(Collector):
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        with socket.create_connection((host, port), timeout=timeout) as sock, \
-                ctx.wrap_socket(sock, server_hostname=host) as tls:
-            negotiated, der = tls.cipher(), tls.getpeercert(binary_form=True)
-            # Python 3.13+: the chain as sent, whatever the version. Used when no TLS 1.2 handshake shows it.
-            sent = tls.get_unverified_chain() if hasattr(tls, "get_unverified_chain") else []
+        scanned = legacy_only = None
+        try:
+            with socket.create_connection((host, port), timeout=timeout) as sock, \
+                    ctx.wrap_socket(sock, server_hostname=host) as tls:
+                negotiated, der = tls.cipher(), tls.getpeercert(binary_form=True)
+                # Python 3.13+: the chain as sent, whatever the version. Used when no TLS 1.2 handshake shows it.
+                sent = tls.get_unverified_chain() if hasattr(tls, "get_unverified_chain") else []
+        except ssl.SSLError as exc:
+            if exc.reason not in _VERSION_REFUSED:
+                raise  # network, certificate, timeout and other handshake failures are not a version question
+            # The server refused TLS 1.2 and 1.3. Python's ssl will not go lower; the hand-built hellos do.
+            if not options.get("enumerate", True):
+                raise ConnectionError(f"the server offers only legacy TLS (1.1 or older): it refused TLS 1.2 and "
+                                      f"1.3 ({exc.reason}); with enumeration off nothing is recorded") from exc
+            legacy_only = exc
+            try:
+                scanned = scan(host, port, timeout, False)
+            except (OSError, ProbeError) as scan_exc:
+                raise ConnectionError(f"the server refused TLS 1.2 and 1.3 ({exc.reason}) and the legacy TLS "
+                                      f"enumeration failed ({scan_exc})") from exc
+            if not scanned.suites:
+                raise
+            version = next(iter(scanned.suites))  # the newest version that answered
+            negotiated = (scanned.suites[version][0], version, 0)
+            der, sent = (scanned.chain[0] if scanned.chain else None), []
         if negotiated is None or der is None:
             raise ConnectionError("handshake completed without a cipher or certificate")
         cipher, version, _ = negotiated
@@ -49,8 +73,11 @@ class TLSEndpointCollector(Collector):
 
         out: list[Observation] = []
         limitations: list[str] = []
-        scanned = None
-        if options.get("enumerate", True):
+        if legacy_only is not None:
+            versions = ", ".join(scanned.suites) if scanned else version
+            out.append(obs("Legacy TLS", Usage.UNKNOWN, "protocol versions", protocol=versions,
+                           evidence=f"scan: refused TLS 1.2 and 1.3 ({legacy_only.reason}); accepted only {versions}"))
+        elif options.get("enumerate", True):
             try:
                 scanned = scan(host, port, timeout, tls13)
             except (OSError, ProbeError) as exc:

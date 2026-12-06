@@ -506,7 +506,10 @@ appears in the target.
    On TLS 1.3 it then sends its own ClientHellos, with no key shares, to learn which groups the server
    picks and accepts. It also enumerates, with hand-built ClientHellos, every suite the server accepts at
    TLS 1.0, 1.1, 1.2 and 1.3, the TLS 1.2 ECDHE groups, and the certificate chain the server sends (one
-   handshake per accepted suite or group). `ssh_endpoint` reads the server's algorithm list. For each
+   handshake per accepted suite or group). A server that refuses TLS 1.2 and 1.3, which Python's own
+   handshake cannot reach, is enumerated with the hand-built ClientHellos alone, its chain read from their
+   Certificate message, and reported with a Legacy TLS finding (a defect) rather than a collector error;
+   with `enumerate: false` the target fails with a message saying it offers only legacy TLS. `ssh_endpoint` reads the server's algorithm list. For each
    host-key type, one more connection sends a throwaway key to read the host key before authentication.
    It never logs in. `options: {probe_groups: false}` skips the TLS 1.3 group probes, and
    `options: {enumerate: false}` the suite enumeration.

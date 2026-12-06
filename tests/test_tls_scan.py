@@ -231,3 +231,131 @@ def test_an_rc4_suite_is_reported_as_rc4_not_as_its_suite_name():
     """The enumeration offers RC4 suites so that a server still accepting them is found; the knowledge base
     must recognise what it found."""
     assert ("RC4", Usage.ENCRYPTION) in [(a, u) for a, u, _ in suite_findings("TLS_RSA_WITH_RC4_128_SHA", "TLSv1.2")]
+
+
+# --- a server that speaks only TLS 1.0 (issue #11) ---
+# Recent OpenSSL will not serve TLS 1.0, so this fake answers with constructed records: a ServerHello at TLS 1.0,
+# the Certificate message (the same in TLS 1.0 to 1.2) and ServerHelloDone. It never completes a handshake.
+
+_PROTOCOL_VERSION_ALERT = b"\x15\x03\x01\x00\x02\x02\x46"
+_HANDSHAKE_FAILURE_ALERT = b"\x15\x03\x01\x00\x02\x02\x28"
+
+
+def _client_hello(data: bytes) -> tuple[int, list[int], set[int]]:
+    """(client_version, offered suites, extension types) of a ClientHello in one record."""
+    body = data[9:]
+    pos = 2 + 32
+    pos += 1 + body[pos]
+    n = int.from_bytes(body[pos:pos + 2], "big")
+    suites = [int.from_bytes(body[i:i + 2], "big") for i in range(pos + 2, pos + 2 + n, 2)]
+    pos += 2 + n
+    pos += 1 + body[pos]
+    end, pos, kinds = pos + 2 + int.from_bytes(body[pos:pos + 2], "big"), pos + 2, set()
+    while pos < end:
+        kinds.add(int.from_bytes(body[pos:pos + 2], "big"))
+        pos += 4 + int.from_bytes(body[pos + 2:pos + 4], "big")
+    return int.from_bytes(body[:2], "big"), suites, kinds
+
+
+def _tls10_flight(suite: int, chain: list[bytes]) -> bytes:
+    hello = b"\x03\x01" + b"\x00" * 32 + b"\x00" + suite.to_bytes(2, "big") + b"\x00"
+    certs = b"".join(len(c).to_bytes(3, "big") + c for c in chain)
+    certificate = len(certs).to_bytes(3, "big") + certs
+    handshake = b"".join(bytes([kind]) + len(body).to_bytes(3, "big") + body
+                         for kind, body in ((2, hello), (11, certificate), (14, b"")))
+    return b"\x16\x03\x01" + len(handshake).to_bytes(2, "big") + handshake
+
+
+@pytest.fixture(scope="module")
+def chain_der(chain_files):
+    return [x509.load_pem_x509_certificate(b"-----BEGIN" + pem).public_bytes(serialization.Encoding.DER)
+            for pem in chain_files[0].read_bytes().split(b"-----BEGIN")[1:]]
+
+
+@contextlib.contextmanager
+def tls10_only_server(chain, to_modern_client=_PROTOCOL_VERSION_ALERT, suites=(0x002F, 0x000A)):
+    """Answers every hand-built hello (no supported_versions extension) at TLS 1.0 with the first of ``suites``
+    offered, as a TLS 1.0-only server negotiates down. A hello with supported_versions (Python's ssl, TLS 1.2
+    minimum) gets ``to_modern_client``."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    listener.settimeout(0.2)
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                continue
+            with conn, contextlib.suppress(OSError, IndexError):
+                conn.settimeout(2)
+                _, offered, extensions = _client_hello(conn.recv(65536))
+                if 0x002B in extensions:
+                    conn.sendall(to_modern_client)
+                elif chosen := [s for s in suites if s in offered]:
+                    conn.sendall(_tls10_flight(chosen[0], chain))
+                else:
+                    conn.sendall(_HANDSHAKE_FAILURE_ALERT)
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+
+
+@pytest.mark.parametrize("to_modern_client", [_PROTOCOL_VERSION_ALERT, _tls10_flight(0x002F, [])],
+                         ids=["protocol_version alert", "ServerHello at TLS 1.0"])
+def test_a_tls10_only_server_is_enumerated_and_reported_as_legacy_tls_not_a_collector_error(chain_der,
+                                                                                            to_modern_client):
+    """A server that speaks nothing newer than TLS 1.0 is the worst case the scan exists for; a modern client's
+    refused handshake must not hide it behind a collector error. Its suites and chain are read from the hand-built
+    hellos and the legacy protocol itself is a finding."""
+    with tls10_only_server(chain_der, to_modern_client) as port:
+        found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    assert [(o.algorithm_raw, o.usage, o.protocol) for o in found if o.algorithm_raw == "Legacy TLS"] == [
+        ("Legacy TLS", Usage.UNKNOWN, "TLSv1.0")]
+    assert {(o.protocol, o.evidence) for o in found if o.usage is Usage.ENCRYPTION} == {
+        ("TLSv1.0", "TLS_RSA_WITH_AES_128_CBC_SHA"), ("TLSv1.0", "TLS_RSA_WITH_3DES_EDE_CBC_SHA")}
+    assert {o.protocol for o in found} == {"TLSv1.0"}
+    # The chain comes from the TLS 1.0 Certificate message: the leaf and the intermediate.
+    assert [o.key_bits for o in found if o.location.endswith("(certificate key)")] == [2048]
+    assert [o.key_bits for o in found if "chain certificate 1" in o.location and o.key_bits] == [384]
+    assert "a root it leaves out is not seen" in " ".join(limitations)
+
+
+def test_a_tls10_only_server_is_scored_as_a_defect_through_the_pipeline(tmp_path, chain_der):
+    """Legacy TLS is wrong today whatever happens with quantum computers: it must be rated as a defect, like
+    a legacy protocol floor found anywhere else, and the run must record the target as covered."""
+    with tls10_only_server(chain_der) as port:
+        assets, coverage, _ = run(tmp_path, [system(targets=[{"collector": "tls_endpoint",
+                                                              "target": f"127.0.0.1:{port}",
+                                                              "options": {"timeout": 2}}])],
+                                  scope_paths=[], scope={"hosts": ["127.0.0.1"]})
+    assert [c.ok for c in coverage] == [True], [c.error for c in coverage]
+    legacy = [a for (name, _), a in assets.items() if name == "Legacy TLS"]
+    assert [(a["kind"], a["protocol"]) for a in legacy] == [("defect", "TLSv1.0")]
+
+
+def test_a_tls10_only_server_without_enumeration_fails_saying_it_offers_only_legacy_tls(chain_der):
+    with tls10_only_server(chain_der) as port, pytest.raises(ConnectionError, match="only legacy TLS"):
+        TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2, "enumerate": False})
+
+
+def test_a_handshake_failure_that_is_not_about_the_version_still_fails_as_before(chain_der):
+    """Only a refused protocol version sends the collector to the legacy hellos. A server that refuses the
+    handshake for another reason (here no shared suite) is reported as the failure it is, even though this one
+    would answer a TLS 1.0 hello: guessing otherwise would inventory an endpoint the scan did not understand."""
+    with tls10_only_server(chain_der, to_modern_client=_HANDSHAKE_FAILURE_ALERT) as port, \
+            pytest.raises(ssl.SSLError, match="HANDSHAKE_FAILURE"):
+        TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+
+
+def test_a_version_refusal_from_a_server_that_answers_no_legacy_hello_either_keeps_the_original_error(chain_der):
+    with tls10_only_server(chain_der, suites=()) as port, pytest.raises(ssl.SSLError, match="PROTOCOL_VERSION"):
+        TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
