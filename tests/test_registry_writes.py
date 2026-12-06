@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
 from test_reviewers import engagement  # noqa: F401 - a fixture
 
 from helpers import enrol_reviewer, revoke_reviewer
@@ -44,3 +45,44 @@ def test_an_unlocked_reader_never_sees_a_partly_written_registry_or_anchor(engag
         assert int(reads) > 0
     assert not [p for p in out.iterdir() if p.name.endswith(".tmp")]  # nothing left behind
     assert reviewers.load(out).get("r39").revoked
+
+
+def test_a_read_waits_out_a_writer_replacing_the_file(tmp_path, monkeypatch):
+    """On Windows a reader opening reviewers.yaml or the anchor while a writer replaces it is refused for a moment;
+    giving up at once fails assess, the dashboard or the queue whenever someone records a decision."""
+    import pathlib
+
+    real, refusals = pathlib.Path.read_text, []
+
+    def replaced_twice(self, *args, **kwargs):
+        if self.name == "reviewers_anchor.json" and len(refusals) < 2:
+            refusals.append(self)
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    (tmp_path / "reviewers_anchor.json").write_text('{"log_lines": 1}', encoding="utf-8")
+    monkeypatch.setattr(pathlib.Path, "read_text", replaced_twice)
+    assert reviewers.read_anchor(tmp_path) == {"log_lines": 1}
+    assert len(refusals) == 2
+
+
+def test_a_read_still_fails_loud_if_the_file_stays_locked(tmp_path, monkeypatch):
+    """The wait is bounded: a file locked for good must raise, not hang the command."""
+    import pathlib
+
+    def always_locked(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        assert len(waits) < 10_000, "the retry never gave up"
+
+    clock = iter(range(0, 1000, 3))
+    (tmp_path / "reviewers_anchor.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pathlib.Path, "read_text", always_locked)
+    monkeypatch.setattr(reviewers.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(reviewers.time, "sleep", sleep)
+    with pytest.raises(PermissionError):
+        reviewers.read_anchor(tmp_path)
