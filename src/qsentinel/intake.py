@@ -245,8 +245,9 @@ def make_handler(root: Path, keys: dict[str, str], on_received: Callable[[Path],
             match = _PATH.match(self.path)
             declared = self.headers.get("Content-Length", "")
             valid = re.fullmatch(r"[0-9]{1,15}", declared) is not None
-            if not match:
-                return self._early(404, "expected PUT /<client_id>/<name>.tar.gz", int(declared) if valid else 0)
+            if not match:  # a malformed length is drained as for the 411 below, or the sender may see a reset
+                return self._early(404, "expected PUT /<client_id>/<name>.tar.gz",
+                                   int(declared) if valid else UNKNOWN_LENGTH)
             if not valid or int(declared) == 0:  # how much body follows is unknown: drain what comes within DRAIN
                 return self._early(411, "a positive Content-Length is required", UNKNOWN_LENGTH)
             length = int(declared)
