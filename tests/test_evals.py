@@ -34,9 +34,10 @@ class Model:
             rel = re.match(r"File: (\S+)", prompt).group(1)
             claims = [{"line": p["line"], "quote": p["quote"], "algorithm": self.algorithm or p["algorithms"][0],
                        "usage": p["usage"] or "unknown"} for p in PLACES.get(rel, [])]
-            if self.extra_claim:
-                first = prompt.splitlines()[1].split(": ", 1)[1]
-                claims.append({"line": 1, "quote": first[:6], "algorithm": "RSA", "usage": "signature"})
+            if self.extra_claim:  # the first line it was sent with anything on it (comments come blank)
+                line, first = next((n, text) for n, _, text in (row.partition(": ") for row in prompt.splitlines()[1:])
+                                   if text.strip())
+                claims.append({"line": int(line), "quote": first[:6], "algorithm": "RSA", "usage": "signature"})
             return json.dumps(claims)
         findings = json.loads(prompt)["findings"]
         return json.dumps([{"id": f["id"], "verdict": "false_positive" if self.dismiss else CASES[f["id"]]["accept"][0],
@@ -67,7 +68,7 @@ def test_a_model_that_finds_nothing_fails_recall_and_triage():
 def test_claims_at_unexpected_places_cost_precision_and_wrong_algorithms_cost_accuracy():
     noisy = score.evaluate(Model(extra_claim=True))["code_analyst"]
     assert noisy["recall"] == 1.0 and noisy["precision"] < 1.0
-    assert "cache.py:1" in noisy["cases"]["no_crypto"]["false_positives"]  # the comment naming RSA
+    assert "cache.py:2" in noisy["cases"]["no_crypto"]["false_positives"]  # an import, not cryptography
     wrong = score.evaluate(Model(algorithm="DES"))["code_analyst"]
     assert wrong["recall"] == 1.0 and wrong["algorithm_accuracy"] == 0.0
 
