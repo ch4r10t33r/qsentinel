@@ -160,7 +160,7 @@ def read_log(path: Path) -> list[str]:
     """A decision log's lines, split on newlines only: a U+2028 or U+0085 inside a line is text, not a break."""
     if not Path(path).exists():
         return []
-    lines = Path(path).read_text(encoding="utf-8").split("\n")
+    lines = _read_text(Path(path)).split("\n")
     return lines[:-1] if lines[-1] == "" else lines
 
 
@@ -371,7 +371,7 @@ def _config(out: Path, log: str) -> dict:
     if not path.exists():
         return {}
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(_read_text(path)) or {}
     except yaml.YAMLError as exc:
         raise ValueError(f"cannot read {path} ({exc})") from None
     return data if isinstance(data, dict) else {}
@@ -414,7 +414,7 @@ def _anchors(out: Path) -> list[tuple[str, dict]]:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_read_text(path))
         except ValueError as exc:
             raise ValueError(f"cannot read {path} ({exc}); restore it") from None
         anchor = data if key is None else data.get(key)
@@ -438,7 +438,7 @@ def _refuse_missing(out: Path, log: str, path: Path, anchors: list[tuple[str, di
 def _check_kind(out: Path, log: str) -> None:
     path = Path(out) / FILE
     try:
-        cached = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+        cached = yaml.safe_load(_read_text(path)) if path.exists() else None
     except yaml.YAMLError as exc:
         raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
     if isinstance(cached, dict) and cached.get("log", log) != log:
@@ -451,7 +451,7 @@ def _check_cache(out: Path, log: str, registry: Registry | None) -> None:
     if not path.exists():
         return
     try:
-        cached = Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        cached = Registry.model_validate(yaml.safe_load(_read_text(path)))
     except (ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
     if cached.log != log:
@@ -469,7 +469,7 @@ def load(out: Path, log: Log | None = None) -> Registry | None:
     ``log``, the kind of directory it is used as (an engagement's or an intel pack's)."""
     if log is None:
         path = Path(out) / FILE
-        cached = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+        cached = yaml.safe_load(_read_text(path)) if path.exists() else None
         log = load_log_kind(out) if isinstance(cached, dict) else _log_for(out)
     return verify(out, log).registry
 
@@ -477,6 +477,20 @@ def load(out: Path, log: Log | None = None) -> Registry | None:
 def _save(out: Path, registry: Registry) -> None:
     text = yaml.safe_dump(registry.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
     _replace(Path(out) / FILE, text)
+
+
+def _read_text(path: Path) -> str:
+    """``path``'s text. Windows refuses to open a file while another process is replacing it, as ``_replace``
+    does to the registry copy and the anchor; that lasts milliseconds, so retry for a few seconds before giving up.
+    Elsewhere the first attempt succeeds."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
 
 
 def _replace(path: Path, text: str) -> None:
@@ -511,7 +525,7 @@ def chain(path: Path) -> dict:
 def read_anchor(out: Path) -> dict | None:
     """The anchor file's record of the registry and the log's head, or None."""
     path = Path(out) / ANCHOR
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return json.loads(_read_text(path)) if path.exists() else None
 
 
 _held = threading.local()
@@ -687,7 +701,7 @@ def load_log_kind(out: Path) -> Log:
     """The kind of log ``out`` keeps: as its registry copy says, else by the files present."""
     path = Path(out) / FILE
     if path.exists():
-        cached = yaml.safe_load(path.read_text(encoding="utf-8"))
+        cached = yaml.safe_load(_read_text(path))
         if isinstance(cached, dict) and cached.get("log") in (ENGAGEMENT_LOG, PACK_LOG):
             return cached["log"]
     return _log_for(out)
