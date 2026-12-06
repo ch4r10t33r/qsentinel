@@ -242,7 +242,9 @@ def _dispatch(args) -> None:
         me = reviewers.signer(args.out, args.reviewer, args.key)
         queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote, args.public_host)
         print(f"review queue for {me.reviewer.name} ({', '.join(me.reviewer.roles)}). Open this link to sign "
-              f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C.", flush=True)
+              f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C."
+              + ("\nIf that name does not reach this machine, restart with --public-host <name>."
+                 if args.allow_remote and not args.public_host else ""), flush=True)
         try:
             queue.serve()
         except KeyboardInterrupt:

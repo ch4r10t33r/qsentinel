@@ -220,8 +220,9 @@ def test_a_remote_queue_on_every_address_answers_the_machines_name_and_prints_a_
     signer = reviewers.signer(out, "arao", key)
     queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True)
     try:
-        assert f"{socket.getfqdn()}:{queue.port}" in queue.hosts and not any("0.0.0.0" in h for h in queue.hosts)
-        assert queue.login_url.startswith(f"http://{socket.getfqdn()}:{queue.port}/login?token=")
+        assert {f"{socket.gethostname()}:{queue.port}", f"{socket.getfqdn()}:{queue.port}"} <= queue.hosts
+        assert not any("0.0.0.0" in h for h in queue.hosts)
+        assert queue.login_url.startswith(f"http://{socket.gethostname()}:{queue.port}/login?token=")
     finally:
         queue.server.server_close()
     queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True, public_host="review.example")

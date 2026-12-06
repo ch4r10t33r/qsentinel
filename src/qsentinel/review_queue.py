@@ -111,7 +111,7 @@ class Queue:
         else:
             names = {host} | ({public_host} if public_host else set())
         self.hosts = {f"{_bracket(h)}:{self.port}" for h in names if h}
-        self.link_host = public_host or (socket.getfqdn() if _unspecified(host) else host)
+        self.link_host = public_host or (socket.gethostname() if _unspecified(host) else host)
 
     @property
     def login_url(self) -> str:
