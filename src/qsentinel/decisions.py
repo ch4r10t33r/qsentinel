@@ -112,27 +112,28 @@ class DecisionStore:
         """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
         one, under their enrolled name; elsewhere ``by`` is free text, as it always was. The whole log is checked
         first: a line is never appended to a log that was cut short or changed, which would launder it."""
-        registry = reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).registry
-        if registry is not None and signer is None:
-            raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
-                             "reviewer (--as <id> --key <file>), not with --by")
-        if signer is not None:
-            if registry is None or registry.engagement != signer.engagement:
-                raise ValueError("the signing key was loaded for another engagement's reviewers")
-            signer = reviewers.refresh(registry, signer)  # revoked or re-keyed since it was loaded: refused
-            role, by = signer.require(subject_type), signer.reviewer.name
-        decision = Decision(
-            subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
-            at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
-            reviewer=signer.reviewer.id if signer else None, role=role if signer else None, anchor=anchor,
-        )
-        # Older lines' shape: fields a decision does not use are left out, not written as null.
-        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
-                 if getattr(decision, name) is None}
-        fields = reviewers.write(self.path.parent, reviewers.ENGAGEMENT_LOG, registry,
-                                 json.loads(decision.model_dump_json(exclude=unset)), signer)
-        decision.sig = fields.get("sig")
-        return decision
+        with reviewers.locked(self.path.parent):  # no other writer between the check and the append
+            registry = reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).registry
+            if registry is not None and signer is None:
+                raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
+                                 "reviewer (--as <id> --key <file>), not with --by")
+            if signer is not None:
+                if registry is None or registry.engagement != signer.engagement:
+                    raise ValueError("the signing key was loaded for another engagement's reviewers")
+                signer = reviewers.refresh(registry, signer)  # revoked or re-keyed since it was loaded: refused
+                role, by = signer.require(subject_type), signer.reviewer.name
+            decision = Decision(
+                subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
+                at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
+                reviewer=signer.reviewer.id if signer else None, role=role if signer else None, anchor=anchor,
+            )
+            # Older lines' shape: fields a decision does not use are left out, not written as null.
+            unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
+                     if getattr(decision, name) is None}
+            fields = reviewers.write(self.path.parent, reviewers.ENGAGEMENT_LOG, registry,
+                                     json.loads(decision.model_dump_json(exclude=unset)), signer)
+            decision.sig = fields.get("sig")
+            return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
         """The most recent decision per subject, after checking the whole log (see reviewers.verify)."""

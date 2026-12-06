@@ -355,7 +355,9 @@ the signature, so an old signed line appended again, lines reordered, or a line 
 the log is refused. Cutting lines off the end leaves the chain whole, so every decision also pins the log's
 length and hash in `reviewers_anchor.json`, and `assess` keeps a copy in `run.json`: a log that no longer
 starts with the pinned lines is refused. Lines are written in ASCII (a Unicode line separator pasted into
-a reason is escaped) and split on newlines only.
+a reason is escaped) and split on newlines only. Writers take turns: each holds `.qsentinel.lock` in the
+directory while it checks the log, appends its line and re-pins the head, so the queue and `decide` can run
+side by side.
 
 **Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao --as lead --key ~/.qsentinel/lead.key`
 stops accepting their decisions from that point in the log: the revocation is a signed line, and any line of

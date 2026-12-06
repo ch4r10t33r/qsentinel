@@ -142,6 +142,7 @@ def _authorise(directory: Path, signer: reviewers.Signer | None,
     return registry, signer
 
 
+@reviewers.exclusive
 def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str = "",
            signer: reviewers.Signer | None = None) -> dict:
     """Record a person's decision; an accepted change is checked, then added to the overlay.
@@ -189,6 +190,7 @@ RELEASE_NOTES = "kb_release.json"
 _VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
+@reviewers.exclusive
 def release(directory: Path, version: str, dest: Path, by: str, signer: reviewers.Signer | None = None) -> dict:
     """Fold the pack's accepted changes into a new knowledge-base release in ``dest``.
 

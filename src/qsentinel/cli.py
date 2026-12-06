@@ -22,6 +22,7 @@ ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
     "proposals.json", "decisions.jsonl", "run.json", "inventory.json", "dependencies.json", "cbom.json", "report.md",
     "collect_agent_log.jsonl", "intake_state.json", "reviewers.yaml", "reviewers_anchor.json",
+    ".qsentinel.lock",
 }
 
 

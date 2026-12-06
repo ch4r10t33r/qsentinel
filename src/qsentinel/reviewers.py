@@ -43,10 +43,16 @@ import hashlib
 import json
 import os
 import secrets
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
-from typing import Literal
+from typing import Concatenate, Literal, ParamSpec, TypeVar
 
 import yaml
 from cryptography.exceptions import InvalidSignature
@@ -55,6 +61,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from pydantic import BaseModel, Field, field_validator
 
 FILE = "reviewers.yaml"
+LOCK = ".qsentinel.lock"  # held while a log is checked, extended and re-pinned, so writers never interleave
+LOCK_TIMEOUT = 120.0  # seconds to wait for another writer before giving up
 ANCHOR = "reviewers_anchor.json"  # the log's head, kept outside the log so that truncating it is noticed
 PASSPHRASE_ENV = "QSENTINEL_REVIEWER_PASSPHRASE"  # decrypts (and, at keygen, encrypts) a reviewer's private key
 Role = Literal["scope", "review", "signoff", "knowledge"]
@@ -423,6 +431,76 @@ def read_anchor(out: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+_held = threading.local()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+@contextmanager
+def locked(out: Path) -> Iterator[None]:
+    """Hold ``out``'s write lock: one writer at a time, across processes, checks the log, chains the next line to
+    its last, appends it and re-pins the head. Two writers chaining to the same last line would otherwise leave a
+    log every later read refuses. Reentrant within a thread; the lock goes with the process if it dies."""
+    path = (Path(out) / LOCK).resolve()
+    held: set[Path] = _held.__dict__.setdefault("paths", set())
+    if path in held:
+        yield
+        return
+    with path.open("a+b") as f:
+        _acquire(f.fileno(), path)
+        held.add(path)
+        try:
+            yield
+        finally:
+            held.discard(path)
+            _release(f.fileno())
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _acquire(fd: int, path: Path) -> None:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # the first byte, as every writer locks it
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{path} is held by another qsentinel command; try again") from None
+                time.sleep(0.05)
+
+    def _release(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _acquire(fd: int, path: Path) -> None:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{path} is held by another qsentinel command; try again") from None
+                time.sleep(0.05)
+
+    def _release(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def exclusive(func: Callable[Concatenate[Path, _P], _R]) -> Callable[Concatenate[Path, _P], _R]:
+    """Run ``func(out, ...)`` holding ``out``'s write lock (see ``locked``)."""
+    @wraps(func)
+    def run(out: Path, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with locked(out):
+            return func(out, *args, **kwargs)
+    return run
+
+
 def _record_anchor(out: Path, registry: Registry) -> None:
     lines = read_log(Path(out) / registry.log)
     anchor = {"engagement": registry.engagement, "root": registry.root, "log_lines": len(lines),
@@ -449,6 +527,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+@exclusive
 def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: str,
           signer: Signer | None = None, key: Path | None = None) -> Reviewer:
     """Enrol a reviewer, as a signed line in the log.
@@ -495,6 +574,7 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
     return new
 
 
+@exclusive
 def revoke(out: Path, reviewer_id: str, signer: Signer) -> Reviewer:
     """Revoke a reviewer from this point in the log on, as a line signed by one holding ``signoff`` (in an intel
     pack, ``knowledge``). Their earlier decisions stand."""
