@@ -249,6 +249,10 @@ def _dispatch(args) -> None:
             assert registry is not None
             print(f"enrolled {r.id} ({r.name}) with roles {', '.join(r.roles)}; from now on every decision in "
                   f"{args.out} must be signed by an enrolled reviewer. Root of trust: {registry.root}")
+            if len(registry.reviewers) == 1:
+                where = "manifest.yaml" if registry.log == reviewers.ENGAGEMENT_LOG else reviewers.PACK_CONFIG
+                print(f"Pin it in {where} (kept where those who can write {args.out} cannot change it): "
+                      f"reviewers: {{root: '{registry.root}', engagement: '{registry.engagement}'}}")
         elif args.reviewer_command == "revoke":
             r = reviewers.revoke(args.out, args.id, reviewers.signer(args.out, args.reviewer, args.key))
             print(f"revoked {r.id} from {r.revoked}")

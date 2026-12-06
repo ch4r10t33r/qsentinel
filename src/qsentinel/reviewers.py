@@ -131,6 +131,9 @@ class Registry(BaseModel):
     # An intel pack's legacy acceptances: proposal id to the digest of the change accepted, as the first enrolment
     # found it, so that a legacy acceptance's change cannot be rewritten afterwards.
     legacy_changes: dict[str, str] = {}
+    # Which engagement (its manifest's client_id) or intel pack (its pack.yaml name) the first enrolment was made
+    # for, signed with it, so that a log moved into another directory is refused there.
+    identity: dict[str, str | None] = {}
 
     def get(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
@@ -196,8 +199,8 @@ class Verified:
 
 def verify(out: Path, log: Log) -> Verified:
     """Read ``out``'s log and check it whole. Raises, naming the line, on anything a reviewer did not sign after
-    the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root or anchor that
-    does not match the log."""
+    the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root, engagement or
+    anchor that does not match the log."""
     out, path = Path(out), Path(out) / log
     _check_kind(out, log)
     lines = read_log(path)
@@ -227,7 +230,8 @@ def verify(out: Path, log: Log) -> Verified:
         _refuse_missing(out, log, path, anchors)
     else:
         registry = _replay(log, path, lines, parsed, genesis)
-        _check_root(out, log, registry)
+        _check_identity(out, log, path, registry)
+        _check_pin(out, log, registry)
         for where, anchor in anchors:
             if anchor.get("engagement") != registry.engagement or anchor.get("root") != registry.root:
                 raise ValueError(f"{path}: {where} records another registry (root {anchor.get('root')}) than the "
@@ -249,7 +253,7 @@ def _replay(log: Log, path: Path, lines: list[str], parsed: list[dict], genesis:
         first = Reviewer.model_validate(genesis.get("enrol"))
         registry = Registry(engagement=str(genesis.get("engagement")), legacy=legacy, log=log,
                             root=fingerprint(first.public_key), reviewers=[first],
-                            legacy_changes=genesis.get("legacy_changes") or {})
+                            legacy_changes=genesis.get("legacy_changes") or {}, identity=genesis.get("identity"))  # type: ignore[arg-type]  # validated
     except ValueError as exc:
         raise refuse(n, f"the first enrolment is malformed ({exc})") from None
     if genesis.get("log") != log or genesis.get("legacy") != legacy.model_dump():
@@ -335,24 +339,52 @@ def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
     return None
 
 
-def _pinned_root(out: Path, log: str) -> str | None:
-    """The root fingerprint pinned for ``out``: ``reviewers: {root: ...}`` in the engagement's manifest, or in an
-    intel pack's ``pack.yaml``."""
+def _pin(out: Path, log: str) -> dict[str, str]:
+    """What is pinned for ``out``: ``reviewers: {root: ..., engagement: ...}`` in the engagement's manifest, or in
+    an intel pack's ``pack.yaml``."""
+    data = _config(out, log)
+    pinned = data.get("reviewers")
+    if not isinstance(pinned, dict):
+        return {}
+    return {k: str(pinned[k]) for k in ("root", "engagement") if pinned.get(k)}
+
+
+def _config(out: Path, log: str) -> dict:
     path = Path(out) / ("manifest.yaml" if log == ENGAGEMENT_LOG else PACK_CONFIG)
     if not path.exists():
-        return None
+        return {}
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         raise ValueError(f"cannot read {path} ({exc})") from None
-    root = (data.get("reviewers") or {}).get("root") if isinstance(data, dict) else None
-    return str(root) if root else None
+    return data if isinstance(data, dict) else {}
 
 
-def _check_root(out: Path, log: str, registry: Registry) -> None:
-    if (pinned := _pinned_root(out, log)) and pinned != registry.root:
+def identity(out: Path, log: str) -> dict[str, str | None]:
+    """What names the engagement or pack ``out`` is: its manifest's ``client_id``, or its ``pack.yaml`` name."""
+    data = _config(out, log)
+    key = "client_id" if log == ENGAGEMENT_LOG else "name"
+    return {key: None if data.get(key) is None else str(data.get(key))}
+
+
+def _check_identity(out: Path, log: str, path: Path, registry: Registry) -> None:
+    if registry.identity != (here := identity(out, log)):
+        raise ValueError(f"{path}: its reviewers were enrolled for {registry.identity}, but {out} is {here}; this log "
+                         "belongs to another engagement or pack (it was moved or copied here)")
+
+
+def _check_pin(out: Path, log: str, registry: Registry) -> None:
+    pin, where = _pin(out, log), "manifest.yaml" if log == ENGAGEMENT_LOG else PACK_CONFIG
+    if "root" in pin and pin["root"] != registry.root:
         raise ValueError(f"{Path(out) / log}: its reviewers are rooted in key {registry.root}, but the pinned root is "
-                         f"{pinned}; this is not the registry that was agreed")
+                         f"{pin['root']}; this is not the registry that was agreed")
+    if "engagement" in pin and pin["engagement"] != registry.engagement:
+        raise ValueError(f"{Path(out) / log}: its reviewers were enrolled for registry {registry.engagement}, but the "
+                         f"pinned one is {pin['engagement']}; this log belongs elsewhere (one lead key can root several)")
+    if pin and "engagement" not in pin:
+        raise ValueError(f"{Path(out) / where} pins the root but not the registry: one key can root several "
+                         f"engagements' logs, so pin both: reviewers: {{root: '{registry.root}', engagement: "
+                         f"'{registry.engagement}'}}")
 
 
 def _anchors(out: Path) -> list[tuple[str, dict]]:
@@ -377,7 +409,7 @@ def _anchors(out: Path) -> list[tuple[str, dict]]:
 def _refuse_missing(out: Path, log: str, path: Path, anchors: list[tuple[str, dict]]) -> None:
     """With no enrolment in the log: refuse if anything outside it shows reviewers were enrolled here."""
     evidence = [where for where, _ in anchors]
-    if pinned := _pinned_root(out, log):
+    if pinned := _pin(out, log).get("root"):
         evidence.append(f"the pinned root {pinned}")
     if evidence:
         raise ValueError(f"{path} holds no reviewer enrolment, but reviewers were enrolled here ({', '.join(evidence)}): "
@@ -566,7 +598,7 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
             raise ValueError(f"{key} is not the private key of the public key being enrolled")
         lines = read_log(Path(out) / log)
         first = Signer(new, private, secrets.token_hex(16))
-        fields = {"event": "genesis", "engagement": first.engagement, "log": log,
+        fields = {"event": "genesis", "engagement": first.engagement, "identity": identity(out, log), "log": log,
                   "legacy": Legacy(lines=len(lines), sha256=_digest(lines)).model_dump(), "enrol": entry,
                   "reviewer": new.id, "by": new.name, "at": _now()}
         if log == PACK_LOG:

@@ -297,7 +297,9 @@ Everything works offline. No identity provider is involved.
 
 2. The lead enrols themselves first, with their own key. That enrolment is the engagement's *root of
    trust*: its line in `decisions.jsonl` is signed by the key it enrols, and the command prints the key's
-   fingerprint (`Root of trust: ed25519:…`). Agree that fingerprint with the client.
+   fingerprint (`Root of trust: ed25519:…`) and the registry's id. Agree the fingerprint with the client.
+   The enrolment also signs which engagement it was made for (the manifest's `client_id`; for an intel
+   pack, the `name` in its `pack.yaml`), so a log copied into another client's engagement is refused there.
 
    ```bash
    qsentinel reviewer add runs/acme --id lead --name "The Lead" --role signoff --key ~/.qsentinel/lead.key
@@ -397,10 +399,13 @@ A pack that never enrolled reviewers works as before.
   the root of trust. The issued report, its sign-off line and the dashboard print the root's fingerprint, and
   `run.json` records it (`reviewers_root`): **clients check the printed fingerprint against the one agreed
   with the assessor.**
-- To have qsentinel refuse any other root, pin it: `reviewers: {root: ed25519:…}` in the engagement's
-  `manifest.yaml`, or in an intel pack's `pack.yaml`. Once pinned, a registry with another root is refused,
-  and so is a log whose enrolments were cut out. Keep the pin where the people who can write the directory
-  cannot change it (for example, under review in version control).
+- To have qsentinel refuse any other registry, pin it: `reviewers: {root: ed25519:…, engagement: <id>}` in
+  the engagement's `manifest.yaml`, or in an intel pack's `pack.yaml`, as `reviewer add` prints it after the
+  first enrolment. Both are needed: one lead key can root several engagements, so another engagement's log,
+  rooted in the same key and enrolling someone else, would pass a pin of the root alone; a root pinned without
+  the registry id is refused once reviewers are enrolled. Once pinned, a log with another root or registry is
+  refused, and so is a log whose enrolments were cut out. Keep the pin where the people who can write the
+  directory cannot change it (for example, under review in version control).
 - Short of rewriting everything, removing lines is noticed: a log that no longer starts with the lines pinned
   in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused. The anchor file is plain JSON,
   though, so the newest lines can be cut off and the anchor rewritten to match until `assess` (or a signed

@@ -162,6 +162,9 @@ class ReviewersConfig(BaseModel):
     # The fingerprint of the key that roots this engagement's reviewer registry (printed in the issued report).
     # Pinned, a registry rooted in any other key is refused, and so is one whose enrolments were cut out.
     root: str | None = Field(default=None, pattern=r"^ed25519:[0-9a-f]{64}$")
+    # The registry's own id, printed with the root: one lead key can root several engagements, so the root alone
+    # does not say which log belongs here. Required with root once reviewers are enrolled.
+    engagement: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class Manifest(BaseModel):

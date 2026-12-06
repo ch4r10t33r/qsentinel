@@ -161,13 +161,14 @@ def test_a_pinned_root_is_the_only_registry_accepted(two_rulings, tmp_path):
     """Without a pin, someone who can rewrite every file can start over with their own key. With the root pinned
     in the manifest, the cut is noticed and a registry rooted in any other key is refused."""
     out, finding = two_rulings
-    root = reviewers.load(out).root
+    registry = reviewers.load(out)
+    root, pin = registry.root, f"reviewers:\n  root: '{registry.root}'\n  engagement: '{registry.engagement}'\n"
     manifest = out / "manifest.yaml"
     original = manifest.read_text(encoding="utf-8")
     manifest.write_text(original + "reviewers:\n  root: 'ed25519:abc'\n", encoding="utf-8")
     with pytest.raises(ValueError, match="reviewers.root"):  # a mistyped pin stops the run rather than pinning nothing
         load_manifest(manifest)
-    manifest.write_text(original + f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    manifest.write_text(original + pin, encoding="utf-8")
     assert load_manifest(manifest).reviewers.root == root
     DecisionStore(out).latest("finding")
     without_enrolments(out)
@@ -177,7 +178,7 @@ def test_a_pinned_root_is_the_only_registry_accepted(two_rulings, tmp_path):
     key = tmp_path / "m.key"
     reviewers.enrol(out, "mallory", "M", ["signoff"], reviewers.keygen(key), key=key)
     assert reviewers.load(out).root != root  # ... under another root, which is what clients check the report for
-    manifest.write_text(original + f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    manifest.write_text(original + pin, encoding="utf-8")
     with pytest.raises(ValueError, match="but the pinned root is"):
         DecisionStore(out).latest("finding")
 

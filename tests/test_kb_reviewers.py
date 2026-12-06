@@ -397,8 +397,9 @@ def test_a_pack_root_pinned_in_pack_yaml_refuses_a_restarted_registry(kb_pack, t
     accepted, and cutting out its enrolments is noticed even with every other record removed too."""
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
-    root = reviewers.load(directory).root
-    (directory / reviewers.PACK_CONFIG).write_text(f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    registry = reviewers.load(directory)
+    root, pin = registry.root, f"reviewers:\n  root: '{registry.root}'\n  engagement: '{registry.engagement}'\n"
+    (directory / reviewers.PACK_CONFIG).write_text(pin, encoding="utf-8")
     proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
     for name in (proposals.DECISIONS, reviewers.FILE, reviewers.ANCHOR, proposals.OVERLAY):
         (directory / name).unlink()
@@ -409,7 +410,7 @@ def test_a_pack_root_pinned_in_pack_yaml_refuses_a_restarted_registry(kb_pack, t
         reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.keygen(key), key=key)
     (directory / reviewers.PACK_CONFIG).unlink()
     reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.public_key_of(key), key=key)
-    (directory / reviewers.PACK_CONFIG).write_text(f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    (directory / reviewers.PACK_CONFIG).write_text(pin, encoding="utf-8")
     with pytest.raises(ValueError, match="but the pinned root is"):
         proposals.load(directory)
 
