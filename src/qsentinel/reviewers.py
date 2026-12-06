@@ -720,6 +720,15 @@ def refresh(registry: Registry, signer: Signer) -> Signer:
     return Signer(current, signer.key, signer.engagement)
 
 
+def verify_signature(public_key: str, fields: dict, engagement: str) -> bool:
+    """Whether ``fields["sig"]`` is ``public_key``'s signature over ``fields`` for registry ``engagement``."""
+    try:
+        _public(public_key).verify(base64.b64decode(str(fields.get("sig")), validate=True), payload(fields, engagement))
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
 def payload(fields: dict, engagement: str) -> bytes:
     """The bytes a line's signature covers: every field but the signature, and the registry's id."""
     body = {k: v for k, v in fields.items() if k != "sig" and v is not None}

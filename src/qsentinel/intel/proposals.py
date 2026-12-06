@@ -262,9 +262,67 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
     if signer is not None:
         notes["released_by_reviewer"] = signer.reviewer.id
     dest = Path(dest)
+    algorithms = text.encode("utf-8")  # LF on every platform, like the packaged file
+    if signer is not None and registry is not None:  # the release itself goes on record, signed, in the pack's log
+        line = reviewers.write(directory, reviewers.PACK_LOG, registry, {
+            "event": "release", "version": version, "algorithms_sha256": hashlib.sha256(algorithms).hexdigest(),
+            "notes_sha256": _notes_digest(notes), "reviewer": signer.reviewer.id, "role": "knowledge",
+            "by": signer.reviewer.name, "at": notes["released_at"]}, signer)
+        notes["signed"] = {"pack": registry.engagement, "root": registry.root, "reviewer": signer.reviewer.id,
+                           "public_key": signer.reviewer.public_key,
+                           "fingerprint": reviewers.fingerprint(signer.reviewer.public_key), "line": line}
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "algorithms.yaml").write_bytes(text.encode("utf-8"))  # LF on every platform, like the packaged file
+    (dest / "algorithms.yaml").write_bytes(algorithms)
     (dest / RELEASE_NOTES).write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8")
+    return notes
+
+
+def _notes_digest(notes: dict) -> str:
+    """What a signed release binds of its notes: all of them but the signature block."""
+    text = json.dumps({k: v for k, v in notes.items() if k != "signed"}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def read_release(dest: Path, pack: Path | None = None) -> dict:
+    """A release's notes, after checking its signature where it carries one: the signed line must name this
+    version, this ``algorithms.yaml`` and these notes, and verify under the key it gives. Given the intel
+    ``pack`` it came from, the line must also be in that pack's (checked) log, signed by a reviewer enrolled
+    there with that key; and a pack that enrols reviewers accepts no unsigned release."""
+    dest = Path(dest)
+    notes = json.loads((dest / RELEASE_NOTES).read_text(encoding="utf-8"))
+    signed = notes.get("signed")
+    verified = reviewers.verify(pack, reviewers.PACK_LOG) if pack is not None else None
+    if signed is None:
+        if verified is not None and verified.registry is not None:
+            raise ValueError(f"{dest / RELEASE_NOTES} is not signed, but {pack} enrols reviewers: its releases are")
+        return notes
+    where = dest / RELEASE_NOTES
+    try:
+        line = dict(signed["line"])
+        public, engagement = str(signed["public_key"]), str(signed["pack"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"{where}: its signature block is malformed") from None
+    algorithms = hashlib.sha256((dest / "algorithms.yaml").read_bytes()).hexdigest()
+    problem = (
+        "it does not sign a release" if line.get("event") != "release" else
+        f"it signs version {line.get('version')}, not {notes.get('version')}" if line.get("version") != notes.get("version") else
+        "algorithms.yaml has changed since it was signed" if line.get("algorithms_sha256") != algorithms else
+        f"{RELEASE_NOTES} has changed since it was signed" if line.get("notes_sha256") != _notes_digest(notes) else
+        "the key's fingerprint is not the one given" if reviewers.fingerprint(public) != signed.get("fingerprint") else
+        "it was signed by another reviewer than it names" if line.get("reviewer") != signed.get("reviewer") else None)
+    if problem is None and not reviewers.verify_signature(public, line, engagement):
+        problem = "the signature does not match the key it gives"
+    if problem is None and verified is not None:
+        verified_log, enrolled = Path(pack or "") / DECISIONS, verified.registry
+        reviewer = enrolled.get(str(line.get("reviewer"))) if enrolled else None
+        if enrolled is None or enrolled.engagement != engagement:
+            problem = f"it was signed for another pack than {pack}"
+        elif reviewer is None or reviewer.public_key != public:
+            problem = f"it is not signed with a key enrolled in {pack}"
+        elif not any(json.loads(raw) == line for raw in verified.lines if raw.strip().startswith("{")):
+            problem = f"its line is not in {verified_log}"
+    if problem:
+        raise ValueError(f"{where}: the release signature does not hold ({problem})")
     return notes
 
 

@@ -195,6 +195,9 @@ def main() -> None:
     p.add_argument("--version", required=True, dest="kb_version", help="the new knowledge-base version, e.g. 2026.12.7")
     p.add_argument("-o", "--dest", type=Path, required=True,
                    help="directory to write algorithms.yaml and kb_release.json into")
+    p = intel_sub.add_parser("verify-release", help="check a knowledge-base release's signature")
+    p.add_argument("dest", type=Path, help="directory holding algorithms.yaml and kb_release.json")
+    p.add_argument("--pack", type=Path, help="the intel pack it was released from: its log must hold the signed line")
     for name in ("decide", "release"):
         intel_sub.choices[name].add_argument("--by", help="who is acting, where the pack enrols no reviewers")
         intel_sub.choices[name].add_argument("--as", dest="reviewer", metavar="ID",
@@ -294,7 +297,18 @@ def _dispatch(args) -> None:
               f"change(s): {args.dest / 'algorithms.yaml'}, notes in {args.dest / proposals.RELEASE_NOTES}")
         if notes["pending_not_included"]:
             print(f"{notes['pending_not_included']} proposal(s) still pending are not included")
+        if signed := notes.get("signed"):
+            print(f"signed by {signed['reviewer']} (key {signed['fingerprint']}) under root of trust {signed['root']}")
         print("install it by replacing src/qsentinel/knowledge/algorithms.yaml in a reviewed change")
+
+    elif args.command == "intel" and args.intel_command == "verify-release":
+        notes = proposals.read_release(args.dest, args.pack)
+        if signed := notes.get("signed"):
+            print(f"knowledge base {notes['version']}: signature holds; released by {signed['reviewer']} "
+                  f"(key {signed['fingerprint']}), pack root of trust {signed['root']}"
+                  + ("" if args.pack else " as the release states it; give --pack to check it against the pack"))
+        else:
+            print(f"knowledge base {notes['version']}: not signed (released where no reviewers are enrolled)")
 
     elif args.command == "intel":
         for source, status in intel.sync(args.out).items():
