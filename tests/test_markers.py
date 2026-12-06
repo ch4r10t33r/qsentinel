@@ -455,6 +455,15 @@ def test_marking_the_real_call_while_deleting_a_marked_example_is_still_marked(t
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (not really an example)"]
 
 
+def test_a_block_marker_that_moves_the_real_call_while_an_example_goes_is_still_marked(tmp_path):
+    """The -begin line moves the call off its old line, and the count is the same: only the new reason among
+    the marked matches shows the marker took the finding away."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}",
+                            f"# {M}-begin not really an example\n{CALL}\n# {M}-end\n\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (not really an example)"]
+
+
 def test_the_same_swap_with_the_examples_own_reason_is_still_marked(tmp_path):
     """Same reasons, same count: the marked matches look as before, but one now sits where the real call was."""
     changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{EXAMPLE}\n{EXAMPLE}")
