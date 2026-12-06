@@ -115,9 +115,24 @@ def _status(decision: dict | None, registry: reviewers.Registry | None) -> dict:
               "decided_at": decision["at"], "reason": decision["reason"], "applied": decision["applied"]}
     if registry is not None:  # how the decision is authenticated; the log check has refused anything else
         legacy = decision["_line"] <= registry.legacy.lines
+        digest = registry.legacy_changes.get(decision["id"]) if legacy else decision.get("change_sha256")
         status |= {"approval": "legacy" if legacy else "signed", "decided_by_reviewer": decision.get("reviewer"),
-                   "change_sha256": decision.get("change_sha256")}
+                   "change_sha256": digest}
     return status
+
+
+def legacy_changes(directory: Path, lines: list[str]) -> dict[str, str]:
+    """For each applied acceptance among ``lines`` (the decisions recorded before reviewers were enrolled), the
+    digest of the change accepted, as the pack's proposals hold it now. The first enrolment signs these, so the
+    change behind a legacy acceptance cannot be swapped afterwards, in the proposals and the overlay alike."""
+    path = Path(directory) / PROPOSALS
+    found = {p["id"]: p for p in json.loads(path.read_text(encoding="utf-8"))} if path.exists() else {}
+    digests = {}
+    for line in lines:
+        d = json.loads(line) if line.strip() else {}
+        if isinstance(d, dict) and d.get("accepted") and d.get("applied") and (p := found.get(d.get("id"))):
+            digests[str(d["id"])] = change_digest(p.get("change_type"), p.get("change"))
+    return digests
 
 
 def change_digest(change_type: object, change: object) -> str:
@@ -265,16 +280,20 @@ def _unverified(proposal: dict | None, entry: dict) -> str | None:
     """Why an overlay entry has no accepted decision behind it, or None: it must be one of the pack's proposals,
     accepted and applied, for exactly the change the overlay holds. Where the pack enrols reviewers the log itself
     has already been checked (every decision legacy-pinned or signed by an enrolled, unrevoked ``knowledge``
-    reviewer), and a signed acceptance must be for this change."""
+    reviewer), and an acceptance must be for this change: a signed one as its line says, a legacy one as the first
+    enrolment recorded it."""
     if proposal is None:
         return f"it is not among the pack's proposals ({PROPOSALS})"
     if proposal["status"] != "accepted" or not proposal["applied"]:
         return f"its recorded decision is not an applied acceptance (it is {proposal['status']})"
     if (entry.get("change_type"), entry.get("change")) != (proposal.get("change_type"), proposal.get("change")):
         return f"the change in {OVERLAY} is not the proposal that was accepted"
-    if proposal.get("approval") == "signed" and \
+    if "approval" in proposal and \
             proposal.get("change_sha256") != change_digest(entry.get("change_type"), entry.get("change")):
-        return f"the change in {OVERLAY} is not the one {proposal['decided_by_reviewer']} signed for"
+        if proposal["approval"] == "signed":
+            return f"the change in {OVERLAY} is not the one {proposal['decided_by_reviewer']} signed for"
+        return (f"the change in {OVERLAY} and {PROPOSALS} is not the one accepted before reviewers were enrolled, "
+                "as the first enrolment recorded it")
     return None
 
 

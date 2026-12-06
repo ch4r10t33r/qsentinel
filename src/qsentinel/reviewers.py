@@ -121,6 +121,9 @@ class Registry(BaseModel):
     log: Log = ENGAGEMENT_LOG  # the decision log it authenticates: an engagement's, or an intel pack's
     root: str  # fingerprint of the first reviewer's key, which signed the first enrolment: the root of trust
     reviewers: list[Reviewer] = []
+    # An intel pack's legacy acceptances: proposal id to the digest of the change accepted, as the first enrolment
+    # found it, so that a legacy acceptance's change cannot be rewritten afterwards.
+    legacy_changes: dict[str, str] = {}
 
     def get(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
@@ -238,7 +241,8 @@ def _replay(log: Log, path: Path, lines: list[str], parsed: list[dict], genesis:
     try:
         first = Reviewer.model_validate(genesis.get("enrol"))
         registry = Registry(engagement=str(genesis.get("engagement")), legacy=legacy, log=log,
-                            root=fingerprint(first.public_key), reviewers=[first])
+                            root=fingerprint(first.public_key), reviewers=[first],
+                            legacy_changes=genesis.get("legacy_changes") or {})
     except ValueError as exc:
         raise refuse(n, f"the first enrolment is malformed ({exc})") from None
     if genesis.get("log") != log or genesis.get("legacy") != legacy.model_dump():
@@ -558,6 +562,9 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
         fields = {"event": "genesis", "engagement": first.engagement, "log": log,
                   "legacy": Legacy(lines=len(lines), sha256=_digest(lines)).model_dump(), "enrol": entry,
                   "reviewer": new.id, "by": new.name, "at": _now()}
+        if log == PACK_LOG:
+            from qsentinel.intel.proposals import legacy_changes  # the pack module imports this one
+            fields["legacy_changes"] = legacy_changes(Path(out), lines)
         write(out, log, None, fields, first)
     else:
         if signer is None:

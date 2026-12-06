@@ -378,7 +378,8 @@ Once the pack enrols reviewers, `intel decide`, `decide … --intel` and `intel 
 line of `kb_decisions.jsonl` is signed as an engagement decision is: over the decision, the change it
 accepts, the role and the pack's own random id, so a line signed in an engagement or another pack is
 refused. Decisions recorded before the first enrolment are pinned as legacy, stay in force and cannot be
-edited. `intel release` includes a proposal only if its acceptance is legacy or signed by a reviewer holding
+edited; the first enrolment also signs the digest of each change a legacy decision accepted, so that change
+cannot be swapped afterwards in `kb_proposals.json` and `kb_overlay.yaml`. `intel release` includes a proposal only if its acceptance is legacy or signed by a reviewer holding
 `knowledge` (and not revoked when it was made), for exactly the change in `kb_overlay.yaml`; otherwise it
 names the proposal or log line and writes nothing. `kb_release.json` names each verified approver
 (`accepted_by`, `accepted_by_reviewer`, `approval`: `signed` or `legacy`) and the releasing reviewer.

@@ -17,6 +17,7 @@ from test_kb_release import BREAK, HQC, cli, next_version
 from helpers import enrol_reviewer, lead, revoke_reviewer
 from qsentinel import reviewers
 from qsentinel.intel import proposals
+from qsentinel.knowledge import load_kb
 
 
 @pytest.fixture
@@ -410,4 +411,55 @@ def test_a_pack_root_pinned_in_pack_yaml_refuses_a_restarted_registry(kb_pack, t
     reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.public_key_of(key), key=key)
     (directory / reviewers.PACK_CONFIG).write_text(f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
     with pytest.raises(ValueError, match="but the pinned root is"):
+        proposals.load(directory)
+
+
+def swap_change(directory, proposal_id, change):
+    """Rewrite an accepted proposal's change in both kb_proposals.json and kb_overlay.yaml, so they agree."""
+    found = json.loads((directory / proposals.PROPOSALS).read_text(encoding="utf-8"))
+    for p in found:
+        if p["id"] == proposal_id:
+            p["change"] = change
+    (directory / proposals.PROPOSALS).write_text(json.dumps(found), encoding="utf-8")
+    overlay = yaml.safe_load((directory / proposals.OVERLAY).read_text(encoding="utf-8"))
+    for e in overlay["applied"]:
+        if e["id"] == proposal_id:
+            e["change"] = change
+    (directory / proposals.OVERLAY).write_text(yaml.safe_dump(overlay), encoding="utf-8")
+
+
+def test_the_change_behind_a_legacy_acceptance_cannot_be_swapped_after_enrolment(kb_pack, tmp_path):
+    """A legacy acceptance is unsigned, so before this its change could be rewritten in the proposals and the
+    overlay together and released under the old reviewer's name (marking RSA quantum-safe, say). The first
+    enrolment signs each legacy acceptance's change digest; release and the overlay check it."""
+    directory, ids = kb_pack
+    proposals.decide(directory, ids[BREAK], True, "Old Reviewer", "CIRG verified")
+    me = enrol(directory, tmp_path)
+    genesis = json.loads(log(directory)[1])
+    accepted = next(p for p in proposals.load(directory) if p["id"] == ids[BREAK])
+    assert genesis["legacy_changes"] == {ids[BREAK]: proposals.change_digest(accepted["change_type"],
+                                                                             accepted["change"])}
+    swap_change(directory, ids[BREAK], {"algorithm": "RSA", "set": {"exposure": "resistant", "note": "quantum-safe"}})
+    dest = tmp_path / "release"
+    with pytest.raises(ValueError, match=f"proposal {ids[BREAK]} cannot be released: .*accepted before reviewers"):
+        proposals.release(directory, next_version(), dest, "", signer=me)
+    assert not dest.exists()
+    with pytest.raises(ValueError, match="accepted before reviewers were enrolled"):
+        proposals.with_overlay(load_kb(), directory)
+    swap_change(directory, ids[BREAK], accepted["change"])  # as accepted: released, as legacy
+    notes = proposals.release(directory, next_version(), dest, "", signer=me)
+    assert [(c["id"], c["approval"]) for c in notes["changes"]] == [(ids[BREAK], "legacy")]
+
+
+def test_the_recorded_legacy_digests_are_covered_by_the_first_enrolments_signature(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    proposals.decide(directory, ids[BREAK], True, "Old Reviewer", "CIRG verified")
+    enrol(directory, tmp_path)
+    lines = log(directory)
+    genesis = json.loads(lines[1])
+    genesis["legacy_changes"][ids[BREAK]] = "0" * 64
+    rewrite(directory, [lines[0], json.dumps(genesis, separators=(",", ":")), *lines[2:]])
+    for name in (reviewers.FILE, reviewers.ANCHOR):
+        (directory / name).unlink()
+    with pytest.raises(ValueError, match="line 2: the signature does not match lead's key"):
         proposals.load(directory)
