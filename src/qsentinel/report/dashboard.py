@@ -190,12 +190,12 @@ def _status(out: Path, latest_generated: str, pending: int) -> str:
             "the figures may change before the report is issued.</p>")
 
 
-def _changes(before: list[CryptoAsset], after: list[CryptoAsset], coverage, since: str) -> str:
+def _changes(before: list[CryptoAsset], after: list[CryptoAsset], coverage, since: str, before_coverage) -> str:
     """The same population as the priority chart, so a fix never shows as a new finding beside it.
 
     ``before`` includes findings still not re-examined from earlier assessments.
     """
-    found = history.changes(before, after, coverage)
+    found = history.changes(before, after, coverage, before_coverage)
     was = {a.id for a in before if _needs_work(a)}
     now = {a.id for a in after if _needs_work(a)}
     new = [c for c in found["new"] if c["id"] in now]
@@ -237,7 +237,7 @@ def render(out: Path) -> str:
                      f"{sum(g.values())} ({_breakdown(g)})" if g else 0]
                     for lab, r, c, g in zip(labels, readiness, counts, unseen, strict=True)])
     if len(loaded) > 1:
-        changes = _changes(loaded[-2][1] + carried[-2], assets, coverage, labels[-2])
+        changes = _changes(loaded[-2][1] + carried[-2], assets, coverage, labels[-2], loaded[-2][2])
     else:
         changes = "<p class='muted'>Only one assessment is recorded; change appears from the second.</p>"
     rubric = _table(["Milestone", "Activity", "Level (0-4)", "Basis"],

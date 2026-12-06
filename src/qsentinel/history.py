@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import warnings
+from collections import Counter
 from pathlib import Path
 
 from .collectors.source_code import NOT_FOR_SECURITY
@@ -184,14 +185,18 @@ def _file(location: str) -> str:
 
 
 def changes(before: list[CryptoAsset], after: list[CryptoAsset],
-            coverage: list[Coverage] | None) -> dict[str, list[dict]]:
+            coverage: list[Coverage] | None, before_coverage: list[Coverage] | None = None) -> dict[str, list[dict]]:
     """New, resolved, accepted, marked, not re-examined and re-rated findings between two assessments.
 
-    ``coverage`` is the later assessment's. A finding that is gone counts as resolved only if the
-    later assessment scanned every target it was seen on: a failed scan is not a fix. With no
-    coverage recorded, nothing that is gone can be called resolved. A finding that is gone because a
-    ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not resolved:
-    someone asserted it describes cryptography, and the change says so with their reason. One a person
+    ``coverage`` is the later assessment's, ``before_coverage`` the earlier one's. A finding that is gone
+    counts as resolved only if the later assessment scanned every target it was seen on: a failed scan is
+    not a fix. With no coverage recorded, nothing that is gone can be called resolved. A finding that is
+    gone because a ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not
+    resolved: someone asserted it describes cryptography, and the change says so with their reason. A
+    marker counts only if, in that file, it covers more matches with the same evidence than in the earlier
+    assessment, so deleting a real call beside an example that was already marked is resolved. Without the
+    earlier coverage (a snapshot from before it was kept), any covering marker counts: such a fix then shows
+    as marked, which understates progress but hides nothing. One a person
     accepted as a risk is "accepted": it is still there, so it is never called resolved. One whose acceptance
     was withdrawn or lapsed is "re-opened", not new: it was there all along. One that was accepted and is
     now gone is judged like any other gone finding, so a fix made while it was accepted shows as resolved.
@@ -218,10 +223,16 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     # adds a line above the code, which moves it.
     marks = {(c.system, o.target, _file(o.location), o.evidence): o.suppressed
              for c in coverage or [] for o in c.suppressed}
+    # A marker explains a gone finding only if it covers more such matches than before. A marked example
+    # already there before (say, a table of names further down the file) did not take the finding away:
+    # when the real call is deleted beside it, that is a fix.
+    now, earlier = (Counter((c.system, o.target, _file(o.location), o.evidence) for c in cov or [] for o in c.suppressed)
+                    for cov in (coverage, before_coverage))
 
     def marked_reason(a: CryptoAsset) -> str | None:
         return next((r for o in a.occurrences for evidence in o.evidence.split("; ")
-                     if (r := marks.get((a.system, o.target, _file(o.location), evidence)))), None)
+                     if (r := marks.get(key := (a.system, o.target, _file(o.location), evidence)))
+                     and (before_coverage is None or now[key] > earlier[key])), None)
 
     resolved, unexamined, marked, accepted_ = [], [], [], []
     gone = (old.keys() - new.keys()) | (accepted_before.keys() - present)
@@ -272,7 +283,8 @@ def compare(out: Path, frm: str | None = None, to: str | None = None) -> tuple[s
     if found.index(from_dir) >= found.index(to_dir):
         raise ValueError(f"--from {from_dir.name} must be an earlier assessment than --to {to_dir.name}")
     _, after, coverage = load(to_dir)
-    return from_dir.name, to_dir.name, changes(load(from_dir)[1], after, coverage)
+    _, before, before_coverage = load(from_dir)
+    return from_dir.name, to_dir.name, changes(before, after, coverage, before_coverage)
 
 
 def _before(out: Path, snapshot_dir: Path) -> Path:
