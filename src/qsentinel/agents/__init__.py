@@ -195,18 +195,6 @@ def unredacted_lines(text: str) -> int:
     return count
 
 
-class Logged:
-    """Wraps an LLM so calls made outside an agent function still reach the audit log."""
-
-    def __init__(self, llm: LLM, log: AgentLog, agent: str):
-        self.model, self._llm, self._log, self._agent = llm.model, llm, log, agent
-
-    def complete(self, system: str, prompt: str) -> str:
-        output = self._llm.complete(system, prompt)
-        self._log.record(self._agent, self.model, prompt, output)
-        return output
-
-
 NO_CACHE_ENV = "QSENTINEL_NO_AGENT_CACHE"  # set to bypass the cache and ask the model afresh
 
 
@@ -220,8 +208,7 @@ def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: st
     """
     key = hashlib.sha256(json.dumps([agent, llm.model, kb_version, system, prompt]).encode()).hexdigest()
     path = log.path.parent / "agent_cache" / f"{key}.json"
-    if not os.environ.get(NO_CACHE_ENV) and path.exists():
-        output = json.loads(path.read_text(encoding="utf-8"))["output"]
+    if not os.environ.get(NO_CACHE_ENV) and (output := _cached(path)) is not None:
         log.record(agent, llm.model, prompt, output, cached=True, refs=refs)
         return output
     output = llm.complete(system, prompt)
@@ -230,6 +217,28 @@ def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: st
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps({"agent": agent, "model": llm.model, "kb_version": kb_version, "output": output}), encoding="utf-8")
     return output
+
+
+def _cached(path: Path) -> str | None:
+    """A stored answer, or None. An entry that cannot be read (truncated by a crash, edited) is a miss,
+    so the model is asked again rather than the run failing or replaying something malformed."""
+    try:
+        output = json.loads(path.read_text(encoding="utf-8"))["output"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return output if isinstance(output, str) else None
+
+
+class Cached:
+    """Wraps an LLM so a collector's calls go through ``cached_complete``: logged, and reused while the
+    question is unchanged. The prompt is the whole input (for the code analyst, the file and the context
+    from other files), so editing either asks afresh."""
+
+    def __init__(self, llm: LLM, log: AgentLog, agent: str, usable: Callable[[str], bool] = bool):
+        self.model, self._llm, self._log, self._agent, self._usable = llm.model, llm, log, agent, usable
+
+    def complete(self, system: str, prompt: str) -> str:
+        return cached_complete(self._llm, self._log, self._agent, system, prompt, usable=self._usable)
 
 
 def parse_json_list(raw: str) -> list[dict]:

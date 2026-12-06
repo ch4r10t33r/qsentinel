@@ -623,7 +623,7 @@ and the collectors (the image has it).
 | Command | Where it runs | What it does |
 |---|---|---|
 | `run <manifest> -o <dir> [--intel <pack>] [--no-cache]` | Anywhere with access to the targets | `collect`, then `assess` |
-| `collect <manifest> -o <dir> [--ship]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
+| `collect <manifest> -o <dir> [--ship] [--no-cache]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
 | `assess <dir> [--intel <pack>] [--no-cache]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
@@ -634,6 +634,7 @@ and the collectors (the image has it).
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
 | `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
+| `--no-cache` | `run`, `collect`, `assess` | Ask the code analyst, triage and narrative agents afresh. Otherwise an answer is reused while every input to it is unchanged: agent, model, instructions, the whole prompt (for the code analyst the file and the context sent from other files) and, for triage and narrative, the knowledge-base version. Answers are kept in `<dir>/agent_cache/`, which never goes into a bundle; a failed call or an unusable reply is not kept |
 
 ### Review and sign-off
 
@@ -673,7 +674,7 @@ and the collectors (the image has it).
 | `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles: at least 32 bytes, e.g. from `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
-| `QSENTINEL_NO_AGENT_CACHE` | `assess`, `run` | Set to `1` to ask the triage and narrative agents afresh, like `--no-cache` |
+| `QSENTINEL_NO_AGENT_CACHE` | `collect`, `assess`, `run` | Set to `1` to ask the agents afresh, like `--no-cache` |
 
 ---
 

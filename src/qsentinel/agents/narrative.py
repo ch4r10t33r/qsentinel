@@ -12,13 +12,15 @@ that are not in it. Three short paragraphs: where the organisation stands, what 
 what to do next. Plain prose, no headings or bullet points."""
 
 
-def draft_summary(facts: dict, llm: LLM | None, log: AgentLog) -> tuple[str, bool]:
+def draft_summary(facts: dict, llm: LLM | None, log: AgentLog, kb_version: str = "") -> tuple[str, bool]:
     """Return (summary, ai_drafted)."""
     if llm is not None:
         prompt = json.dumps(facts)
         try:
-            # The facts are the whole input, so the summary is reused only while they are unchanged.
-            text = cached_complete(llm, log, "narrative", SYSTEM, prompt, usable=lambda t: bool(t.strip())).strip()
+            # The facts and the knowledge base that produced them are the whole input, so the summary is
+            # reused only while both are unchanged.
+            text = cached_complete(llm, log, "narrative", SYSTEM, prompt, kb_version,
+                                   usable=lambda t: bool(t.strip())).strip()
         except Exception:
             text = ""
         if text:

@@ -73,9 +73,11 @@ def main() -> None:
     p.add_argument("out", type=Path, help="engagement directory written by `collect`")
     for name in ("run", "assess"):
         sub.choices[name].add_argument("--intel", type=Path, help="intel pack directory from `intel sync`")
+    for name in ("collect", "run", "assess"):
         sub.choices[name].add_argument(
             "--no-cache", action="store_true",
-            help=f"ask the triage and narrative agents afresh instead of reusing earlier answers (or set {NO_CACHE_ENV})",
+            help=f"ask the agents (code analyst, triage, narrative) afresh instead of reusing earlier answers "
+                 f"(or set {NO_CACHE_ENV})",
         )
 
     p = sub.add_parser("review", help="list proposed targets and findings waiting for a person")
@@ -302,6 +304,8 @@ def _dispatch(args) -> None:
                 raise ValueError("--ship needs the upload URL in QSENTINEL_SHIP_URL")
             if (key := os.environ.get(KEY_ENV)) is not None and (problem := bundle.key_problem(key)):
                 raise ValueError(f"{KEY_ENV}: {problem}")
+        if args.no_cache:  # before collect, so `run --no-cache` asks the code analyst afresh too
+            os.environ[NO_CACHE_ENV] = "1"
         if args.command in ("collect", "run"):
             for c in pipeline.collect(args.manifest, args.out):
                 print(f"{c.system} / {c.collector} / {c.target}: "
@@ -312,8 +316,6 @@ def _dispatch(args) -> None:
             bundle.ship(packed, url, busy_wait=args.busy_wait)
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
-            if args.no_cache:
-                os.environ[NO_CACHE_ENV] = "1"
             print(f"report: {pipeline.assess(args.out, args.intel)}")
 
 
