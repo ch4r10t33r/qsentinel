@@ -123,12 +123,11 @@ Numbers are stable, because code and tests cite them.
       a bundled config. Bundle keys must be at least 32 bytes. The operator-facing detail is in the README,
       [qsentinel's own cryptography](../README.md#qsentinels-own-cryptography).
     - **13m. An accepted risk is a third ruling, neither a fix nor a false positive.** `decide ... accept`
-      needs a person and a reason; no agent may propose it. It covers the files the finding was seen in, and
-      lapses back to review if the finding appears in a new file. An accepted finding stays in the report's
-      Accepted risks section and the CBOM, but is left out of readiness, principal risks, the backlog and the
-      dashboard's open counts. `diff` shows it as accepted, and as re-opened if the acceptance lapses or is
-      withdrawn. Runtime items (13k) cannot be accepted. A qsentinel older than `accept` cannot read a run
-      directory whose inventory or history holds an accepted finding.
+      needs a person and a reason; no agent may propose it. A tolerated risk must stay visible without
+      dragging the readiness score, so it is reported apart, and it covers only the files it was seen in,
+      so new uses are ruled on afresh. Runtime items (13k) cannot be accepted. A qsentinel older than
+      `accept` cannot read a run directory that holds an accepted finding. What it does in the report is in
+      the [command reference](../README.md#review-and-sign-off).
 14. **Python.** The scanning tools, cloud SDKs and LLM SDKs are there, and consultants can read it. If a
     client needs a small static binary, only the collector needs rewriting, because the bundle is the contract.
 
@@ -143,7 +142,7 @@ Numbers are stable, because code and tests cite them.
 - Non-production code is recognised by path and dev-dependency flags only. `code_analyst` sees only
   same-repository definitions.
 - Dependencies are matched by name and version, with no call graph. Of 52 libraries in the knowledge base,
-  4 have no researched post-quantum version. npm, pnpm and Yarn monorepos are not split per workspace.
+  27 were researched and have no post-quantum version, and 4 are not yet researched. npm, pnpm and Yarn monorepos are not split per workspace.
 - The TLS probe tries only the groups it knows. The SSH collector lists what the server offers, not what each
   client negotiates, and reads host keys only from servers that offer elliptic-curve key exchange.
 - A hostname target with no declared `exposure` counts for neither hop, and a target cannot see both.

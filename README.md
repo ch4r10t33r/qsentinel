@@ -96,6 +96,7 @@ Follow [Assess a code repository](#assess-a-code-repository). Read
 | `observations.jsonl`, `coverage.json` | The raw evidence, and what each collector did and could not see |
 | `run.json` | Tool, knowledge-base and rubric versions, and hashes of the evidence and manifest, for audit |
 | `decisions.jsonl` | Reviewer rulings; kept across runs in the same directory |
+| `agent_log.jsonl` | Only with the LLM enabled: every model call, with its input and raw output |
 | `history/<run>/` | A copy of each assessment's `inventory.json`, `run.json` and `coverage.json`; an assessment identical to the last is not kept twice. `run.json` names the snapshot the report's change section compares against |
 
 ---
@@ -229,10 +230,7 @@ report through review to the exports.
    qsentinel cover runs/acme code_signing --by "A. Reviewer" --reason "Release signing reviewed with the build team"
    ```
 
-   `accept` needs a reason, and only a person can record it. An accepted finding stays in the report
-   under "Accepted risks" and in the CBOM, but is left out of readiness, principal risks, the backlog
-   and the dashboard's open counts. It covers only the files the finding is seen in now: if the finding
-   appears in another file, it goes back to review. TLS set up in code cannot be accepted.
+   What `accept` does, and what it covers, is in the [command reference](#review-and-sign-off).
 
 6. Apply the rulings, then issue the report:
 
@@ -310,7 +308,10 @@ signed bundle.
    The URL is a [qsentinel intake](#run-scheduled-collection-with-the-intake) (its first path segment
    is the `client_id`) or a pre-signed object-store URL. It must serve TLS 1.3. The intake accepts only
    hybrid ML-KEM key exchange, so the collector's Python needs OpenSSL 3.5 or later; the image has it.
-   Failed uploads are retried.
+   Only a busy intake (HTTP 503) is retried, up to five times. Any other failure, such as a refused
+   connection, a timeout, a TLS error or another HTTP error, ends the run with exit status 1, leaving the
+   evidence and `bundle.tar.gz` in the output directory. Under cron or a CronJob, watch for failed runs;
+   the next scheduled run collects and sends again.
 
 ### Analyse logs inside a client network
 
@@ -503,7 +504,8 @@ addresses.
    ```
 
    Without `CAPTURE_INTERFACE`, every compose command stops with an error rather than starting the
-   sensor on the wrong interface. The `sensor` service runs Zeek with host networking and the `NET_RAW`
+   sensor on the wrong interface. A `CAPTURE_INTERFACE` set in your shell overrides `.env`, so check the
+   first line of `docker compose logs sensor`: `qsentinel sensor: capturing on eth1`. The `sensor` service runs Zeek with host networking and the `NET_RAW`
    and `NET_ADMIN` capabilities. Zeek closes and renames its logs every hour. The `expire` service has
    no network and deletes closed logs older than `RETENTION_DAYS` (default 30), using
    [expire-logs.sh](deploy/sensor/expire-logs.sh).
@@ -632,7 +634,7 @@ and the collectors (the image has it).
 |---|---|
 | `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
 | `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding |
-| `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of readiness, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses until someone rules again |
+| `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
