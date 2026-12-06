@@ -20,6 +20,7 @@ from ..models import (
     Readiness,
     Usage,
 )
+from .scoring import TRAFFIC_COLLECTORS
 
 _RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
 
@@ -161,6 +162,8 @@ def build_inventory(observations: list[Observation], kb: KnowledgeBase) -> list[
             locations=sorted({o.location for o in obs}, key=_place),
             evidence=sorted({o.evidence for o in obs}),
             observation_count=sum(o.count for o in seen),
+            connections=sum(o.count for o in counted) if (counted := [o for o in obs if o.collector in TRAFFIC_COLLECTORS])
+            else None,
             occurrences=seen,
             llm_derived=all(o.origin == "llm" for o in obs),
             fix_route=_fix_route(obs),

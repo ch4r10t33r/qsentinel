@@ -148,8 +148,12 @@ Bump the version, update each affected `sources` entry, then update the pins in 
 Status: **judgment, not calibrated.** No real engagement's connection counts were available. The numbers
 below are bounded so that a wrong choice cannot do much harm; they still need fitting.
 
-A finding observed in use (high confidence, more than one connection) has its score multiplied by
-`1 + max_uplift x volume x share` (see `engine/scoring.py`):
+A finding with connection counts has its score multiplied by `1 + max_uplift x volume x share` (see
+`engine/scoring.py`). Connection counts come only from the log and sensor collectors (`TRAFFIC_COLLECTORS`:
+`zeek_logs`, `tls_access_logs`, `alb_logs`, the three cloud key-service logs and the SIEM collector).
+Probes, endpoint scans and code report places, not connections. A high-confidence finding seen more than once
+only by those keeps the weighting it had before share was introduced:
+`1 + max_uplift x log10(times seen) / log10(saturation)`.
 
 | Term | Default | Meaning |
 |---|---|---|
@@ -158,22 +162,24 @@ A finding observed in use (high confidence, more than one connection) has its sc
 | `saturation` | 1,000,000 connections | Where the volume term reaches 1. |
 | `share` | connections / all connections for the same system and usage | How much of what the system does this way is exposed. |
 
-The share counts every finding observed in use in the same system, for the same usage (key exchange,
-signature, encryption), production and test code apart. Post-quantum and resistant traffic counts too. A
+The share counts every finding with connection counts in the same system, for the same usage (key exchange,
+signature, encryption), production and test code apart. Post-quantum and resistant traffic counts too, and so
+does the traffic of findings a person accepted or dismissed. A
 share rather than a raw count is used because a count grows with the length of the log window, and a share
 does not.
 
 These properties hold whatever values a calibration chooses, and `tests/test_traffic_weighting.py` checks
 each one:
 
-- **No counts, no change.** A finding with no connection counts scores exactly as before (code,
-  dependencies, a single probe). The example engagement's scores and readiness are pinned to their values
-  before traffic share was introduced.
+- **No counts, no change.** An engagement with no connection counts scores exactly as it did at
+  `4951f9f`, before share was introduced. That covers code, dependencies, and probes that saw a finding
+  several times. `tests/data/no_counts` pins scores and readiness away from the 90/100 clamps, computed with
+  that code.
 - **Traffic only scales.** It is a multiplier, so a finding that scores 0 (resistant, post-quantum,
   dismissed, TLS set up in code) stays 0.
-- **Rulings stay out.** A finding a person dismissed or accepted is not weighted by traffic and takes no
-  share from the findings beside it. So accepting a risk neither raises nor lowers readiness, however busy
-  the finding is.
+- **A ruling moves only its own finding.** Accepted and dismissed findings keep their traffic in the share
+  of the findings beside them. So accepting or dismissing one finding never changes another's score. An
+  accepted finding gets no uplift itself, and readiness leaves it out, as before.
 - **Caps still apply.** Priority caps are applied after the multiplier. Traffic alone never makes quantum
   exposure critical.
 
@@ -186,8 +192,8 @@ sources:
 ```
 
 In a calibrated profile the `traffic` block needs a `sources` entry, and it is pinned like every other value
-(`tests/test_calibration.py`). Each finding's `traffic_share` is written to `inventory.json` so that the
-weighting can be checked against what reviewers ranked.
+(`tests/test_calibration.py`). Each finding's `connections` and `traffic_share` are written to `inventory.json`
+so that the weighting can be checked against what reviewers ranked.
 
 **Still to do (why #13 stays open):**
 

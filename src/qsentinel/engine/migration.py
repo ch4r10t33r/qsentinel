@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..manifest import KINDS, Manifest
+from ..manifest import KINDS, Manifest, protocol_family
 from ..models import CryptoAsset, DependencyStatus, FindingKind, Review
 
 # What a node's state means for the systems that depend on it.
@@ -27,9 +27,11 @@ BLOCKING = (BLOCKED, UNKNOWN)
 # Protocols with a standardised or widely deployed post-quantum key exchange. Anything else is unknown
 # until the manifest declares it. Signatures in these protocols still depend on certificates and keys,
 # which are separate findings with their own fix routes.
+# Keyed by protocol family (manifest.protocol_family), so every version a collector records maps to one node.
 PROTOCOLS = {
-    "TLS": "hybrid ML-KEM key exchange (X25519MLKEM768) is specified and shipped by major TLS libraries",
-    "SSH-2": "hybrid ML-KEM key exchange (mlkem768x25519-sha256) is shipped by OpenSSH 9.9 and later",
+    "TLS": "hybrid ML-KEM key exchange (X25519MLKEM768) is specified for TLS 1.3 and shipped by major TLS "
+           "libraries; endpoints on older versions move to TLS 1.3 to use it",
+    "SSH": "hybrid ML-KEM key exchange (mlkem768x25519-sha256) is shipped by OpenSSH 9.9 and later",
 }
 # Collectors that read a managed key service's audit log: the keys they show live in that service.
 KEY_SERVICES = {"cloudtrail_kms": "AWS KMS", "gcp_audit_logs": "Google Cloud KMS", "azure_activity_logs": "Azure Key Vault"}
@@ -79,8 +81,9 @@ def build(manifest: Manifest, dependencies: list[DependencyStatus], assets: list
         if a.non_production or (a.review is Review.FALSE_POSITIVE and a.decided_by):
             continue
         if a.protocol:
-            proto = f"protocol:{a.protocol}"
-            known = PROTOCOLS.get(a.protocol)
+            family = protocol_family(a.protocol)
+            proto = f"protocol:{family}"
+            known = PROTOCOLS.get(family)
             g.add(proto, UPGRADE if known else UNKNOWN,
                   known or "no post-quantum version of this protocol is known to qsentinel; declare it in the manifest")
             g.link(f"system:{a.system}", proto, f"finding {a.id}")

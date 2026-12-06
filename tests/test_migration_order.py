@@ -9,11 +9,13 @@ order the evidence arrived in, cycles included.
 
 import itertools
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from helpers import run, system
+from helpers import TODAY, run, system, write_manifest
+from qsentinel import pipeline
 from qsentinel.engine.migration import BLOCKED, UNKNOWN, UPGRADE, plan
 from qsentinel.manifest import Manifest
 from qsentinel.models import Confidence, CryptoAsset, DependencyStatus, Exposure, Package, Review, Usage
@@ -70,7 +72,7 @@ def test_evidence_supplies_library_protocol_key_service_and_vendor_edges():
     assert result["pay"]["upgrades"] == ["library:cryptography 1.0", "protocol:TLS"]
     # Test tooling and a dismissed finding hold nothing up.
     nodes = {n["id"] for n in plan(m, deps, assets)["nodes"]}
-    assert "library:testlib 1.0" not in nodes and "protocol:SSH-2" not in nodes
+    assert "library:testlib 1.0" not in nodes and "protocol:SSH" not in nodes
     assert {b["id"] for b in result["portal"]["blockers"]} == {"vendor:Example Hosting"}
 
 
@@ -163,3 +165,99 @@ def test_states_are_the_library_statuses_they_come_from():
                                                      dep("s", "c", "no_support")], [])["nodes"]}
     assert states == {"system:s": "ready", "library:a 1.0": UPGRADE, "library:b 1.0": UNKNOWN,
                       "library:c 1.0": BLOCKED}
+
+
+def tls_server(tmp_path, version):
+    """A local TLS server pinned to one protocol version, so tls_endpoint records what it records in the field."""
+    import datetime
+    import socket
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+    pem_key, pem_cert = tmp_path / f"{version.name}.key", tmp_path / f"{version.name}.pem"
+    pem_key.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    pem_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ctx.maximum_version = version
+    ctx.load_cert_chain(pem_cert, pem_key)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+
+    def loop():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:  # closed: the test is over
+                return
+            conn.settimeout(5)
+            try:
+                with ctx.wrap_socket(conn, server_side=True) as tls:
+                    tls.recv(1)
+            except (OSError, ssl.SSLError):
+                pass
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener, listener.getsockname()[1]
+
+
+def test_real_tls_scans_of_every_version_meet_in_one_protocol_node_a_declaration_covers(tmp_path):
+    """tls_endpoint records the negotiated version (TLSv1.2, TLSv1.3), not "TLS". Each version must not become an
+    unknown protocol blocking the system, and declaring protocol:TLS must govern every version scanned."""
+    import ssl
+
+    servers = [tls_server(tmp_path, v) for v in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3)]
+    targets = [{"collector": "tls_endpoint", "target": f"127.0.0.1:{port}", "options": {"probe_groups": False}}
+               for _, port in servers]
+
+    def assess(name, **extra):
+        out = tmp_path / name
+        manifest = write_manifest(tmp_path / f"m-{name}", [{"name": "portal", "criticality": 3, "targets": targets}],
+                                  scope_paths=(), **extra)
+        text = manifest.read_text(encoding="utf-8")
+        manifest.write_text(text.replace("scope:\n", "scope:\n  hosts: [127.0.0.1]\n", 1), encoding="utf-8")
+        coverage = pipeline.collect(manifest, out)
+        assert all(c.ok for c in coverage), [c.error for c in coverage]
+        pipeline.assess(out, today=TODAY)
+        return out
+
+    try:
+        out = assess("plain")
+        seen = {a["protocol"] for a in json.loads((out / "inventory.json").read_text(encoding="utf-8"))}
+        assert {"TLSv1.2", "TLSv1.3"} <= seen  # real collector output, as the field produces it
+        migration = json.loads((out / "run.json").read_text(encoding="utf-8"))["migration"]
+        assert [n["id"] for n in migration["nodes"] if n["kind"] == "protocol"] == ["protocol:TLS"]
+        assert by_system(migration)["portal"]["blockers"] == []
+        assert by_system(migration)["portal"]["upgrades"] == ["protocol:TLS"]
+
+        # A declaration written against one version still governs the protocol, every version included.
+        declared = assess("declared", components=[{"id": "protocol:TLSv1.3", "ready": False, "note": "middleboxes"}])
+        migration = json.loads((declared / "run.json").read_text(encoding="utf-8"))["migration"]
+        assert [b["id"] for b in by_system(migration)["portal"]["blockers"]] == ["protocol:TLS"]
+    finally:
+        for listener, _ in servers:
+            listener.close()
+
+
+def test_the_example_engagement_tls_system_is_blocked_only_by_its_vendor():
+    """The example's customer-portal is scanned with tls_endpoint, which records TLSv1.x; its only blocker must
+    be its vendor, not one unknown protocol per version."""
+    import yaml
+    example = Path(__file__).parent.parent / "examples" / "engagement.yaml"
+    m = Manifest.model_validate(yaml.safe_load(example.read_text(encoding="utf-8")))
+    assets = [finding("customer-portal", protocol=v, method="tls_endpoint") for v in ("TLSv1.2", "TLSv1.3", "SSLv3")]
+    portal = by_system(plan(m, [], assets))["customer-portal"]
+    assert [b["id"] for b in portal["blockers"]] == ["vendor:Example Hosting Ltd"]
+    assert portal["upgrades"] == ["protocol:TLS"]

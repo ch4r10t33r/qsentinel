@@ -3,11 +3,13 @@
 The weighting is a judgment, not yet calibrated on engagement data, so these tests pin the properties that
 must hold whatever numbers a calibration settles on: traffic only ever scales a score that exposure already
 gives, it is bounded, it is measured as a share of what the system does (so a longer log window does not raise
-it), and an engagement with no connection counts scores exactly as it did before traffic was used at all.
+it), a ruling on one finding never moves another's score, and an engagement with no connection counts scores
+exactly as it did before traffic share existed.
 """
 
 import json
-import socket
+import math
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,9 +20,9 @@ from qsentinel import pipeline
 from qsentinel.engine.scoring import PREVALENCE_CEILING, PREVALENCE_MAX, readiness_score, score, traffic_shares
 from qsentinel.knowledge import Profile, Traffic, load_profile
 from qsentinel.manifest import Manifest
-from qsentinel.models import Confidence, CryptoAsset, Exposure, Review, Usage
+from qsentinel.models import Confidence, CryptoAsset, Exposure, Observation, Review, Usage
 
-ROOT = Path(__file__).parent.parent
+DATA = Path(__file__).parent / "data"
 
 
 def manifest(*names, criticality=1):
@@ -29,11 +31,13 @@ def manifest(*names, criticality=1):
 
 
 def seen(system, algorithm="X25519", count=1, exposure=Exposure.VULNERABLE, usage=Usage.KEY_EXCHANGE,
-         confidence=Confidence.HIGH, **extra):
+         confidence=Confidence.HIGH, counted=True, **extra):
+    """A finding seen ``count`` times; ``counted`` means those are connections from a log, not probe sightings."""
     return CryptoAsset(
         id=f"{system}-{algorithm}-{usage.value}-{count}", system=system, algorithm=algorithm, usage=usage,
-        exposure=exposure, confidence=confidence, discovery_methods=["zeek_logs"], locations=["ssl.log"],
-        evidence=[algorithm], observation_count=count, **extra,
+        exposure=exposure, confidence=confidence, discovery_methods=["zeek_logs" if counted else "tls_endpoint"],
+        locations=["ssl.log"], evidence=[algorithm], observation_count=count,
+        connections=count if counted else None, **extra,
     )
 
 
@@ -76,44 +80,65 @@ def test_signature_traffic_does_not_dilute_a_key_exchange_share():
     assert kex.traffic_share == sig.traffic_share == 1.0
 
 
-def test_a_dismissed_finding_has_no_traffic_and_takes_no_share():
-    """A false positive's connections are not real traffic of that kind: they must neither score nor dilute
-    the real finding beside it."""
-    real = seen("s", count=1000)
-    false = seen("s", "P-256", count=1000, review=Review.FALSE_POSITIVE, decided_by="Asha Rao")
-    scored([real, false], "s")
-    assert false.risk_score == 0 and false.traffic_share is None
-    assert real.traffic_share == 1.0
+@pytest.mark.parametrize("ruling", [Review.ACCEPTED, Review.FALSE_POSITIVE])
+def test_a_ruling_on_one_finding_never_moves_another_findings_score(ruling):
+    """Accepting or dismissing B is a decision about B. A's score must be what it was while B was open,
+    so readiness changes only by B leaving it, as it always did."""
+    def pair(rule_b):
+        a, b = seen("pay", count=10_000), seen("pay", "P-256", count=10_000)
+        if rule_b:
+            b.review, b.decided_by = ruling, "Asha Rao"
+        return scored([a, b], "pay")
+
+    (open_a, _), (a, b) = pair(False), pair(True)
+    assert a.risk_score == open_a.risk_score and a.traffic_share == 0.5
+    assert readiness_score([a, b], manifest("pay")) == readiness_score([a], manifest("pay"))
 
 
 def test_traffic_cannot_make_a_zero_score_or_an_accepted_risk_count():
     """Traffic scales exposure; it is never a reason on its own. A resistant algorithm carrying all the traffic
-    stays at 0, and an accepted risk stays out of readiness however busy it is."""
+    stays at 0, a dismissed one stays at 0, and an accepted risk gets no uplift and stays out of readiness."""
     resistant = seen("s", "AES-256", count=10**9, usage=Usage.ENCRYPTION, exposure=Exposure.RESISTANT)
-    scored([resistant], "s")
-    assert resistant.risk_score == 0
-
-    open_ = seen("s", count=10)
-    quiet = scored([open_], "s")
-    without = readiness_score(quiet, manifest("s"))
+    dismissed = seen("s", "P-384", count=10**9, review=Review.FALSE_POSITIVE, decided_by="Asha Rao")
     busy_accepted = seen("s", "P-256", count=10**9, review=Review.ACCEPTED, decided_by="Asha Rao")
-    both = scored([seen("s", count=10), busy_accepted], "s")
-    assert busy_accepted.risk_score > 0  # the accepted finding keeps its score, as accepted risks do...
-    assert readiness_score(both, manifest("s")) == without  # ...but no amount of traffic moves readiness
-    assert busy_accepted.traffic_share is None  # it takes no share from the open finding beside it
-    assert busy_accepted.risk_score == scored([seen("s", "P-256", review=Review.ACCEPTED, decided_by="A")], "s")[0].risk_score
+    scored([resistant, dismissed, busy_accepted], "s")
+    assert resistant.risk_score == dismissed.risk_score == 0
+    quiet_accepted = scored([seen("s", "P-256", review=Review.ACCEPTED, decided_by="A")], "s")[0]
+    assert busy_accepted.risk_score == quiet_accepted.risk_score > 0  # keeps its score, gains nothing from traffic
+    assert readiness_score([busy_accepted], manifest("s")) is None
 
 
-def test_absent_counts_leave_the_score_exactly_as_it_was():
-    """Static findings (code, dependencies) and a single probe carry no traffic. Their scores must not move,
-    whatever traffic other findings in the same system carry."""
-    in_code = seen("s", count=50, confidence=Confidence.MEDIUM)
-    probe = seen("s", "P-384", count=1)
-    loud = seen("s", "P-256", count=10**6)
-    scored([in_code, probe, loud], "s")
-    alone_code, alone_probe = scored([seen("s", count=50, confidence=Confidence.MEDIUM), seen("s", "P-384")], "s")
-    assert (in_code.risk_score, probe.risk_score) == (alone_code.risk_score, alone_probe.risk_score)
-    assert in_code.traffic_share is None
+def test_probe_sightings_are_not_traffic_and_keep_the_weighting_from_before_share():
+    """Three probes that each saw a finding once are three sightings, not three connections of a busy service.
+    Without connection counts the score must be exactly what it was before share existed, whatever traffic
+    other findings in the same system carry."""
+    probe = seen("s", "RSA", count=3, usage=Usage.SIGNATURE, counted=False)
+    other = seen("s", "ECDSA", count=3, usage=Usage.SIGNATURE, counted=False)
+    loud = seen("s", "P-256", count=10**6, usage=Usage.SIGNATURE)
+    scored([probe, other, loud], "s")
+    alone = scored([seen("s", "RSA", count=1, usage=Usage.SIGNATURE, counted=False)], "s")[0].risk_score
+    assert probe.risk_score == round(min(100.0, alone * (1 + PREVALENCE_MAX * math.log10(3) / 6)), 1)
+    assert probe.risk_score == 56.7  # origin/main 4951f9f scores this finding 56.7
+    assert probe.traffic_share is None and other.risk_score == probe.risk_score
+    in_code = seen("s", count=50, confidence=Confidence.MEDIUM, counted=False)
+    assert scored([in_code], "s")[0].risk_score == scored([seen("s", confidence=Confidence.MEDIUM, counted=False)],
+                                                          "s")[0].risk_score
+
+
+def test_connections_are_counted_only_from_traffic_collectors():
+    """The inventory, not the test, decides what is traffic: probe and code sightings never become connections."""
+    from qsentinel.engine.inventory import build_inventory
+    from qsentinel.knowledge import load_kb
+
+    def ob(collector, count, target):
+        return Observation(collector=collector, system="s", target=target, location=f"{target} (x)",
+                           algorithm_raw="X25519", usage=Usage.KEY_EXCHANGE, protocol="TLSv1.3",
+                           confidence=Confidence.HIGH, count=count)
+    [probed] = build_inventory([ob("tls_endpoint", 1, "a:443"), ob("tls_endpoint", 1, "b:443")], load_kb())
+    [logged] = build_inventory([ob("tls_endpoint", 1, "a:443"), ob("zeek_logs", 500, "conn"),
+                                ob("alb_logs", 20, "alb")], load_kb())
+    assert (probed.observation_count, probed.connections) == (2, None)
+    assert (logged.observation_count, logged.connections) == (521, 520)
 
 
 def test_the_uplift_is_bounded_and_a_profile_cannot_raise_it_past_the_ceiling():
@@ -131,31 +156,35 @@ def test_the_uplift_is_bounded_and_a_profile_cannot_raise_it_past_the_ceiling():
         min(100, round(base * (1 + PREVALENCE_CEILING), 1))
 
 
-def test_shares_are_computed_per_system_and_test_code_apart():
-    shares = traffic_shares([seen("a", count=30), seen("a", "P-256", count=10), seen("b", count=5),
-                             seen("a", "P-384", count=60, non_production=True)])
+def test_shares_are_computed_per_system_and_test_code_apart_rulings_included():
+    shares = traffic_shares([seen("a", count=30), seen("a", "P-256", count=10, review=Review.ACCEPTED, decided_by="R"),
+                             seen("b", count=5), seen("a", "P-384", count=60, non_production=True),
+                             seen("a", "RSA", count=99, counted=False)])
     assert shares == {"a-X25519-key_exchange-30": 0.75, "a-P-256-key_exchange-10": 0.25,
                       "b-X25519-key_exchange-5": 1.0, "a-P-384-key_exchange-60": 1.0}
 
 
-# Scores of the example engagement as computed before traffic share existed (main at 4951f9f). The example has
-# no connection counts, so any change here means the new weighting moved an engagement it must not touch.
-EXAMPLE_READINESS = 23
-EXAMPLE_SCORES = {
-    "012b9f07c309": [90.0, "high"], "09f9c2aaedc7": [90.0, "high"], "0bdbacda8812": [54.0, "medium"],
-    "179169de32e6": [90.0, "medium"], "41ad118fbfcb": [100.0, "medium"], "66e9b84623a6": [100.0, "high"],
-    "7eaa5c0eb347": [90.0, "high"], "8425cd54e423": [90.0, "high"], "ab1324a95795": [90.0, "medium"],
-    "dedf2cad1d8c": [100.0, "medium"], "e67c8a3d1fe3": [100.0, "high"], "e6bf92588a87": [0.0, "low"],
-    "edfa080270fc": [0.0, "low"], "f756c4f9d37f": [90.0, "high"],
-}
+# tests/data/no_counts: high-confidence findings seen two to four times by probes (no connection counts), in
+# systems scored away from the 90/100 clamps, assessed with the code at origin/main 4951f9f. An engagement
+# without connection counts must score exactly as it did there.
+MAIN_READINESS = 44
+MAIN_SCORES = {"291b3a5522ae": [62.5, "high"], "2947714c7451": [62.5, "high"], "857e5e42c5f3": [62.0, "high"],
+               "888255471e91": [62.7, "high"], "ed423ca44c04": [39.6, "medium"]}
 
 
-def test_the_example_engagement_scores_exactly_as_before(tmp_path, monkeypatch):
-    monkeypatch.chdir(ROOT)  # the example names its paths relative to the repository
-    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError("no network")))
+def test_an_engagement_without_connection_counts_scores_exactly_as_on_main(tmp_path):
     out = tmp_path / "out"
-    pipeline.collect(Path("examples/engagement.yaml"), out)
+    shutil.copytree(DATA / "no_counts", out)
     pipeline.assess(out, today=TODAY)
     inventory = json.loads((out / "inventory.json").read_text(encoding="utf-8"))
-    assert {a["id"]: [a["risk_score"], a["priority"]] for a in inventory} == EXAMPLE_SCORES
-    assert json.loads((out / "run.json").read_text(encoding="utf-8"))["readiness_score"] == EXAMPLE_READINESS
+    assert {a["id"]: [a["risk_score"], a["priority"]] for a in inventory} == MAIN_SCORES
+    assert all(a["connections"] is None for a in inventory)
+    assert json.loads((out / "run.json").read_text(encoding="utf-8"))["readiness_score"] == MAIN_READINESS
+
+
+def test_volume_comes_from_connections_not_from_sightings_beside_them():
+    """A finding seen by a thousand code or probe sightings and in ten logged connections is a quiet service."""
+    mixed = seen("s", count=10)
+    mixed.observation_count = 10_000
+    ten = scored([seen("t", count=10)], "t")[0]
+    assert scored([mixed], "s")[0].risk_score == ten.risk_score
