@@ -1,0 +1,147 @@
+{
+ "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.KeyVault/vaults?api-version=2023-07-01": {
+  "value": [],
+  "nextLink": "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.KeyVault/vaults?api-version=2023-07-01&$skiptoken=p2"
+ },
+ "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.KeyVault/vaults?api-version=2023-07-01&$skiptoken=p2": {
+  "value": [
+   {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-pay",
+    "name": "kv-pay",
+    "type": "Microsoft.KeyVault/vaults",
+    "location": "westeurope",
+    "properties": {
+     "vaultUri": "https://kv-pay.vault.azure.net/",
+     "sku": {
+      "family": "A",
+      "name": "premium"
+     }
+    }
+   }
+  ]
+ },
+ "https://kv-pay.vault.azure.net/keys?api-version=7.4": {
+  "value": [
+   {
+    "kid": "https://kv-pay.vault.azure.net/keys/signing",
+    "attributes": {
+     "enabled": true
+    }
+   },
+   {
+    "kid": "https://kv-pay.vault.azure.net/keys/wrap",
+    "attributes": {
+     "enabled": true
+    }
+   }
+  ],
+  "nextLink": "https://kv-pay.vault.azure.net/keys?api-version=7.4&$skiptoken=k2"
+ },
+ "https://kv-pay.vault.azure.net/keys?api-version=7.4&$skiptoken=k2": {
+  "value": [
+   {
+    "kid": "https://kv-pay.vault.azure.net/keys/ec",
+    "attributes": {
+     "enabled": true
+    }
+   }
+  ],
+  "nextLink": null
+ },
+ "https://kv-pay.vault.azure.net/keys/signing?api-version=7.4": {
+  "key": {
+   "kid": "https://kv-pay.vault.azure.net/keys/signing/v1",
+   "kty": "RSA-HSM",
+   "key_ops": [
+    "sign",
+    "verify"
+   ],
+   "n": "ypbn3FHz2N9-Hdb5XkozKj5DEgQNL0JetNBCXS7cgT_o46GXw50mYYnetZv71kYexJHAdJeCuMoL7BGDpo7CUzO1jvG_-wWqOqdJJvAnTnst9a-dWKSFE5An0QjNeyUOvfEZNFCaPsWN0N2qamt8Wuxv7J-ejIzAD565fYSCYGuPLrB7QiGYbO1zalC2o32pBHXUeQoiqwnlso76P7mmuB7NtKj6NmbIOhzoRw_b6RYgc2u3afK3vbsoDX1YUcwKHcTr_lS7WX7KQcBYTmXue_Mz7Q2fIMwI-HmsbN5VN9u1kG8sni6Zzo8b3fkv0_Q_mao7dl3RCJQPeNZBuEoOQBYtFXYYLHpg-ylw7HqOHnLWzzbO1Q9JNGlQUtTZPr0qCvXcC1ogzXekdoT2z6UXXh-0cYrtd-liQ6kwrxV9-RLvvO9N7H7nzt9GZQvBxMWIlWK-9ArKJqDOZoD_Nl2gC9pR7bPKVtHEBYHgy3-FDzmnFug9z1k2KBZ0Y--mLKeT",
+   "e": "AQAB"
+  }
+ },
+ "https://kv-pay.vault.azure.net/keys/wrap?api-version=7.4": {
+  "key": {
+   "kid": "https://kv-pay.vault.azure.net/keys/wrap/v1",
+   "kty": "RSA",
+   "key_ops": [
+    "wrapKey",
+    "unwrapKey"
+   ],
+   "n": "sGItZIcWMUtcCw5FIPTu6SsjJXo6ntI5O-EZjNvob2ophGoD2jd2t6nqHKEOqXQkZRPquz48pdq5qer8roK3gWqFxpijan7nIFE_hrjq8ItKt3-4LU2-BCDLeNpESXnf2cHAxyyjGtFOtNvnK-25QpggRxp35VXqRtKqRlon5PVN4bRz0z6ighnouBjnXRjysera_QVy-55rfJABW_XbaCRAYCiws5R4kT2HEvfSlKKJZghanjgFVV3_32iyOX9jIQGD1kOf8ga5Hef989p_Dx2MuzENFaWWF4-b1KVcX_Pr2G4prjWkMb_Owj6yqMXFx9tFVhvvjNuKJgijOj69cQ",
+   "e": "AQAB"
+  }
+ },
+ "https://kv-pay.vault.azure.net/keys/ec?api-version=7.4": {
+  "key": {
+   "kid": "https://kv-pay.vault.azure.net/keys/ec/v1",
+   "kty": "EC",
+   "crv": "P-256",
+   "key_ops": [
+    "sign",
+    "verify"
+   ],
+   "x": "gGBSYLAnwn7O9dqDbuDxk4h-XkxBuN5sM4QoQBmEXow",
+   "y": "4PyvYPKht-RqpZXJiESdE-u0hbuYE9bt_WcDaeThjgQ"
+  }
+ },
+ "https://kv-pay.vault.azure.net/certificates?api-version=7.4": {
+  "value": [
+   {
+    "id": "https://kv-pay.vault.azure.net/certificates/web"
+   }
+  ]
+ },
+ "https://kv-pay.vault.azure.net/certificates/web?api-version=7.4": {
+  "id": "https://kv-pay.vault.azure.net/certificates/web/v1",
+  "cer": "MIICJzCCAa6gAwIBAgIUePwEchBz1FtCePO6RAqb4GBqOwUwCgYIKoZIzj0EAwMwIjEgMB4GA1UEAwwXRXhhbXBsZSBJbnRlcm1lZGlhdGUgQ0EwHhcNMjYwMTAxMDAwMDAwWhcNMzUxMjMwMDAwMDAwWjAbMRkwFwYDVQQDDBBzaG9wLmV4YW1wbGUuY29tMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtTj17ZjKzvuCO/stOuZYkdUx1Sf91zAyugZ9ePUoNL9DSyjaD/dwXyCBa+jGjsQ4F3khNPvRqceYEVAQJWrMT0+UQQkPHyFPIQV+P+xXaDPDdkczO6iYJM1oOrN8CVc7zXvVfq9R90sX1SPUpcDQjtGVupHQdACKYXke44gDGwworsLLTFH2urtMpIwvOkUSY9y1X10rSSvX2ZKhRW6ewAa/znhwJ0+GAZgp+tZTe3GyRt4pKgZO4k8k27W3C6KVOqJuRDIv87+80z0J7GIoxy9rEWEH+ltKlo+oREl1ga0kyTfypOlFyhb4NWsjiF/CcUgc8mb8q8c1Diu+OBBXAQIDAQABMAoGCCqGSM49BAMDA2cAMGQCMH+JXDIcqICbJncWnsuaFPIwEIfcahi6vPEWT3h5CtXAh5ycRLCQJb9KL8hWnTqd+QIwMqvWP+Xg8eO8khwF+p4kM31Qw3qnQ2Rg1jaT2l4xldRCDIcrLwcHPijYsR8u3Fuj",
+  "policy": {
+   "key_props": {
+    "kty": "RSA",
+    "key_size": 2048
+   }
+  }
+ },
+ "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Network/applicationGateways?api-version=2023-09-01": {
+  "value": [
+   {
+    "name": "gw-legacy",
+    "properties": {
+     "sslPolicy": {
+      "policyType": "Predefined",
+      "policyName": "AppGwSslPolicy20150501"
+     }
+    }
+   },
+   {
+    "name": "gw-modern",
+    "properties": {
+     "sslPolicy": {
+      "policyType": "CustomV2",
+      "minProtocolVersion": "TLSv1_2",
+      "cipherSuites": [
+       "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+       "TLS_AES_256_GCM_SHA384"
+      ]
+     }
+    }
+   },
+   {
+    "name": "gw-default",
+    "properties": {}
+   }
+  ]
+ },
+ "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Network/applicationGatewayAvailableSslOptions/default/predefinedPolicies/AppGwSslPolicy20150501?api-version=2023-09-01": {
+  "name": "AppGwSslPolicy20150501",
+  "properties": {
+   "minProtocolVersion": "TLSv1_0",
+   "cipherSuites": [
+    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+    "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_RSA_WITH_3DES_EDE_CBC_SHA"
+   ]
+  }
+ }
+}

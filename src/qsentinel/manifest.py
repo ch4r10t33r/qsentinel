@@ -64,10 +64,13 @@ class Scope(BaseModel):
 
     hosts: list[str] = []
     paths: list[str] = []
+    cloud: list[str] = []  # cloud accounts, as the inventory collectors name them: aws:<region>, gcp:<project>
 
     def allows(self, kind: str, target: str) -> bool:
         if kind == "host":
             return target.rsplit(":", 1)[0] in self.hosts
+        if kind == "cloud":
+            return target in self.cloud
         path = Path(target).resolve()
         roots = [Path(p).resolve() for p in self.paths]
         return any(path == root or root in path.parents for root in roots)

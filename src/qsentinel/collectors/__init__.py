@@ -17,7 +17,7 @@ REGISTRY: dict[str, type[Collector]] = {}
 
 class Collector(ABC):
     name: ClassVar[str]
-    kind: ClassVar[str]  # "host" or "path": which scope allow-list applies
+    kind: ClassVar[str]  # "host", "path" or "cloud": which scope allow-list applies
     needs_llm: ClassVar[bool] = False
     fix_route: ClassVar[FixRoute] = FixRoute.UNKNOWN  # for observations that do not set their own
     # Reads source files: two such collectors at one file:line saw the same call, not two connections.
@@ -57,6 +57,7 @@ def register(cls: type[Collector]) -> type[Collector]:
 from . import (  # noqa: E402,F401  (built-in collectors)
     alb_logs,
     azure_activity_logs,
+    cloud_inventory,
     cloudtrail_kms,
     code_analyst,
     dependencies,

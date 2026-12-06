@@ -129,7 +129,7 @@ report through review to the exports.
 - A checkout of the repository.
 - Optionally, Semgrep 1.188.0 (the version CI tests with) for the `semgrep` collector:
   `pipx install semgrep==1.188.0`. Without it, that target is reported as not scanned. The container
-  image does not include it.
+  image includes it (`--build-arg SEMGREP_VERSION=""` leaves it out).
 
 **Steps**
 
@@ -152,8 +152,8 @@ report through review to the exports.
          - {collector: dependencies, target: /src/acme-api}
    ```
 
-   `source_code` reads code and configuration. `semgrep` parses calls in Python, Java, Go and
-   JavaScript/TypeScript. `dependencies` reads lockfiles, manifests and SBOMs. A call that both code
+   `source_code` reads code and configuration. `semgrep` parses calls in Python, Java, Go,
+   JavaScript/TypeScript, C#, PHP and Rust, and libsodium calls in C. `dependencies` reads lockfiles, manifests and SBOMs. A call that both code
    collectors report counts once. To add Socket's supply-chain alerts, export a full scan with
    `socket scan view <scan-id> --json --stream > socket-scan.ndjson`, put the file under `scope.paths`,
    and add `{collector: socket_report, target: <file>}`. qsentinel never calls Socket itself.
@@ -504,9 +504,12 @@ appears in the target.
 2. **What the probes send.** `tls_endpoint` makes one normal handshake to read the certificate and the
    negotiated suite. It accepts any certificate, because the goal is an inventory, not a trust decision.
    On TLS 1.3 it then sends its own ClientHellos, with no key shares, to learn which groups the server
-   picks and accepts. `ssh_endpoint` reads the server's algorithm list. For each host-key type, one more
-   connection sends a throwaway key to read the host key before authentication. It never logs in.
-   `options: {probe_groups: false}` skips the TLS 1.3 probes.
+   picks and accepts. It also enumerates, with hand-built ClientHellos, every suite the server accepts at
+   TLS 1.0, 1.1, 1.2 and 1.3, the TLS 1.2 ECDHE groups, and the certificate chain the server sends (one
+   handshake per accepted suite or group). `ssh_endpoint` reads the server's algorithm list. For each
+   host-key type, one more connection sends a throwaway key to read the host key before authentication.
+   It never logs in. `options: {probe_groups: false}` skips the TLS 1.3 group probes, and
+   `options: {enumerate: false}` the suite enumeration.
 
 3. **Read the key-exchange results**, shown as locations in the report's appendix:
 
@@ -794,9 +797,9 @@ Each system:
 | `source_code` | Directory | Cryptographic API calls (Python, JavaScript/TypeScript, Go, Java, C#, PHP, Rust, libsodium, WebCrypto), hashes, HMACs and ciphers, JWT algorithms, KMS key specs, sshd/nginx/Apache/OpenSSL/Caddy/Envoy settings, legacy TLS versions, TLS set up with Python's `ssl` or a server's certificate settings (uvicorn, Flask, and gunicorn in a `*gunicorn*.py` configuration file), with its role and any curve named with `set_ecdh_curve` (or groups left to an `OPENSSL_CONF` file the code sets before its first TLS context, at low confidence), listed to confirm at run time because the linked TLS library decides what it negotiates, certificates and public keys in PEM form wherever they appear (parsed), and private keys (header only). Reads the `<script>` blocks of `.vue` and `.svelte` components as JavaScript or TypeScript, at the file's own line numbers (template, markup and style are not read); the code cells of Jupyter notebooks as Python (not markdown, raw cells or outputs; a notebook whose kernel is another language, or that is not valid notebook JSON, is listed as NOT READ), located as `analysis.ipynb:57 (cell 3, line 2)`: line 57 of the `.ipynb` file, where that source line is stored, so an editor and the CBOM point at it, then the cell (counting every cell) and the line within it; Cython (`.pyx`, `.pxd`, `.pxi`) as Python; and Groovy (`.groovy`, `.gvy`) in the Java family's syntax. Suffixes are matched in any case (`App.PY`) | No |
 | `dependencies` | Directory | Every package and runtime declared in lockfiles (npm, pnpm, Yarn, Bun `bun.lock` and, with `bun` installed, `bun.lockb`, uv, Poetry, Pipenv, Go, Cargo, Bundler, Composer, NuGet), manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `pom.xml`, Gradle, `.csproj`), runtime pins (`engines`, `.nvmrc`, `.python-version`, `.tool-versions`, `go.mod`, Dockerfile `FROM`) and CycloneDX or SPDX SBOMs, each with the line declaring it | No |
 | `socket_report` | A Socket full-scan export file | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation). The file may have any name: the CBOM places the lockfiles it names beside it, since whether a target is a file is recorded when it is collected (a run from before that guesses by a `.json`, `.jsonl` or `.ndjson` suffix) | No: reads a file the client exports |
-| `semgrep` | Directory | Cryptographic calls in Python, Java, Go and JavaScript/TypeScript, parsed rather than pattern-matched, and TLS set up in code: Python `ssl` contexts and server settings, Go `tls.Config` (`MinVersion`, `CurvePreferences`), `tls.Listen`, `tls.Dial` and an HTTP transport's `TLSClientConfig`, Node `tls.createServer`, `https.createServer`, `tls.connect` and `minVersion`, and Java `SSLContext.getInstance`, each with a TLS 1.0/1.1 floor reported as a defect and named curves as that key exchange: comments do not match, and key sizes held in variables or constants are read; a size the code does not state as a number or curve name is reported as unknown. Needs Semgrep installed (`pipx install semgrep`, or `options.semgrep: <path>`; tested with 1.188.0, which CI pins); without it the target is reported as not scanned. Files over 1 MB, and files Semgrep does not read (it skips `.mts` and `.cts`, and a suffix in upper case such as `App.PY`), are counted in the limitations as not scanned. Run beside `source_code`, which reads configuration, certificates and JWT settings, and alone reads `.vue` and `.svelte` components, notebooks, Cython and Groovy; a call both report at the same place counts once | No |
+| `semgrep` | Directory | Cryptographic calls in Python, Java, Go, JavaScript/TypeScript, C# (.NET), PHP (OpenSSL, hash, sodium) and Rust (rsa, ring, RustCrypto, dalek), and libsodium in C, PHP, PyNaCl and libsodium-wrappers, parsed rather than pattern-matched, and TLS set up in code: Python `ssl` contexts and server settings, Go `tls.Config` (`MinVersion`, `CurvePreferences`), `tls.Listen`, `tls.Dial` and an HTTP transport's `TLSClientConfig`, Node `tls.createServer`, `https.createServer`, `tls.connect` and `minVersion`, and Java `SSLContext.getInstance`, each with a TLS 1.0/1.1 floor reported as a defect and named curves as that key exchange: comments do not match, and key sizes held in variables or constants are read; a size the code does not state as a number or curve name is reported as unknown. Needs Semgrep installed (`pipx install semgrep`, or `options.semgrep: <path>`; tested with 1.188.0, which CI pins); without it the target is reported as not scanned. Files over 1 MB, and files Semgrep does not read (it skips `.mts` and `.cts`, and a suffix in upper case such as `App.PY`), are counted in the limitations as not scanned. Run beside `source_code`, which reads configuration, certificates and JWT settings, and alone reads `.vue` and `.svelte` components, notebooks, Cython and Groovy; a call both report at the same place counts once | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, found by the LLM and held for review | No |
-| `tls_endpoint` | `host:port` | Certificate and suite from one handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
+| `tls_endpoint` | `host:port` | Every suite accepted at TLS 1.0 to 1.3, the TLS 1.2 ECDHE groups, and the certificate chain as sent; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
 | `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its version; never authenticates | Yes |
 | `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, weighted by connections | No: reads existing sensor logs |
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used | No |
@@ -804,6 +807,9 @@ Each system:
 | `cloudtrail_kms` | Directory of AWS CloudTrail logs | Which KMS keys sign, encrypt or agree keys, with which algorithms | No |
 | `azure_activity_logs` | Directory of Azure Key Vault `AuditEvent` resource logs | The same for Key Vault keys: key type, size and curve, and how often each key signs or encrypts | No |
 | `gcp_audit_logs` | Directory of Google Cloud Audit Logs for Cloud KMS | The same for Cloud KMS keys, including post-quantum ones (ML-DSA, SLH-DSA, ML-KEM) | No |
+| `aws_inventory` | `aws:<region>`, listed under `scope.cloud` | Every KMS key (spec, size), ACM certificate, and ELBv2 HTTPS/TLS listener policy; read-only, boto3's default credentials (`pip install 'qsentinel[aws]'`) | Yes: AWS API calls |
+| `azure_inventory` | `azure:<subscription id>`, under `scope.cloud` | Key Vault keys and certificates, Application Gateway SSL policies; DefaultAzureCredential (`[azure]`) | Yes: Azure API calls |
+| `gcp_inventory` | `gcp:<project id>`, under `scope.cloud` | Cloud KMS key versions, Certificate Manager and Compute certificates, SSL policies and proxies left on the default policy; application default credentials (`[gcp]`) | Yes: Google API calls |
 
 ### Collector options
 
