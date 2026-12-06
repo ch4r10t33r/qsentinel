@@ -557,14 +557,22 @@ def test_csharp_php_rust_and_libsodium_calls_are_read_with_their_sizes(tmp_path)
 
 @needs_semgrep
 def test_a_semgrep_run_counts_as_examining_application_code(tmp_path):
-    """Run alone, Semgrep must not leave the application code area reported as never examined."""
+    """Run alone, Semgrep must not leave the application code area reported as never examined, nor as fully
+    examined: configuration, certificates and keys are left to source_code. Beside source_code it is full."""
     root = tmp_path / "repo"
     root.mkdir()
     (root / "a.py").write_text("import hashlib\nhashlib.md5(b'x')\n", encoding="utf-8")
     _, _, out = run(tmp_path, [system(targets=[{"collector": "semgrep", "target": str(root),
                                                 "options": {"semgrep": BINARY}}])], scope_paths=[root])
-    areas = {a["id"]: a["status"] for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
-    assert areas["application_code"] == "covered"
+    areas = {a["id"]: a for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
+    assert areas["application_code"]["status"] == "covered"
+    assert "Partly: semgrep parses code calls only" in areas["application_code"]["detail"]
+    _, _, out = run(tmp_path / "both", [system(targets=[{"collector": "semgrep", "target": str(root),
+                                                         "options": {"semgrep": BINARY}},
+                                                        {"collector": "source_code", "target": str(root)}])],
+                    scope_paths=[root])
+    areas = {a["id"]: a for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
+    assert "Partly" not in areas["application_code"]["detail"]
 
 
 
@@ -574,3 +582,21 @@ def test_a_skipped_file_in_a_new_language_is_reported_not_scanned(tmp_path, suff
     """Coverage must know these languages too, or a file Semgrep skipped would pass for scanned and clean."""
     _, _, limitations = _scan(tmp_path, {f"big{suffix}": "//" + "x" * MAX_BYTES + "\n"})
     assert any(lim.startswith("NOT SCANNED: 1 file(s)") for lim in limitations)
+
+
+
+@needs_semgrep
+def test_dotnet_keys_made_with_platform_defaults_or_cng_classes_are_found(tmp_path):
+    """ECDsa.Create() and new RSACng(2048) are the common .NET forms; missing them leaves a C# service's keys out of
+    the inventory. A size the code does not state is unknown: the default differs by platform."""
+    code = ("using System.Security.Cryptography;\nclass B {\n  void M() {\n    var a = ECDsa.Create();\n"
+            "    var b = ECDiffieHellman.Create();\n    var c = new RSACng(2048);\n    var d = new ECDsaCng(256);\n"
+            "    var e = new DSACryptoServiceProvider();\n    var f = new ECDiffieHellmanCng();\n    var g = RSA.Create();\n"
+            "    var h = new ECDiffieHellmanCng(ECCurve.NamedCurves.nistP384);\n  }\n}\n")
+    found, _, _ = _scan(tmp_path, {"B.cs": code})
+    assert found == {
+        ("B.cs:4", "ECDSA", "signature", None), ("B.cs:5", "ECDH", "key_exchange", None),
+        ("B.cs:6", "RSA", "unknown", 2048), ("B.cs:7", "ECDSA", "signature", 256),
+        ("B.cs:8", "DSA", "signature", None), ("B.cs:9", "ECDH", "key_exchange", None),
+        ("B.cs:10", "RSA", "unknown", None), ("B.cs:11", "ECDH", "key_exchange", 384),
+    }

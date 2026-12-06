@@ -108,7 +108,7 @@ class Scope(BaseModel):
 
     hosts: list[str] = []
     paths: list[str] = []
-    cloud: list[str] = []  # cloud accounts, as the inventory collectors name them: aws:<region>, gcp:<project>
+    cloud: list[str] = []  # cloud accounts, as the inventory collectors name them: aws:<account id>/<region>, gcp:<project>
 
     def allows(self, kind: str, target: str) -> bool:
         if kind == "host":

@@ -18,6 +18,7 @@ import ipaddress
 import os
 import socket
 import struct
+import time
 from dataclasses import dataclass, field
 
 from .tls_probe import _SIGNATURE_ALGORITHMS, ProbeError, _recv_exact, probe
@@ -56,13 +57,21 @@ _HANDSHAKE, _ALERT = 0x16, 0x15
 _SERVER_HELLO, _CERTIFICATE, _SERVER_HELLO_DONE = 2, 11, 14
 _MAX_FLIGHT = 256 * 1024  # bound what is read before the Certificate message
 _MAX_RECORD = 16_384 + 2048
+_MAX_RECORDS = 64  # empty records add no bytes: bound their number too
 
 
 @dataclass
 class ScanResult:
     suites: dict[str, list[str]] = field(default_factory=dict)  # protocol version -> accepted suite names
     tls12_groups: list[int] = field(default_factory=list)
-    chain: list[bytes] = field(default_factory=list)  # DER, leaf first, as the server sent it over TLS 1.2
+    # One chain (DER, leaf first, as sent over TLS 1.2) per authentication type among the accepted suites: a
+    # server with an RSA and an ECDSA certificate sends each only with its own suites.
+    chains: dict[str, list[bytes]] = field(default_factory=dict)
+
+
+def authentication(suite: str) -> str:
+    """The certificate type a TLS 1.2 suite needs: TLS_ECDHE_ECDSA_... -> ECDSA, TLS_DHE_DSS_... -> DSS, else RSA."""
+    return "ECDSA" if "_ECDSA_" in suite else "DSS" if "_DSS_" in suite else "RSA"
 
 
 def _u16(n: int) -> bytes:
@@ -117,11 +126,19 @@ def _certificates(body: bytes) -> list[bytes]:
 
 def legacy_handshake(host: str, port: int, hello: bytes, timeout: float) -> LegacyReply | None:
     """Send ``hello`` and read the server's flight up to its Certificate (or ServerHelloDone). None when the
-    server refuses: an alert, or the connection closed before any ServerHello."""
+    server refuses: an alert, or the connection closed before any ServerHello. ``timeout`` bounds the whole
+    exchange, not only each read, so a server trickling records cannot hold the collector."""
+    deadline = time.monotonic() + timeout
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.sendall(hello)
-        buffer, read, reply = b"", 0, None
+        buffer, read, records, reply = b"", 0, 0, None
         while read < _MAX_FLIGHT:
+            records += 1
+            if records > _MAX_RECORDS:
+                raise ProbeError("too many records before the server's Certificate")
+            if (left := deadline - time.monotonic()) <= 0:
+                raise ProbeError("server took too long to send its Certificate")
+            sock.settimeout(left)
             try:
                 header = _recv_exact(sock, 5)
             except ProbeError:
@@ -155,10 +172,10 @@ def legacy_handshake(host: str, port: int, hello: bytes, timeout: float) -> Lega
         raise ProbeError("server flight too long")
 
 
-def legacy_suites(host: str, port: int, version: int, timeout: float) -> tuple[list[int], list[bytes]]:
-    """Every suite in ``SUITES`` the server accepts at ``version``, in the order it chose them, and the chain
-    it sent with the first."""
-    remaining, accepted, chain = list(SUITES), [], list[bytes]()
+def legacy_suites(host: str, port: int, version: int, timeout: float) -> tuple[list[int], dict[str, list[bytes]]]:
+    """Every suite in ``SUITES`` the server accepts at ``version``, in the order it chose them, and the chain it
+    sent with the first suite of each authentication type."""
+    remaining, accepted, chains = list(SUITES), [], dict[str, list[bytes]]()
     while remaining:
         reply = legacy_handshake(host, port, legacy_hello(host, version, remaining, ALL_GROUPS), timeout)
         if reply is None or reply.version != version:
@@ -167,8 +184,9 @@ def legacy_suites(host: str, port: int, version: int, timeout: float) -> tuple[l
             raise ProbeError(f"server chose suite 0x{reply.suite:04x}, which was not offered")
         accepted.append(reply.suite)
         remaining.remove(reply.suite)
-        chain = chain or reply.chain
-    return accepted, chain
+        if reply.chain:
+            chains.setdefault(authentication(SUITES[reply.suite]), reply.chain)
+    return accepted, chains
 
 
 def tls12_groups(host: str, port: int, ecdhe_suites: list[int], timeout: float) -> list[int]:
@@ -198,11 +216,11 @@ def scan(host: str, port: int, timeout: float, tls13: bool) -> ScanResult:
     out = ScanResult()
     if tls13:
         out.suites["TLSv1.3"] = [TLS13_SUITES[s] for s in tls13_suites(host, port, timeout)]
-    for version, label in reversed(VERSIONS.items()):  # the chain from the newest version that answers
-        accepted, chain = legacy_suites(host, port, version, timeout)
+    for version, label in reversed(VERSIONS.items()):  # the chains from the newest version that answers
+        accepted, chains = legacy_suites(host, port, version, timeout)
         if accepted:
             out.suites[label] = [SUITES[s] for s in accepted]
-            out.chain = out.chain or chain
+            out.chains = chains | out.chains
             if version == 0x0303 and (ecdhe := [s for s in accepted if "_ECDHE_" in SUITES[s]]):
                 out.tls12_groups = tls12_groups(host, port, ecdhe, timeout)
     return out

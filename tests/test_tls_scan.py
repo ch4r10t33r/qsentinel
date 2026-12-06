@@ -7,6 +7,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 
 import pytest
 from cryptography import x509
@@ -50,11 +51,28 @@ def chain_files(tmp_path_factory):
     return chain, key
 
 
+@pytest.fixture(scope="module")
+def ecdsa_files(tmp_path_factory):
+    """A self-signed ECDSA P-256 certificate, to serve beside the RSA one."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    folder = tmp_path_factory.mktemp("ecdsa")
+    chain, key_file = folder / "chain.pem", folder / "key.pem"
+    chain.write_bytes(_cert("localhost", key, "localhost", key, ca=False).public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return chain, key_file
+
+
 @contextlib.contextmanager
-def tls_server(chain_files, *, ciphers=None, curve=None, minimum=None, maximum=None):
+def tls_server(chain_files, *, ciphers=None, curve=None, minimum=None, maximum=None, also=None,
+               server_order=False):
     """A local TLS server that completes or refuses as many handshakes as it is sent, until the test ends."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(*chain_files)
+    if also:
+        ctx.load_cert_chain(*also)
+    if server_order:
+        ctx.options |= ssl.OP_CIPHER_SERVER_PREFERENCE
     if ciphers:
         ctx.set_ciphers(ciphers)
     if curve:
@@ -65,20 +83,24 @@ def tls_server(chain_files, *, ciphers=None, curve=None, minimum=None, maximum=N
         ctx.maximum_version = maximum
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
-    listener.listen(16)
+    listener.listen(64)
     listener.settimeout(0.2)
     stop = threading.Event()
 
+    def handle(conn):
+        with conn, contextlib.suppress(OSError):
+            conn.settimeout(2)
+            with ctx.wrap_socket(conn, server_side=True):
+                pass
+
     def loop():
+        # One thread per connection, so a slow handshake never fills the backlog (a refused connect is a reset).
         while not stop.is_set():
             try:
                 conn, _ = listener.accept()
             except OSError:
                 continue
-            with conn, contextlib.suppress(OSError):
-                conn.settimeout(2)
-                with ctx.wrap_socket(conn, server_side=True):
-                    pass
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
@@ -127,7 +149,7 @@ def test_the_chain_is_read_past_the_leaf_and_the_unsent_root_is_not_invented(cha
     assert not any("Only the leaf" in n for n in limitations)
     # Read from the TLS 1.2 handshake itself, so it does not depend on Python 3.13's get_unverified_chain.
     with tls_server(chain_files, maximum=ssl.TLSVersion.TLSv1_2) as port:
-        sent = scan("127.0.0.1", port, 2, tls13=False).chain
+        sent = scan("127.0.0.1", port, 2, tls13=False).chains["RSA"]
     assert [x509.load_der_x509_certificate(c).subject.rfc4514_string() for c in sent] == [
         "CN=localhost", "CN=Test Intermediate"]
 
@@ -224,10 +246,80 @@ def test_a_suite_the_scan_did_not_offer_is_an_error_not_a_finding():
 
 def test_a_server_answering_at_a_lower_version_does_not_count_as_speaking_the_offered_one():
     port = serve_once(server_hello(0x002F, version=0x0302))
-    assert legacy_suites("127.0.0.1", port, 0x0303, 2) == ([], [])
+    assert legacy_suites("127.0.0.1", port, 0x0303, 2) == ([], {})
 
 
 def test_an_rc4_suite_is_reported_as_rc4_not_as_its_suite_name():
     """The enumeration offers RC4 suites so that a server still accepting them is found; the knowledge base
     must recognise what it found."""
     assert ("RC4", Usage.ENCRYPTION) in [(a, u) for a, u, _ in suite_findings("TLS_RSA_WITH_RC4_128_SHA", "TLSv1.2")]
+
+
+def test_a_server_with_an_rsa_and_an_ecdsa_certificate_has_both_inspected(chain_files, ecdsa_files):
+    """Each certificate goes out only with its own suites. Reading one chain would drop the other key, which
+    clients that offer only that suite type are authenticated with."""
+    ciphers = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256"
+    with tls_server(chain_files, also=ecdsa_files, ciphers=ciphers, maximum=ssl.TLSVersion.TLSv1_2,
+                    server_order=True) as port:
+        found, _ = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    leaves = sorted((o.algorithm_raw, o.key_bits) for o in found if o.location.endswith("(certificate key)"))
+    assert leaves == [("ECDSA", 256), ("RSA", 2048)]
+
+
+def test_a_server_trickling_empty_records_cannot_hold_the_scan():
+    """Empty records add no bytes, so only a deadline and a record cap end the read."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def trickle():
+        conn, _ = listener.accept()
+        with conn, contextlib.suppress(OSError):
+            conn.recv(65536)
+            while not stop.is_set():
+                conn.sendall(b"\x16\x03\x03\x00\x00")
+                time.sleep(0.01)
+
+    thread = threading.Thread(target=trickle, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(ProbeError):
+            legacy_handshake("127.0.0.1", listener.getsockname()[1],
+                             legacy_hello(None, 0x0303, [0x002F], [0x0017]), timeout=5)
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+    assert time.monotonic() - started < 3  # the record cap ends it well inside the timeout
+
+
+def test_the_deadline_covers_the_whole_exchange_not_each_read():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def slow():
+        conn, _ = listener.accept()
+        with conn, contextlib.suppress(OSError):
+            conn.recv(65536)
+            for _ in range(4):  # under the record cap, each well inside the per-read timeout
+                if stop.wait(0.2):
+                    return
+                conn.sendall(b"\x16\x03\x03\x00\x00")
+            stop.wait(10)  # then stall: the last read gets only what is left of the timeout
+
+    thread = threading.Thread(target=slow, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises((ProbeError, OSError)):  # out of time, between reads or during one
+            legacy_handshake("127.0.0.1", listener.getsockname()[1],
+                             legacy_hello(None, 0x0303, [0x002F], [0x0017]), timeout=1)
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+    assert time.monotonic() - started < 1.5

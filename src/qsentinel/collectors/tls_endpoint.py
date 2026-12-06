@@ -55,17 +55,25 @@ class TLSEndpointCollector(Collector):
                 scanned = scan(host, port, timeout, tls13)
             except (OSError, ProbeError) as exc:
                 limitations.append(f"Suite enumeration failed ({exc}); only the negotiated suite is recorded.")
-        full_chain = scanned.chain if scanned and scanned.chain else sent
-        for depth, cert_der in enumerate(full_chain or [der]):
-            cert = x509.load_der_x509_certificate(cert_der)
-            place = "" if depth == 0 else f"chain certificate {depth} ({cert.subject.rfc4514_string()}) "
-            for algorithm, bits, what in certificate_findings(cert):
-                out.append(obs(
-                    algorithm, Usage.SIGNATURE, place + what, key_bits=bits, fix_route=FixRoute.CERTIFICATE_REISSUE,
-                    evidence=cert.signature_algorithm_oid._name if what == "issuer signature" else cipher,
-                ))
+        # The real handshake's chain first, then the one the scan saw for each authentication type (an RSA and an
+        # ECDSA certificate on one server); a certificate in more than one is inspected once.
+        scanned_chains = list(scanned.chains.values()) if scanned else []
+        seen: set[bytes] = set()
+        for chain in [sent or [der], *scanned_chains]:
+            for depth, cert_der in enumerate(chain):
+                if cert_der in seen:
+                    continue
+                seen.add(cert_der)
+                cert = x509.load_der_x509_certificate(cert_der)
+                place = "" if depth == 0 else f"chain certificate {depth} ({cert.subject.rfc4514_string()}) "
+                for algorithm, bits, what in certificate_findings(cert):
+                    out.append(obs(
+                        algorithm, Usage.SIGNATURE, place + what, key_bits=bits,
+                        fix_route=FixRoute.CERTIFICATE_REISSUE,
+                        evidence=cert.signature_algorithm_oid._name if what == "issuer signature" else cipher,
+                    ))
         limitations.append("The chain is inspected as the server sent it; a root it leaves out is not seen."
-                           if full_chain else "Only the leaf certificate is inspected, not the full chain.")
+                           if sent or scanned_chains else "Only the leaf certificate is inspected, not the full chain.")
 
         if tls13 and options.get("probe_groups", True):
             found, note = self._key_exchange(host, port, timeout, obs)

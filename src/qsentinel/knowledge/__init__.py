@@ -142,6 +142,9 @@ class CoverageArea(BaseModel):
     name: str
     includes: str
     covered_by: list[str] = []  # collectors whose successful run counts as covering the area
+    # Collectors in covered_by that examine only part of the area, with what they leave out. An area examined
+    # by these alone is reported with that said, so a partial look never reads as a full one.
+    partly: dict[str, str] = {}
     # Examined separately for internet-facing and internal hops: one external scan says nothing inside.
     split_by_exposure: bool = False
     # The protocol it is about, by prefix of an observation's protocol ("TLS", "SSH"). A collector whose results
