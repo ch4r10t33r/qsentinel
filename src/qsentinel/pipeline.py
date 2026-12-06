@@ -30,14 +30,18 @@ from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import accepted, dismissed, readiness_score, score
 from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
-from .manifest import Manifest, Target, load_manifest
+from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
 from .report.cbom import to_cbom
 from .report.markdown import render
 
 
 def make_llm(manifest: Manifest) -> LLM | None:
-    c = manifest.llm
+    return llm_from(manifest.llm)
+
+
+def llm_from(c: LLMConfig) -> LLM | None:
+    """The model an ``llm`` configuration names, or None when it is not enabled."""
     return AnthropicLLM(c.model, c.provider, c.region, c.project_id) if c.enabled else None
 
 

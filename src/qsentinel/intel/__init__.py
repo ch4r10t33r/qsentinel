@@ -20,6 +20,8 @@ from urllib.parse import urljoin
 import yaml
 from defusedxml import ElementTree
 
+from ..agents import LLM, AgentLog
+from ..agents.feed_triage import judge
 from ..models import IntelItem
 
 # Terms that mean post-quantum on their own, and terms that only support it (lattices and
@@ -100,9 +102,41 @@ def _text(node, *names: str) -> str:
     return ""
 
 
+def _entries(xml_text: str, source: str) -> list[IntelItem]:
+    """Every item of an RSS or Atom feed, not yet classified."""
+    items = []
+    for node in ElementTree.fromstring(xml_text).iter():
+        if node.tag.rsplit("}", 1)[-1] not in ("item", "entry"):
+            continue
+        summary = html.unescape(_TAG.sub(" ", html.unescape(_text(node, "description", "summary", "content"))))
+        items.append(IntelItem(
+            source=source, title=_text(node, "title"), url=_text(node, "link", "id"),
+            published=_text(node, "pubDate", "updated", "published", "date"), summary=" ".join(summary.split())[:500],
+        ))
+    return items
+
+
+def _by_rules(item: IntelItem) -> IntelItem:
+    category, score = classify(item.title, item.summary)
+    return item.model_copy(update={"category": category, "relevance": score, "classified_by": "rules"})
+
+
+def _relevant(item: IntelItem, min_score: float, drop_administrative: bool) -> bool:
+    """Whether a classified item is kept. Items on other fields that borrow the words (``off_topic``) never are, nor
+    housekeeping when ``drop_administrative`` is set. The rules' score must reach ``min_score``; the model's
+    category says itself whether an item is related, and its relevance only ranks."""
+    if not item.url or item.category == "off_topic" or (drop_administrative and item.category == "administrative"):
+        return False
+    return item.category != "unrelated" if item.classified_by == "model" else item.relevance >= min_score
+
+
+def _best_first(items: list[IntelItem]) -> list[IntelItem]:
+    return sorted(items, key=lambda i: -i.relevance)  # stable: equal scores keep the feed's order
+
+
 def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administrative: bool = False,
                max_items: int | None = None) -> list[IntelItem]:
-    """Parse RSS or Atom, classify each item and keep the relevant ones, best first.
+    """Parse RSS or Atom, classify each item by the rules and keep the relevant ones, best first.
 
     The default ``min_score`` keeps an item with a post-quantum term anywhere; supporting terms
     alone never pass. A research feed sets 3: the title must name a post-quantum term, or a
@@ -110,24 +144,8 @@ def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administra
     the words (``off_topic``) are never kept, nor housekeeping when ``drop_administrative`` is set.
     ``max_items`` keeps only the highest ranked, so one noisy feed cannot flood the analyst.
     """
-    items = []
-    for node in ElementTree.fromstring(xml_text).iter():
-        if node.tag.rsplit("}", 1)[-1] not in ("item", "entry"):
-            continue
-        title = _text(node, "title")
-        summary = html.unescape(_TAG.sub(" ", html.unescape(_text(node, "description", "summary", "content"))))
-        summary = " ".join(summary.split())[:500]
-        url = _text(node, "link", "id")
-        category, score = classify(title, summary)
-        if category == "off_topic" or (drop_administrative and category == "administrative"):
-            continue
-        if url and score >= min_score:
-            items.append(IntelItem(
-                source=source, title=title, url=url,
-                published=_text(node, "pubDate", "updated", "published", "date"), summary=summary,
-                category=category, relevance=score,
-            ))
-    items.sort(key=lambda i: -i.relevance)  # stable: equal scores keep the feed's order
+    items = _best_first([i for i in map(_by_rules, _entries(xml_text, source))
+                         if _relevant(i, min_score, drop_administrative)])
     return items[:max_items] if max_items is not None else items
 
 
@@ -174,13 +192,28 @@ def parse_links(html_text: str, source: str, base_url: str, link_pattern: str) -
     return list(items.values())
 
 
-def _fetch(src: dict) -> list[IntelItem]:
-    request = urllib.request.Request(src["url"], headers={"User-Agent": "qsentinel-intel/0.1"})
+def _download(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "qsentinel-intel/0.1"})
     with urllib.request.urlopen(request, timeout=20) as response:
-        text = response.read().decode("utf-8", errors="replace")
+        return response.read().decode("utf-8", errors="replace")
+
+
+def _fetch(src: dict, known: dict[str, IntelItem], llm: LLM | None, log: AgentLog) -> list[IntelItem]:
+    """The source's relevant items, best first. With a model, its new items are classified by the feed triage
+    agent, each item it does not settle by the rules; items already in the pack are not asked about again."""
+    text = _download(src["url"])
     if src.get("kind", "feed") == "html":
         return parse_links(text, src["name"], src["url"], src["link_pattern"])
-    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False))
+    min_score, drop = src.get("min_score", 2), src.get("drop_administrative", False)
+    if llm is None:
+        return parse_feed(text, src["name"], min_score, drop)
+    entries = [e for e in _entries(text, src["name"]) if e.url]
+    fresh = [e for e in entries if e.url not in known]
+    verdicts = judge(fresh, llm, log)
+    judged = [e.model_copy(update={"category": verdicts[e.url][0], "relevance": verdicts[e.url][1],
+                                   "classified_by": "model"}) if e.url in verdicts else _by_rules(e) for e in fresh]
+    listed = list({e.url: known[e.url] for e in entries if e.url in known}.values())
+    return _best_first(listed + [i for i in judged if _relevant(i, min_score, drop)])
 
 
 def _admit(new: list[IntelItem], cap: int) -> list[IntelItem]:
@@ -195,14 +228,19 @@ def _admit(new: list[IntelItem], cap: int) -> list[IntelItem]:
     return guidance + rest[:max(cap - len(guidance), 0)]
 
 
-def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:
-    """Fetch every source, merge new items into ``intel.jsonl``. Returns per-source status."""
+def sync(out: Path, sources: list[dict] | None = None, llm: LLM | None = None) -> dict[str, str]:
+    """Fetch every source, merge new items into ``intel.jsonl``. Returns per-source status.
+
+    With ``llm``, the feed triage agent decides which new feed items are relevant (``agents.feed_triage``),
+    its calls logged in the pack's ``agent_log.jsonl`` and its answers reused from ``agent_cache``; without
+    one, or for any item it does not settle, the rules do (``classify``)."""
     out.mkdir(parents=True, exist_ok=True)
     known = {i.url: i for i in load(out)}
+    log = AgentLog(out / "agent_log.jsonl")  # written only if a model is asked
     status = {}
     for src in sources or default_sources():
         try:
-            found = _fetch(src)
+            found = _fetch(src, known, llm, log)
         except Exception as exc:  # one dead feed must not block the others, but must be visible
             status[src["name"]] = f"error: {exc}"
             continue
@@ -210,9 +248,13 @@ def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:
         known.update({i.url: i for i in new})
         held = sum(i.url not in known for i in found)
         status[src["name"]] = f"ok: {len(found)} relevant, {len(new)} new" + (f", {held} held back by max_items" if held else "")
+        if llm is not None and (by_model := sum(i.classified_by == "model" for i in new)) < len(new):
+            status[src["name"]] += f" ({len(new) - by_model} of them classified by the rules)"
     (out / "intel.jsonl").write_text("".join(i.model_dump_json() + "\n" for i in known.values()), encoding="utf-8")
     synced_at = datetime.now(UTC).isoformat(timespec="seconds")
-    (out / "sync_status.json").write_text(json.dumps({"synced_at": synced_at, "sources": status}, indent=2), encoding="utf-8")
+    classifier = f"model {llm.model}" if llm is not None else "rules"
+    (out / "sync_status.json").write_text(json.dumps({"synced_at": synced_at, "classified_by": classifier,
+                                                      "sources": status}, indent=2), encoding="utf-8")
     return status
 
 

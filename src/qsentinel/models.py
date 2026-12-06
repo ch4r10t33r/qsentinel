@@ -275,3 +275,4 @@ class IntelItem(BaseModel):
     summary: str = ""
     category: str = ""  # from intel.classify: guidance, research or administrative ("" for a page of statements)
     relevance: float = 0.0  # its ranking score among the feed's items
+    classified_by: str = ""  # who set category and relevance: "model" (agents.feed_triage) or "rules" (intel.classify)

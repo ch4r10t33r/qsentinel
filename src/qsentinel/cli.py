@@ -8,11 +8,12 @@ import sys
 from pathlib import Path
 
 from . import __version__, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
-from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
+from .agents import NO_CACHE_ENV, AgentLog
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
 from .intel import proposals
 from .knowledge import load_kb
+from .manifest import LLMConfig
 from .models import CryptoAsset
 from .report import backlog, dashboard
 
@@ -179,7 +180,16 @@ def main() -> None:
     p = intel_sub.add_parser("sync", help="fetch new guidance and research items")
     p.add_argument("-o", "--out", type=Path, required=True)
     p.add_argument("--propose", action="store_true", help="have the analyst agent propose knowledge-base changes")
-    p.add_argument("--model", default="claude-opus-5-5")
+    p.add_argument("--llm", action="store_true",
+                   help="have the feed triage agent decide which new feed items are relevant (the rules decide "
+                        "without it, and for any item the model does not settle); --propose implies it")
+    p.add_argument("--model", default=LLMConfig().model)
+    p.add_argument("--provider", choices=["anthropic", "bedrock", "vertex"], default="anthropic",
+                   help="where the model runs, as in a manifest's llm block")
+    p.add_argument("--region", help="bedrock or vertex region")
+    p.add_argument("--project-id", help="vertex project")
+    p.add_argument("--no-cache", action="store_true",
+                   help=f"ask the agents afresh instead of reusing earlier answers (or set {NO_CACHE_ENV})")
     p = intel_sub.add_parser("proposals", help="list knowledge-base proposals and their status")
     p.add_argument("out", type=Path, help="intel pack directory")
     p = intel_sub.add_parser("show", help="show one knowledge-base proposal in full")
@@ -318,12 +328,17 @@ def _dispatch(args) -> None:
             print(f"knowledge base {notes['version']}: not signed (released where no reviewers are enrolled)")
 
     elif args.command == "intel":
-        for source, status in intel.sync(args.out).items():
+        if args.no_cache:
+            os.environ[NO_CACHE_ENV] = "1"
+        llm = pipeline.llm_from(LLMConfig(enabled=args.llm or args.propose, model=args.model, provider=args.provider,
+                                          region=args.region, project_id=args.project_id))
+        for source, status in intel.sync(args.out, llm=llm).items():
             print(f"{source}: {status}")
+        print(f"feed relevance decided by the model {llm.model}, and by the rules for any item it did not settle"
+              if llm is not None else "feed relevance decided by the rules (no model configured: pass --llm)")
         if args.propose:
-            found = propose_updates(
-                intel.load(args.out), load_kb(), AnthropicLLM(args.model), AgentLog(args.out / "agent_log.jsonl")
-            )
+            assert llm is not None
+            found = propose_updates(intel.load(args.out), load_kb(), llm, AgentLog(args.out / "agent_log.jsonl"))
             proposals.merge(args.out, found)
             print(f"{len(found)} proposed knowledge-base change(s); review with: qsentinel intel proposals {args.out}")
 
