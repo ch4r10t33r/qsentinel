@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import __version__
-from .agents import redact_log
+from .agents import redact_log, unredacted_lines
 from .manifest import load_manifest
 
 REQUIRED = ["manifest.yaml", "observations.jsonl", "coverage.json"]
@@ -102,6 +102,13 @@ def verify(src: Path | BinaryIO, key: str | None = None, limit: int | None = Non
     signature is checked before any evidence is inflated. ``limit`` caps the inflated size after that.
     Raises ValueError if anything does not check out.
     """
+    envelope, contents = open_bundle(src, key, limit)
+    return envelope["index"], contents
+
+
+def open_bundle(src: Path | BinaryIO, key: str | None = None,
+                limit: int | None = None) -> tuple[dict, dict[str, bytes]]:
+    """``verify``, returning the signed envelope (index and signature) to keep beside the evidence."""
     with gzip.open(src, "rb") as raw:
         capped = _Capped(raw, INDEX_LIMIT)
         try:
@@ -146,17 +153,43 @@ def _read(tar: tarfile.TarFile, capped: _Capped, key: str | None, limit: int | N
             raise ValueError(f"bundle is missing {name}")
         if hashlib.sha256(data).hexdigest() != index["files"][name]:
             raise ValueError(f"{name} does not match its recorded hash: the bundle was altered")
-    return index, contents
+    # The index's word for how the agent log was packed is checked, not trusted: whoever holds the key could
+    # sign "redacted" over a log that quotes client source.
+    form = index.get("agent_log")
+    if form not in (None, "full", "redacted"):
+        raise ValueError(f"bundle index gives the agent log an unknown form: {form!r}")
+    if form == "redacted" and AGENT_LOG in contents and (bad := unredacted_lines(contents[AGENT_LOG].decode("utf-8"))):
+        raise ValueError(f"bundle says its agent log is redacted, but {bad} line(s) of it are not")
+    return envelope, contents
 
 
 def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
-    """Verify and extract a bundle. Raises ValueError if anything does not check out."""
-    _, contents = verify(src, key)
+    """Verify and extract a bundle, keeping its signed index as ``bundle.json``: the assessment reads from it
+    how the agent log travelled. Raises ValueError if anything does not check out."""
+    envelope, contents = open_bundle(src, key)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     for name, data in contents.items():
         (out / name).write_bytes(data)
-    return sorted(contents)
+    (out / INDEX).write_text(json.dumps(envelope, indent=2))
+    return sorted([*contents, INDEX])
+
+
+def transcripts(out: Path) -> str | None:
+    """How the agent log left the client network, "full" or "redacted", or would leave it, "full when packed"
+    or "redacted when packed"; None if there is none.
+
+    Read from the signed index kept by ``unpack`` and the intake: a bundle from before the index recorded
+    it carried the log whole. In a collect directory, which has no index, from what ``pack`` would do.
+    """
+    out = Path(out)
+    if (out / INDEX).exists():
+        index = json.loads((out / INDEX).read_text())["index"]
+        return index.get("agent_log") or ("full" if AGENT_LOG in index["files"] else None)
+    if not (out / AGENT_LOG).exists():
+        return None
+    full = load_manifest(out / "manifest.yaml").bundle.include_agent_transcripts
+    return f"{'full' if full else 'redacted'} when packed"
 
 
 def ship(bundle: Path, url: str, attempts: int = 5, max_wait: float = 120) -> None:

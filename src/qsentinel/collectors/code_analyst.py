@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from ..agents import parse_json_list
+from ..knowledge import UNRECOGNISED, known_name
 from ..models import FixRoute, Observation, Usage
 from . import Collector, register
 from .source_code import CERTIFICATES, CONFIG, iter_source_files
@@ -27,10 +28,6 @@ OPAQUE = re.compile(r"[A-Za-z0-9+/=_\-]{24,}|\w+://[^\s'\"]*@")
 SECRET_FILES = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|\.?env)(?:[._-]|$)|\.tfvars$", re.IGNORECASE)
 HINT = re.compile(r"crypt|cipher|sign|hash|digest|hmac|tls|ssl|cert|jwt|secret|\bkey", re.IGNORECASE)
 IMPORT = re.compile(r"^\s*(?:from|import|#include|include|require|use|using)\b.*|.*\b(?:require|import)\s*\(.*", re.MULTILINE)
-# An algorithm name as the observation records it: no quotes, brackets or operators, so not a line of code.
-# One with spaces in it must also not be copied from the file (a single token such as a cipher suite may be).
-NAME = re.compile(r"[\w .+/:-]{1,40}")
-QUOTE_RUN = 12  # characters in a row shared with the file that make the model's free text a quotation
 # A name being given a value: Python, JS/TS, Go, Java/C#/Kotlin constants. Group 1 is the name.
 DEFINITION = re.compile(
     r"^\s*(?:export\s+)?(?:(?:const|let|var|val|final|static|public|private|protected|readonly)\s+)*"
@@ -65,7 +62,7 @@ class CodeAnalystCollector(Collector):
         if self.llm is None:
             raise RuntimeError("code_analyst needs the LLM enabled in the manifest")
         root = Path(target)
-        out, no_hint, too_big, rejected, with_context, withheld = [], 0, 0, 0, 0, 0
+        out, no_hint, too_big, rejected, with_context, unknown = [], 0, 0, 0, 0, 0
         files = list(iter_source_files(root))
         for path in files:
             text = path.read_text(errors="ignore")
@@ -88,22 +85,21 @@ class CodeAnalystCollector(Collector):
                     isinstance(line, int) and 1 <= line <= len(lines)
                     and isinstance(quote, str) and quote.strip() and quote in lines[line - 1]
                 )
-                # Observations leave the client network: the name must be a name, not a copied line.
-                if not cited or not isinstance(algorithm, str) or not NAME.fullmatch(algorithm) \
-                        or (" " in algorithm.strip() and quotes(algorithm, text)):
+                if not cited or not isinstance(algorithm, str):
                     rejected += 1
                     continue
+                # Observations leave the client network, so only the knowledge base's name for the algorithm
+                # is recorded, never the model's words: its "purpose" stays in the local agent log.
+                name = known_name(algorithm)
+                unknown += name is None
                 usage = claim.get("usage")
                 bits = claim.get("key_bits")
-                purpose = str(claim.get("purpose", ""))[:80]
-                if quotes(purpose, text):
-                    purpose, withheld = "", withheld + 1
                 out.append(Observation(
                     collector=self.name, origin="llm", target=target, location=f"{rel}:{line}",
-                    algorithm_raw=algorithm,
+                    algorithm_raw=name or UNRECOGNISED,
                     usage=Usage(usage) if usage in {u.value for u in Usage} else Usage.UNKNOWN,
-                    key_bits=bits if isinstance(bits, int) else None,
-                    evidence=json.dumps({"model": self.llm.model, "purpose": purpose}),
+                    key_bits=bits if isinstance(bits, int) and name else None,
+                    evidence=json.dumps({"model": self.llm.model}),
                 ))
         limitations = [
             "LLM-derived: findings are held for human confirmation and may still miss cryptography.",
@@ -117,17 +113,11 @@ class CodeAnalystCollector(Collector):
         if too_big:
             limitations.append(f"{too_big} file(s) over {MAX_CHARS} characters were skipped.")
         if rejected:
-            limitations.append(f"{rejected} model claim(s) were dropped because the cited line did not contain the "
-                               "quote, or the algorithm given was not a name.")
-        if withheld:
-            limitations.append(f"{withheld} finding(s) had the model's description of their purpose withheld because "
-                               "it quoted the source.")
+            limitations.append(f"{rejected} model claim(s) were dropped because the cited line did not contain the quote.")
+        if unknown:
+            limitations.append(f"{unknown} finding(s) named an algorithm the knowledge base does not know: recorded as "
+                               f"{UNRECOGNISED!r}, for a reviewer to read at the location given.")
         return out, limitations
-
-
-def quotes(value: str, text: str) -> bool:
-    """Whether ``value`` shares a run of QUOTE_RUN characters with ``text``: it copies source, so it stays here."""
-    return any(value[i : i + QUOTE_RUN] in text for i in range(len(value) - QUOTE_RUN + 1))
 
 
 def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> str:

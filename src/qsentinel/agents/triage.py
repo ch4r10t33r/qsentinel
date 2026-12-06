@@ -44,7 +44,8 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
             ],
         })
         try:
-            raw = cached_complete(llm, log, "triage", SYSTEM, prompt, kb.version, lambda r: bool(parse_json_list(r)))
+            raw = cached_complete(llm, log, "triage", SYSTEM, prompt, kb.version, lambda r: bool(parse_json_list(r)),
+                                  refs=[a.id for a in queue])
         except Exception as exc:  # an LLM outage must not sink the assessment
             fallback_note = f"LLM triage failed ({exc}); manual triage required."
         else:

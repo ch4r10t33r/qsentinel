@@ -21,9 +21,11 @@ Guidance feeds keep the knowledge base current.
 | File | Holds |
 |---|---|
 | `manifest.yaml` | Scope, systems, owners, criticality |
-| `observations.jsonl` | Per finding: algorithm, key size, file and line or host and port, the rule that matched and the text it matched (at most 40 characters, the API or algorithm name the pattern looks for). Declared package names and versions, and Socket alerts. Never key material. The only other source text is the reason on a `describes-crypto` marker, up to 160 characters. A `code_analyst` finding's purpose is withheld if it copies the file |
+| `observations.jsonl` | Per finding: algorithm, key size, file and line or host and port, the rule that matched and the API or algorithm name it matched, never a call's arguments (for `ssh-keygen`, only `-t` and `-b`). An algorithm name read from client text (a configuration list, a Semgrep match, the model's reply) is recorded only if the knowledge base knows it, otherwise as `unrecognised`. Declared package names and versions, and Socket alerts. Never key material. The only source text is the reason on a `describes-crypto` marker, up to 160 characters, which the code's own authors write for a reviewer to read |
 | `coverage.json` | What each collector ran on, its limitations, and the marked and comment-only matches |
-| `agent_log.jsonl` | Only when an agent ran in the collect directory, redacted: per model call the agent, model, time, hashes and lengths of the prompt and reply, the file asked about, and per claim the line, algorithm, usage, key size and verdict. The model's words stay in the full log in the collect directory. `bundle.include_agent_transcripts: true` in the manifest ships the full log instead; the signed index records which, and the report's coverage table says so |
+| `agent_log.jsonl` | Only when an agent ran in the collect directory, redacted: per model call the agent, model, time, hashes and lengths of the prompt and reply, the file a `code_analyst` call was about, the finding ids sent to triage, and per claim the line, key size, usage and verdict (from their fixed sets), the algorithm if the knowledge base knows it, and a finding id if triage was sent it. The model's words stay in the full log in the collect directory. `bundle.include_agent_transcripts: true` in the manifest ships the full log instead |
+
+The bundle's signed index (`bundle.json`) records whether the agent log is `redacted` or `full`. `unpack` and the intake keep it beside the evidence, and the report reads it: a full log is stated in the coverage section, as is a bundle from before the index recorded it (those carried the log whole). The intake and `unpack` refuse a bundle whose index says `redacted` over a log that is not.
 
 With the LLM enabled, data also goes to the model provider; see [LLM use](../README.md#llm-use).
 
@@ -54,11 +56,15 @@ Numbers are stable, because code and tests cite them.
    Out-of-scope targets are reported as not scanned.
 4. **Collectors are plugins behind a one-method contract.** `collect(target, options)` returns observations
    and limitations. Third parties register through the `qsentinel.collectors` entry-point group.
-5. **Only metadata leaves the client network.** No key material, and no source text beyond marker reasons and
-   the short text a rule matched. The model's replies to `code_analyst` quote source, so the bundle carries the
-   agent log redacted to hashes and references, and the full log stays where it was written. Shipping it whole
-   takes an explicit manifest setting, which the report shows. A test scans every file of a bundle made with a
-   model that quotes everything it can, for every line of the scanned repository.
+5. **Only metadata leaves the client network.** No key material, and no source text beyond marker reasons,
+   which the code's authors write for this purpose. Rule evidence names the API matched, not its arguments;
+   names read from client text are kept only if the knowledge base knows them. The model's replies quote
+   source, so the bundle carries the agent log redacted to hashes and references, and the full log stays
+   where it was written. Shipping it whole takes an explicit manifest setting, which the signed index records
+   and the report states. A test plants secrets (a key literal, a passphrase, hex and AKIA-style keys, a short
+   password), identifiers and an unknown curve name in a repository, has a fake model repeat them in every
+   field, and searches every file of the bundle for each, raw and JSON-escaped, and for every source line of
+   12 or more characters.
 6. **Every collector reports its limitations, and the report prints them.** A score without a coverage
    statement invites false assurance. Failed, skipped and unread targets are listed, never hidden.
 7. **Classification and scoring are deterministic; an LLM never sets a risk level.** A board or a regulator
@@ -182,8 +188,12 @@ Numbers are stable, because code and tests cite them.
   The intake warns about a non-ML-DSA certificate whether or not `--allow-classical-tls` is set; the flag adds
   its own warning, and the group of each delivery is then not logged.
 - The intake has no per-address rate limit, and `inbox/` is never pruned.
-- The redacted agent log has no token counts: the model port returns text only. A `code_analyst` purpose is
-  withheld when it shares 12 characters in a row with the file, which also catches some ordinary phrases.
+- The redacted agent log has no token counts: the model port returns text only. The intake checks a redacted
+  log's shape and values, including algorithm names against its own knowledge base, so a collector with a newer
+  knowledge base could have a bundle refused until the intake is upgraded.
+- An algorithm name the packaged knowledge base does not know, from a configuration list, Semgrep or the model,
+  is recorded as `unrecognised`: it reaches a reviewer by its location only. A few patterns end in a library
+  prefix (`crypto_box…`, `crypto_sign_…`), so their evidence can run on into a name that starts with it.
 - Replay protection trusts the collector's clock, within 10 minutes. A crash between the final renames could
   mix two deliveries.
 - Outbound TLS from `collect --ship`, the feeds and model APIs uses OpenSSL's default groups (X25519MLKEM768

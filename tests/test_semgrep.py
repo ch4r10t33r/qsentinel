@@ -85,9 +85,10 @@ def test_without_semgrep_the_target_is_reported_not_scanned(tmp_path, monkeypatc
 
 @needs_semgrep
 def test_a_backslash_in_a_matched_literal_does_not_fail_the_whole_target(tmp_path):
-    # The matched text is data: read as a regex template, one odd literal threw away the whole tree.
+    # The matched text is data: read as a regex template, one odd literal threw away the whole tree. It is not
+    # a name the knowledge base knows, so it is recorded as unrecognised: the literal stays in the client network.
     found, _, _ = _scan(tmp_path, {"h.js": 'const c = require("crypto");\nc.createHash("md\\g5");\n'})
-    assert ("h.js:2", "md\\g5", "hash", None) in found
+    assert ("h.js:2", "unrecognised", "hash", None) in found
 
 
 @needs_semgrep
