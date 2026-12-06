@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 
 import yaml
@@ -207,7 +209,8 @@ _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*", re.ASCII)
 
 
 @reviewers.exclusive
-def release(directory: Path, version: str, dest: Path, by: str, signer: reviewers.Signer | None = None) -> dict:
+def release(directory: Path, version: str, dest: Path, by: str, signer: reviewers.Signer | None = None,
+            force: bool = False) -> dict:
     """Fold the pack's accepted changes into a new knowledge-base release in ``dest``.
 
     Writes ``algorithms.yaml`` (the packaged file with each changed algorithm rewritten, new ones appended, the
@@ -229,6 +232,7 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
         raise ValueError(f"version {version!r} must be dotted numbers (digits 0-9, no leading zeros), such as 2026.12.7")
     if _order(version) <= _order(base.version):
         raise ValueError(f"version {version} must come after the packaged knowledge base's {base.version}")
+    _check_dest(Path(dest), force)
     path = directory / OVERLAY
     entries = yaml.safe_load(path.read_text(encoding="utf-8"))["applied"] if path.exists() else []
     entries = [e for e in entries if e["id"] not in base.released]
@@ -273,9 +277,32 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
                            "public_key": signer.reviewer.public_key,
                            "fingerprint": reviewers.fingerprint(signer.reviewer.public_key), "line": line}
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "algorithms.yaml").write_bytes(algorithms)
-    (dest / RELEASE_NOTES).write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8")
+    _write(dest / "algorithms.yaml", algorithms)
+    _write(dest / RELEASE_NOTES, (json.dumps(notes, indent=2) + "\n").encode("utf-8"))
     return notes
+
+
+def _check_dest(dest: Path, force: bool) -> None:
+    """Refuse a release destination inside the installed package's knowledge directory (a release is installed
+    by a reviewed change, not written over the running one), a file there that is a symbolic link (it would be
+    followed elsewhere), or an existing file unless ``force``."""
+    package = Path(str(resources.files("qsentinel.knowledge"))).resolve()
+    if dest.resolve() == package or package in dest.resolve().parents:
+        raise ValueError(f"{dest} is the installed knowledge base's own directory: write the release elsewhere and "
+                         "install it in a reviewed change")
+    for name in ("algorithms.yaml", RELEASE_NOTES):
+        if (dest / name).is_symlink():
+            raise ValueError(f"{dest / name} is a symbolic link: remove it or choose another directory")
+        if (dest / name).exists() and not force:
+            raise ValueError(f"{dest / name} already exists: pass --force to overwrite it")
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` without following a symbolic link put there since it was checked."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
 
 
 def _notes_digest(notes: dict) -> str:

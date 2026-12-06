@@ -1,9 +1,12 @@
 """Knowledge-base proposals in the review/decide flow, and versioned knowledge-base releases (#17)."""
 
 import json
+import os
 import re
 import subprocess
 import sys
+from importlib import resources
+from pathlib import Path
 
 import pytest
 import yaml
@@ -193,3 +196,51 @@ def test_a_release_version_has_one_spelling_in_ascii_digits(tmp_path, version):
         proposals.release(directory, version, tmp_path / "rel", "Release Manager")
     assert not (tmp_path / "rel").exists()
     proposals.release(directory, "2027.1.0", tmp_path / "rel", "Release Manager")  # ordinary versions still do
+
+
+def test_a_release_does_not_overwrite_an_earlier_one_unless_forced(tmp_path):
+    directory, _ = accepted_pack(tmp_path / "pack")
+    dest = tmp_path / "rel"
+    proposals.release(directory, "2027.1", dest, "Release Manager")
+    first = (dest / proposals.RELEASE_NOTES).read_bytes()
+    with pytest.raises(ValueError, match="already exists: pass --force"):
+        proposals.release(directory, "2027.2", dest, "Release Manager")
+    assert (dest / proposals.RELEASE_NOTES).read_bytes() == first
+    assert proposals.release(directory, "2027.2", dest, "Release Manager", force=True)["version"] == "2027.2"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="symbolic links need privileges on Windows")
+def test_a_release_never_writes_through_a_symbolic_link(tmp_path):
+    directory, _ = accepted_pack(tmp_path / "pack")
+    """A link left in the output directory would carry the write to whatever it points at."""
+    dest, victim = tmp_path / "rel", tmp_path / "elsewhere.txt"
+    dest.mkdir()
+    victim.write_text("keep me\n", encoding="utf-8")
+    (dest / "algorithms.yaml").symlink_to(victim)
+    for force in (False, True):
+        with pytest.raises(ValueError, match="is a symbolic link"):
+            proposals.release(directory, "2027.1", dest, "Release Manager", force=force)
+    assert victim.read_text(encoding="utf-8") == "keep me\n"
+
+
+def test_a_release_is_never_written_into_the_installed_knowledge_base(tmp_path):
+    directory, _ = accepted_pack(tmp_path / "pack")
+    """Writing over the running knowledge base would install unreviewed changes; a release goes in by review."""
+    package = Path(str(resources.files("qsentinel.knowledge")))
+    before = (package / "algorithms.yaml").read_bytes()
+    dests = [package, package / "profiles"]
+    if hasattr(os, "symlink") and os.name != "nt":
+        dests.append(tmp_path / "looks-elsewhere")
+        dests[-1].symlink_to(package, target_is_directory=True)
+    try:
+        for dest in dests:
+            with pytest.raises(ValueError, match="installed knowledge base's own directory"):
+                proposals.release(directory, "2027.1", dest, "Release Manager", force=True)
+    finally:  # should the guard ever break, leave the installed package as it was for every other test
+        written = [package / "algorithms.yaml", *(d / n for d in dests[:2] for n in ("kb_release.json",))]
+        changed = (package / "algorithms.yaml").read_bytes() != before
+        (package / "algorithms.yaml").write_bytes(before)
+        for path in written[1:]:
+            path.unlink(missing_ok=True)
+        (package / "profiles" / "algorithms.yaml").unlink(missing_ok=True)
+    assert not changed

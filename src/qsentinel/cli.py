@@ -195,6 +195,7 @@ def main() -> None:
     p.add_argument("--version", required=True, dest="kb_version", help="the new knowledge-base version, e.g. 2026.12.7")
     p.add_argument("-o", "--dest", type=Path, required=True,
                    help="directory to write algorithms.yaml and kb_release.json into")
+    p.add_argument("--force", action="store_true", help="overwrite an earlier release's files in that directory")
     p = intel_sub.add_parser("verify-release", help="check a knowledge-base release's signature")
     p.add_argument("dest", type=Path, help="directory holding algorithms.yaml and kb_release.json")
     p.add_argument("--pack", type=Path, help="the intel pack it was released from: its log must hold the signed line")
@@ -292,7 +293,7 @@ def _dispatch(args) -> None:
 
     elif args.command == "intel" and args.intel_command == "release":
         by, signer = _who(args, args.out)
-        notes = proposals.release(args.out, args.kb_version, args.dest, by, signer=signer)
+        notes = proposals.release(args.out, args.kb_version, args.dest, by, signer=signer, force=args.force)
         print(f"knowledge base {notes['version']} (from {notes['base_version']}) with {len(notes['changes'])} accepted "
               f"change(s): {args.dest / 'algorithms.yaml'}, notes in {args.dest / proposals.RELEASE_NOTES}")
         if notes["pending_not_included"]:
