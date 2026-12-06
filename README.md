@@ -851,7 +851,10 @@ guidance; and an appendix listing every location of every finding.
   which records what each library or runtime brings and from which version it offers ML-KEM or
   ML-DSA, with a source for every version. Each library's algorithms become findings, ranked no
   higher than medium unless the dependency is direct and the system's own code uses the same
-  algorithm. The action is to upgrade to a stated version, to require it where a range or floating
+  algorithm in a language that can call it: Python for PyPI, JavaScript and TypeScript for npm, Go for
+  Go modules, Java, Kotlin and Scala for Maven, Rust for Cargo, Ruby for gems, PHP for Composer, C# for
+  NuGet, a runtime's own language, and C and C++ for OpenSSL and libsodium. Code in a language none of a
+  system's dependencies can be called from is listed as not attributed. The action is to upgrade to a stated version, to require it where a range or floating
   tag also allows older releases, or to replace the library. Unresearched libraries are reported as
   *not yet established*, never as lacking support. Runtimes contribute their default TLS key exchange.
 - **Tests, examples, scripts and development dependencies** are reported apart, ranked low, and left

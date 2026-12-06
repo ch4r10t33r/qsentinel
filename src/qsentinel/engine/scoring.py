@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date
 
+from ..collectors.source_code import CODE
 from ..knowledge import Profile
 from ..manifest import Manifest, System
 from ..models import Confidence, CryptoAsset, Exposure, FindingKind, Priority, Review, Usage
@@ -36,6 +38,20 @@ _SEVERITY = list(Priority)  # most severe first
 # connections and never outweighs exposure, criticality or urgency. Priority caps still apply after it.
 PREVALENCE_MAX = 0.15
 PREVALENCE_SATURATION = 1_000_000
+# Which source files can call a dependency, by the ecosystems the dependencies collector reads. Code in one
+# language never shows that a library of another is used: webhooks.js signing with Ed25519 says nothing
+# about the Python `cryptography` package. Runtimes go by their language; OpenSSL and libsodium by C and C++,
+# the languages that call them directly (a Python or Node program reaches them through its own runtime).
+_JS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
+_PY, _GO, _JVM = frozenset({".py", ".pyi"}), frozenset({".go"}), frozenset({".java", ".kt", ".kts", ".scala"})
+_DOTNET, _C = frozenset({".cs"}), frozenset({".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm"})
+LANGUAGES: dict[str, frozenset[str]] = {
+    "pypi": _PY, "npm": _JS, "golang": _GO, "maven": _JVM, "nuget": _DOTNET,
+    "cargo": frozenset({".rs"}), "gem": frozenset({".rb"}), "composer": frozenset({".php"}),
+}
+RUNTIME_LANGUAGES: dict[str, frozenset[str]] = {
+    "python": _PY, "node": _JS, "go": _GO, "java": _JVM, "dotnet": _DOTNET, "openssl": _C, "libsodium": _C,
+}
 
 
 def prevalence(asset: CryptoAsset) -> float:
@@ -65,15 +81,53 @@ def band(risk_score: float, capped: bool) -> Priority:
     return priority
 
 
+def _suffix(location: str) -> str:
+    """payments.py:13 -> .py; example.com:443 (certificate key) -> .com, which no language claims."""
+    file = re.sub(r":\d+(?: .*)?$", "", location)
+    return "." + file.rsplit(".", 1)[1] if "." in file.rsplit("/", 1)[-1] else ""
+
+
+def languages(asset: CryptoAsset) -> frozenset[str]:
+    """The file suffixes whose code can use a dependency finding's package; none for an ecosystem no
+    language is mapped to (an SBOM's deb or generic package)."""
+    if asset.package is None:
+        return frozenset()
+    if asset.package.ecosystem == "runtime":
+        return RUNTIME_LANGUAGES.get(asset.package.name.lower(), frozenset())
+    return LANGUAGES.get(asset.package.ecosystem, frozenset())
+
+
+def _in_code(assets: list[CryptoAsset]) -> set[tuple[str, str, str]]:
+    """(system, algorithm, file suffix) for every place shipped code uses an algorithm."""
+    return {(a.system, a.algorithm, _suffix(o.location)) for a in assets if a.package is None and not a.non_production
+            for o in a.occurrences}
+
+
+def unattributed(assets: list[CryptoAsset]) -> list[tuple[str, str, str]]:
+    """(system, algorithm, location) of shipped code using an algorithm that a direct dependency of the same
+    system provides, in a language none of those dependencies can be called from: webhooks.js beside a Python
+    package, a C file or a shell script. Before matching by language such code was credited to the dependency;
+    now it is credited to none, and the report lists it rather than guess."""
+    callable_from: dict[tuple[str, str], set[str]] = {}
+    for a in assets:
+        if a.package is not None and a.package.direct and not a.non_production:
+            callable_from.setdefault((a.system, a.algorithm), set()).update(languages(a))
+    return sorted({(a.system, a.algorithm, o.location) for a in assets
+                   if a.package is None and not a.non_production and (a.system, a.algorithm) in callable_from
+                   for o in a.occurrences
+                   if _suffix(o.location) in CODE and _suffix(o.location) not in callable_from[(a.system, a.algorithm)]})
+
+
 def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today: date) -> None:
     systems = {s.name: s for s in manifest.systems}
     horizon = max(1, profile.crqc_horizon_year - today.year)
-    in_code = {(a.system, a.algorithm) for a in assets if a.package is None and not a.non_production}
+    in_code = _in_code(assets)
     for asset in assets:
         # Only a direct dependency is credited with the code's use of an algorithm: a transitive one may
-        # sit unused behind a library the code never calls for it.
+        # sit unused behind a library the code never calls for it. Only code in a language that can call
+        # the package counts.
         asset.used_in_code = asset.package is not None and bool(asset.package.direct) \
-            and (asset.system, asset.algorithm) in in_code
+            and any((asset.system, asset.algorithm, suffix) in in_code for suffix in languages(asset))
         if dismissed(asset) or asset.kind is FindingKind.RUNTIME:  # runtime: confirmed there, not rated
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
             asset.attacker_gain = ""

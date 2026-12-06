@@ -15,6 +15,7 @@ from ..engine.scoring import (
     PREVALENCE_SATURATION,
     accepted,
     dismissed,
+    unattributed,
 )
 from ..history import marked_counts, suppressed_counts
 from ..knowledge import KnowledgeBase, Profile, Rubric
@@ -267,7 +268,8 @@ _STATUS = {
 }
 
 
-def _dependencies(deps: list[DependencyStatus], refs: dict[str, str]) -> list[str]:
+def _dependencies(deps: list[DependencyStatus], refs: dict[str, str],
+                  elsewhere: list[tuple[str, str, str]] = ()) -> list[str]:  # type: ignore[assignment]
     if not deps:
         return []
     order = ["no_support", "upgrade", "unknown", "supported", "post_quantum"]
@@ -284,12 +286,16 @@ def _dependencies(deps: list[DependencyStatus], refs: dict[str, str]) -> list[st
     return [
         "## Cryptographic dependencies",
         "Libraries and runtimes each system ships with that provide cryptography, from lockfiles, manifests, images "
-        "and SBOMs. *Used in code* means the dependency is direct and the system's own code was seen using the same "
+        "and SBOMs. *Used in code* means the dependency is direct and the system's own code, in a language that can "
+        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), was seen using the same "
         "algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
         "does not show its vulnerable algorithms are used. Post-quantum versions come from the library knowledge base, which cites a "
         "source for each.",
         _table(["Refs", "System", "Package", "Version", "Direct", "Declared at", "Brings", "Post-quantum support",
                 "Used in code", "Action"], rows),
+        *([f"Not attributed to any dependency: code using an algorithm a direct dependency provides, in a language "
+           f"none of them can be called from: {'; '.join(f'{s} {a} at {loc}' for s, a, loc in elsewhere)}."]
+          if elsewhere else []),
     ]
 
 
@@ -588,7 +594,7 @@ def render(
         *_defects(scored, refs),
         *_exposure(scored, kb, refs),
         *_runtime(assets, coverage),
-        *_dependencies(dependencies or [], refs),
+        *_dependencies(dependencies or [], refs, unattributed(assets)),
         *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),

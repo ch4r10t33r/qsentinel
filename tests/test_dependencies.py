@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import run, system
+from helpers import REPO, run, system
 from qsentinel.collectors import lockfiles
 from qsentinel.knowledge import load_libraries
 
@@ -142,7 +142,7 @@ def test_a_library_alone_is_a_lead_and_ranks_no_higher_than_medium(tmp_path):
 
 
 def test_direct_use_in_the_systems_own_code_lifts_the_cap_but_a_transitive_dependency_stays_capped(tmp_path):
-    code = {"app.py": 'alg = "RS256"\n'}
+    code = {"app.js": 'const alg = "RS256";\n'}
     lock = npm_lock({"jsonwebtoken": {"version": "9.0.2"}, "jws": {"version": "4.0.0"},
                      "node-forge": {"version": "1.3.1"}}, {"jsonwebtoken": "^9.0.0"})
     out = dep_run(tmp_path, {**code, **lock}, collectors=("dependencies", "source_code"),
@@ -150,6 +150,41 @@ def test_direct_use_in_the_systems_own_code_lifts_the_cap_but_a_transitive_depen
     rsa = {a["package"]["name"]: a for a in assets(out) if a["package"] and a["algorithm"] == "RSA"}
     assert rsa["jsonwebtoken"]["used_in_code"] and rsa["jsonwebtoken"]["priority"] == "high"
     assert not rsa["node-forge"]["used_in_code"] and rsa["node-forge"]["priority"] == "medium"
+
+
+def test_only_code_in_the_packages_own_language_shows_it_is_used(tmp_path):
+    """webhooks.js signing with Ed25519 says nothing about the Python `cryptography` package: crediting it would
+    raise the Python finding to high, and a change to the JavaScript would read as a change in the Python."""
+    shutil.copytree(REPO, tmp_path / "repo")
+    out = dep_run(tmp_path, {}, collectors=("dependencies", "source_code"))
+    crypto = {a["algorithm"]: a for a in assets(out) if a["package"] and a["package"]["name"] == "cryptography"}
+    assert {a["algorithm"] for a in assets(out) if not a["package"] and a["locations"] == ["webhooks.js:5"]} \
+        == {"Ed25519"}, "the sample's JavaScript still uses Ed25519, so this test still means something"
+    assert not crypto["Ed25519"]["used_in_code"] and crypto["Ed25519"]["priority"] == "medium"
+    assert crypto["RSA"]["used_in_code"] and crypto["RSA"]["priority"] == "high"  # payments.py does use RSA
+    report = (out / "report.md").read_text()
+    assert "in a language none of them can be called from: payments Ed25519 at webhooks.js:5." in report
+
+
+def test_python_code_still_shows_a_python_package_is_used(tmp_path):
+    """The other half: the same Ed25519 call written in Python does credit the package, and nothing is listed
+    as not attributed."""
+    code = "from cryptography.hazmat.primitives.asymmetric import ed25519\nk = ed25519.Ed25519PrivateKey.generate()\n"
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n", "sign.py": code},
+                  collectors=("dependencies", "source_code"))
+    ed = next(a for a in assets(out) if a["package"] and a["algorithm"] == "Ed25519")
+    assert ed["used_in_code"] and ed["priority"] == "high"
+    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+
+
+def test_code_in_a_language_no_dependency_is_called_from_is_listed_not_attributed(tmp_path):
+    """A C file using RSA beside a Python package: neither silently credited to the package nor dropped."""
+    code = "#include <openssl/rsa.h>\nRSA *k = RSA_generate_key(2048, RSA_F4, NULL, NULL);\n"
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n", "native/keys.c": code},
+                  collectors=("dependencies", "source_code"))
+    rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
+    assert not rsa["used_in_code"] and rsa["priority"] == "medium"
+    assert "payments RSA at native/keys.c:2" in (out / "report.md").read_text()
 
 
 def test_development_dependencies_are_not_production(tmp_path):
