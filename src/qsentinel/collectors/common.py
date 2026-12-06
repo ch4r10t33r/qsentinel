@@ -11,7 +11,7 @@ from typing import IO
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dh, dsa, ec, ed448, ed25519, rsa, x448, x25519
 
-from ..models import Confidence, Usage
+from ..models import Confidence, FixRoute, Usage
 
 # SSH names that negotiate protocol behaviour rather than an algorithm.
 _SSH_PSEUDO = ("ext-info-", "kex-strict-")
@@ -117,6 +117,20 @@ def ssh_cipher(name: str) -> str:
     if m := re.match(r"aes(128|192|256)", name):
         return f"AES-{m.group(1)}"
     return "ChaCha20" if name.startswith("chacha20") else "3DES" if name.startswith("3des") else name
+
+
+def ssh_findings(kex: str | None, host_key: str | None, cipher: str | None) -> list[tuple[str, Usage, int | None, str, FixRoute]]:
+    """(algorithm, usage, key bits, name as recorded, fix route) for one SSH connection's negotiated algorithms,
+    as a sensor or SIEM records them. A host key is replaced, not reconfigured."""
+    out = []
+    for value, mapper, usage, route in (
+        (kex, ssh_kex, Usage.KEY_EXCHANGE, FixRoute.CONFIGURATION),
+        (host_key, ssh_host_key, Usage.SIGNATURE, FixRoute.KEY_REPLACEMENT),
+        (cipher, lambda n: (ssh_cipher(n), None), Usage.ENCRYPTION, FixRoute.CONFIGURATION),
+    ):
+        if value and (mapped := mapper(value)):
+            out.append((mapped[0], usage, mapped[1], value, route))
+    return out
 
 
 def public_key_algorithm(key: object) -> tuple[str, int | None]:

@@ -10,8 +10,9 @@ areas:
   - id: tls
     split_by_exposure: true
     name: TLS in transit
+    protocol: TLS
     includes: Internet-facing services, internal APIs, databases, message brokers, CDN-to-origin hops
-    covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs]
+    covered_by: [tls_endpoint, zeek_logs, alb_logs, tls_access_logs, splunk_search, sentinel_query]
   - id: pki
     split_by_exposure: true
     name: Certificates and certificate authorities
@@ -20,8 +21,9 @@ areas:
   - id: ssh
     split_by_exposure: true
     name: SSH
+    protocol: SSH
     includes: Host keys, user keys, SSH certificate authorities, KexAlgorithms overrides
-    covered_by: [ssh_endpoint, zeek_logs]
+    covered_by: [ssh_endpoint, zeek_logs, splunk_search, sentinel_query]
   - id: application_code
     name: Application cryptography
     includes: Cryptographic API calls, configuration files and key files in source repositories
