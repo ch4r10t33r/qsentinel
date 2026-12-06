@@ -124,3 +124,21 @@ def test_the_first_enrolment_cannot_be_edited_to_give_its_reviewer_more(signed_e
         (out / name).unlink()
     with pytest.raises(ValueError, match=f"line {index + 1}"):
         DecisionStore(out).latest("finding")
+
+
+def test_a_revocation_always_says_which_line_revoked(signed_engagement, tmp_path):
+    """What a revocation refuses is every line of theirs below the one that revoked them; a revocation recorded
+    without that line would refuse nothing. There are no older registries to accept it from."""
+    out, _ = signed_engagement
+    public = reviewers.load(out).get("alice").public_key
+    with pytest.raises(ValueError, match="needs both revoked and revoked_after_line"):
+        reviewers.Reviewer(id="alice", name="Alice", roles=["review"], public_key=public, revoked="2026-12-06")
+    with pytest.raises(ValueError, match="needs both revoked and revoked_after_line"):
+        reviewers.Reviewer(id="alice", name="Alice", roles=["review"], public_key=public, revoked_after_line=5)
+    path = out / reviewers.FILE
+    path.write_text(path.read_text(encoding="utf-8").replace("  roles:\n  - review\n",
+                                                             "  revoked: '2026-12-06'\n  roles:\n  - review\n", 1),
+                    encoding="utf-8")
+    assert "revoked:" in path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="not a valid reviewer registry"):
+        DecisionStore(out).latest("finding")

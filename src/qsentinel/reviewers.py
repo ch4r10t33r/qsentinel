@@ -58,7 +58,7 @@ import yaml
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 FILE = "reviewers.yaml"
 LOCK = ".qsentinel.lock"  # held while a log is checked, extended and re-pinned, so writers never interleave
@@ -90,18 +90,25 @@ class Reviewer(BaseModel):
     name: str = Field(min_length=1)
     roles: list[Role]
     public_key: str  # raw Ed25519 public key, base64
-    # Decisions after this time are not accepted from this reviewer. To take a role away, revoke the identity
-    # and enrol a new one: past decisions are checked against the roles held now.
+    # When the reviewer was revoked. To take a role away, revoke the identity and enrol a new one: past decisions
+    # are checked against the roles held now.
     revoked: str | None = None
-    # How many lines the log had when the reviewer was revoked: any line of theirs below that is refused, whatever
-    # time it claims, since a key kept after revocation can write any time it likes. Older registries have none.
-    revoked_after_line: int | None = None
+    # The log line that revoked them: any line of theirs below it is refused, whatever time it claims, since a key
+    # kept after revocation can write any time it likes. Set exactly when ``revoked`` is: a revocation without it
+    # would refuse nothing.
+    revoked_after_line: int | None = Field(default=None, ge=1)
 
     @field_validator("public_key")
     @classmethod
     def _key(cls, value: str) -> str:
         _public(value)
         return value
+
+    @model_validator(mode="after")
+    def _revocation(self) -> Reviewer:
+        if (self.revoked is None) != (self.revoked_after_line is None):
+            raise ValueError("a revoked reviewer needs both revoked and revoked_after_line (the line that revoked them)")
+        return self
 
 
 class Legacy(BaseModel):
