@@ -108,3 +108,39 @@ def test_the_cli_checks_a_release(released):
     (dest / "algorithms.yaml").write_text("tampered\n", encoding="utf-8")
     failed = cli("intel", "verify-release", str(dest), check=False)
     assert failed.returncode != 0 and "algorithms.yaml has changed since it was signed" in failed.stderr
+
+
+def test_the_root_a_release_names_is_signed_and_checked_against_the_pack(released, tmp_path):
+    """The root is what a client compares with the one agreed. Outside the signed line it could be edited, and
+    `verify-release --pack` would have printed it unchecked (the reviewer's attack)."""
+    directory, dest, notes = released
+    line = notes["signed"]["line"]
+    registry = reviewers.load(directory)
+    assert (line["pack"], line["root"]) == (registry.engagement, registry.root)
+    edit_json(dest / proposals.RELEASE_NOTES, lambda n: n["signed"].update(root="ed25519:" + "0" * 64))
+    with pytest.raises(ValueError, match="the pack or root it names is not the one signed"):
+        proposals.read_release(dest)
+    out = cli("intel", "verify-release", str(dest), "--pack", str(directory), check=False)
+    assert out.returncode != 0 and "0" * 64 not in out.stdout
+
+
+def test_a_release_line_naming_another_root_is_refused_against_the_pack(released, tmp_path):
+    """Even a line an enrolled reviewer signed and recorded in the pack's log must name the pack's own root."""
+    directory, dest, notes = released
+    me = reviewers.signer(directory, "arao", tmp_path / "arao.key")
+    fake = "ed25519:" + "1" * 64
+    fields = {k: v for k, v in notes["signed"]["line"].items() if k not in ("seq", "prev", "sig")} | {"root": fake}
+    line = reviewers.write(directory, reviewers.PACK_LOG, reviewers.load(directory), fields, me)
+    edit_json(dest / proposals.RELEASE_NOTES, lambda n: n["signed"].update(root=fake, line=line))
+    proposals.read_release(dest)  # consistent on its own
+    with pytest.raises(ValueError, match=f"it names root {fake}, but .* is rooted in"):
+        proposals.read_release(dest, directory)
+
+
+def test_the_cli_prints_the_root_only_as_checked(released):
+    directory, dest, _ = released
+    root = reviewers.load(directory).root
+    checked = cli("intel", "verify-release", str(dest), "--pack", str(directory)).stdout
+    assert f"pack root of trust {root} (checked against" in checked
+    alone = cli("intel", "verify-release", str(dest)).stdout
+    assert "as the release states it, unchecked" in alone

@@ -309,9 +309,11 @@ def _dispatch(args) -> None:
     elif args.command == "intel" and args.intel_command == "verify-release":
         notes = proposals.read_release(args.dest, args.pack)
         if signed := notes.get("signed"):
+            registry = reviewers.load(args.pack, reviewers.PACK_LOG) if args.pack else None
+            root = (f"pack root of trust {registry.root} (checked against {args.pack})" if registry else
+                    f"root {signed['root']} as the release states it, unchecked: give --pack to check it")
             print(f"knowledge base {notes['version']}: signature holds; released by {signed['reviewer']} "
-                  f"(key {signed['fingerprint']}), pack root of trust {signed['root']}"
-                  + ("" if args.pack else " as the release states it; give --pack to check it against the pack"))
+                  f"(key {signed['fingerprint']}), {root}")
         else:
             print(f"knowledge base {notes['version']}: not signed (released where no reviewers are enrolled)")
 

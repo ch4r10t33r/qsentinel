@@ -272,7 +272,8 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
         line = reviewers.write(directory, reviewers.PACK_LOG, registry, {
             "event": "release", "version": version, "algorithms_sha256": hashlib.sha256(algorithms).hexdigest(),
             "notes_sha256": _notes_digest(notes), "reviewer": signer.reviewer.id, "role": "knowledge",
-            "by": signer.reviewer.name, "at": notes["released_at"]}, signer)
+            "by": signer.reviewer.name, "at": notes["released_at"], "pack": registry.engagement,
+            "root": registry.root}, signer)  # the pack and root signed too, so neither can be edited
         notes["signed"] = {"pack": registry.engagement, "root": registry.root, "reviewer": signer.reviewer.id,
                            "public_key": signer.reviewer.public_key,
                            "fingerprint": reviewers.fingerprint(signer.reviewer.public_key), "line": line}
@@ -315,7 +316,8 @@ def read_release(dest: Path, pack: Path | None = None) -> dict:
     """A release's notes, after checking its signature where it carries one: the signed line must name this
     version, this ``algorithms.yaml`` and these notes, and verify under the key it gives. Given the intel
     ``pack`` it came from, the line must also be in that pack's (checked) log, signed by a reviewer enrolled
-    there with that key; and a pack that enrols reviewers accepts no unsigned release."""
+    there with that key, and the pack id and root it names must be that pack's; and a pack that enrols reviewers
+    accepts no unsigned release. Without ``pack``, the root it names is only as the release states it."""
     dest = Path(dest)
     notes = json.loads((dest / RELEASE_NOTES).read_text(encoding="utf-8"))
     signed = notes.get("signed")
@@ -337,7 +339,9 @@ def read_release(dest: Path, pack: Path | None = None) -> dict:
         "algorithms.yaml has changed since it was signed" if line.get("algorithms_sha256") != algorithms else
         f"{RELEASE_NOTES} has changed since it was signed" if line.get("notes_sha256") != _notes_digest(notes) else
         "the key's fingerprint is not the one given" if reviewers.fingerprint(public) != signed.get("fingerprint") else
-        "it was signed by another reviewer than it names" if line.get("reviewer") != signed.get("reviewer") else None)
+        "it was signed by another reviewer than it names" if line.get("reviewer") != signed.get("reviewer") else
+        "the pack or root it names is not the one signed" if (line.get("pack"), line.get("root")) != (
+            engagement, signed.get("root")) else None)
     if problem is None and not reviewers.verify_signature(public, line, engagement):
         problem = "the signature does not match the key it gives"
     if problem is None and verified is not None:
@@ -345,6 +349,8 @@ def read_release(dest: Path, pack: Path | None = None) -> dict:
         reviewer = enrolled.get(str(line.get("reviewer"))) if enrolled else None
         if enrolled is None or enrolled.engagement != engagement:
             problem = f"it was signed for another pack than {pack}"
+        elif enrolled.root != signed.get("root"):
+            problem = f"it names root {signed.get('root')}, but {pack} is rooted in {enrolled.root}"
         elif reviewer is None or reviewer.public_key != public:
             problem = f"it is not signed with a key enrolled in {pack}"
         elif not any(json.loads(raw) == line for raw in verified.lines if raw.strip().startswith("{")):
