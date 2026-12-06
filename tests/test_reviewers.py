@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from helpers import TODAY, inventory, run, system
+from helpers import TODAY, enrol_reviewer, inventory, lead, revoke_reviewer, run, system
 from qsentinel import pipeline, review, reviewers
 from qsentinel.decisions import DecisionStore
 from qsentinel.reviewers import RoleError
@@ -29,9 +29,7 @@ def engagement(tmp_path):
 
 
 def enrol(out, tmp_path, reviewer_id, roles, name=None):
-    key = tmp_path / f"{reviewer_id}.key"
-    reviewers.enrol(out, reviewer_id, name or reviewer_id.title(), roles, reviewers.keygen(key))
-    return reviewers.signer(out, reviewer_id, key)
+    return enrol_reviewer(out, tmp_path, reviewer_id, roles, name)
 
 
 def lines(out):
@@ -63,15 +61,18 @@ def test_enrolling_keeps_earlier_decisions_in_force_but_closes_the_log_to_unsign
         review.decide(out, assets[("Ed25519", "signature")]["id"], True, "Anyone At All")
     legacy_line = lines(out)[0]
     append(out, legacy_line.replace("Old Reviewer", "Hand Written"))
-    with pytest.raises(ValueError, match="line 2: not signed by an enrolled reviewer"):
+    with pytest.raises(ValueError, match="line 4: not signed by an enrolled reviewer"):
         DecisionStore(out).latest("finding")
 
 
 def test_a_legacy_decision_cannot_be_edited_after_enrolment(engagement, tmp_path):
     out, _ = engagement
     enrol(out, tmp_path, "arao", ["review"])
-    (out / "decisions.jsonl").write_text(lines(out)[0].replace("seen in code review", "anything") + "\n",
-                                         encoding="utf-8")
+    edited = [lines(out)[0].replace("seen in code review", "anything"), *lines(out)[1:]]
+    (out / "decisions.jsonl").write_text("\n".join(edited) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="pinned in reviewers_anchor.json, have been removed or changed"):
+        DecisionStore(out).latest("finding")
+    (out / reviewers.ANCHOR).unlink()  # and the first enrolment's own pin, without the anchor
     with pytest.raises(ValueError, match="recorded before reviewers were enrolled have been changed"):
         DecisionStore(out).latest("finding")
 
@@ -100,9 +101,10 @@ def test_each_gate_needs_its_own_role(engagement, tmp_path, roles, action):
     out, assets = engagement
     (out / "proposals.json").write_text(json.dumps([{"id": "p1", "system": "payments", "collector": "source_code",
                                                      "target": "x", "in_scope": True, "rationale": "r"}]))
+    someone = enrol(out, tmp_path, "someone", roles)
     before = lines(out)
     with pytest.raises(RoleError):
-        action(out, enrol(out, tmp_path, "someone", roles), {"finding": assets[("RSA", "unknown")]["id"], "target": "p1"})
+        action(out, someone, {"finding": assets[("RSA", "unknown")]["id"], "target": "p1"})
     assert lines(out) == before
 
 
@@ -149,11 +151,11 @@ def test_a_signed_line_cannot_be_replayed_into_another_engagement(engagement, tm
     out, assets = engagement
     key = tmp_path / "shared.key"
     public = reviewers.keygen(key)
-    reviewers.enrol(out, "arao", "Asha Rao", ["review"], public)
+    enrol_reviewer(out, tmp_path, "arao", ["review"], "Asha Rao", key=key, public=public)
     review.decide(out, assets[("Ed25519", "signature")]["id"], True, "", signer=reviewers.signer(out, "arao", key))
     other = tmp_path / "other"
     other.mkdir()
-    reviewers.enrol(other, "arao", "Asha Rao", ["review"], public)
+    enrol_reviewer(other, tmp_path, "arao", ["review"], "Asha Rao", key=key, public=public)
     append(other, lines(out)[-1])
     with pytest.raises(ValueError, match="signature does not match"):
         DecisionStore(other).latest("finding")
@@ -168,7 +170,7 @@ def test_only_the_enrolled_key_signs_and_a_revoked_reviewer_cannot(engagement, t
         reviewers.signer(out, "arao", stranger)
     with pytest.raises(ValueError, match="not an enrolled reviewer"):
         reviewers.signer(out, "nobody", stranger)
-    reviewers.revoke(out, "arao")
+    revoke_reviewer(out, tmp_path, "arao")
     with pytest.raises(ValueError, match="revoked"):
         reviewers.signer(out, "arao", tmp_path / "arao.key")
 
@@ -178,7 +180,7 @@ def test_a_decision_dated_after_revocation_is_refused(engagement, tmp_path):
     asha = enrol(out, tmp_path, "arao", ["review"], name="Asha Rao")
     review.decide(out, assets[("Ed25519", "signature")]["id"], True, "", signer=asha)
     DecisionStore(out).latest("finding")  # made while enrolled: valid
-    reviewers.revoke(out, "arao")
+    revoke_reviewer(out, tmp_path, "arao")
     DecisionStore(out).latest("finding")  # and still valid after revocation
     fields = {"subject_type": "finding", "subject_id": "abc", "approved": True, "level": None, "by": "Asha Rao",
               "reason": "", "at": "2999-01-01T00:00:00+00:00", "reviewer": "arao", "role": "review"}
@@ -191,7 +193,7 @@ def test_an_encrypted_key_needs_its_passphrase(engagement, tmp_path, monkeypatch
     out, _ = engagement
     monkeypatch.setenv(reviewers.PASSPHRASE_ENV, "correct horse")
     key = tmp_path / "locked.key"
-    reviewers.enrol(out, "arao", "Asha Rao", ["review"], reviewers.keygen(key))
+    enrol_reviewer(out, tmp_path, "arao", ["review"], "Asha Rao", key=key)
     assert b"ENCRYPTED" in key.read_bytes()
     assert reviewers.signer(out, "arao", key).reviewer.id == "arao"
     monkeypatch.delenv(reviewers.PASSPHRASE_ENV)
@@ -209,11 +211,11 @@ def test_keygen_never_overwrites_a_key(tmp_path):
 def test_one_key_per_reviewer_and_one_id_per_identity(engagement, tmp_path):
     out, _ = engagement
     public = reviewers.keygen(tmp_path / "k")
-    reviewers.enrol(out, "arao", "Asha Rao", ["review"], public)
+    enrol_reviewer(out, tmp_path, "arao", ["review"], "Asha Rao", key=tmp_path / "k", public=public)
     with pytest.raises(ValueError, match="already enrolled"):
-        reviewers.enrol(out, "bob", "Bob", ["review"], public)
+        reviewers.enrol(out, "bob", "Bob", ["review"], public, signer=lead(out, tmp_path))
     with pytest.raises(ValueError, match="already enrolled"):
-        reviewers.enrol(out, "arao", "Asha Rao", ["signoff"], reviewers.keygen(tmp_path / "k2"))
+        reviewers.enrol(out, "arao", "Asha Rao", ["signoff"], reviewers.keygen(tmp_path / "k2"), signer=lead(out, tmp_path))
 
 
 def cli(*args):
@@ -229,8 +231,11 @@ def test_the_cli_takes_a_free_text_name_or_an_enrolled_key_never_both(engagement
     key = tmp_path / "arao.key"
     made = cli("reviewer", "keygen", "-o", key)
     public = made.stdout.strip().splitlines()[-1]
-    assert cli("reviewer", "add", out, "--id", "arao", "--name", "Asha Rao", "--role", "review",
-               "--public-key", public).returncode == 0
+    refused = cli("reviewer", "add", out, "--id", "arao", "--name", "Asha Rao", "--role", "review",
+                  "--public-key", public)
+    assert refused.returncode == 1 and "root of trust" in refused.stderr  # the first enrolment needs its own key
+    added = cli("reviewer", "add", out, "--id", "arao", "--name", "Asha Rao", "--role", "review", "--key", key)
+    assert added.returncode == 0 and "Root of trust: ed25519:" in added.stdout, added.stderr
     refused = cli("decide", out, finding, "approve", "--by", "Asha Rao")
     assert refused.returncode == 1 and "instead of --by" in refused.stderr
     done = cli("decide", out, finding, "approve", "--as", "arao", "--key", key)

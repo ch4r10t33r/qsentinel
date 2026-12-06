@@ -52,3 +52,35 @@ def system(**overrides):
         "targets": [{"collector": "source_code", "target": str(REPO)}],
     }
     return base | overrides
+
+
+def _lead_key(out, tmp_path):
+    import hashlib
+    return Path(tmp_path) / f"lead-{hashlib.sha256(str(Path(out).resolve()).encode()).hexdigest()[:8]}.key"
+
+
+def lead(out, tmp_path):
+    """The reviewer who roots ``out``'s registry: enrolled first, with their own key, holding the role that enrols
+    and revokes others (signoff; in an intel pack, knowledge)."""
+    from qsentinel import reviewers
+    key = _lead_key(out, tmp_path)
+    if reviewers.load(out) is None:
+        role = reviewers.ADMIN[reviewers.load_log_kind(out)]
+        reviewers.enrol(out, "lead", "The Lead", [role], reviewers.keygen(key), key=key)
+    return reviewers.signer(out, "lead", key)
+
+
+def enrol_reviewer(out, tmp_path, reviewer_id, roles, name=None, key=None, public=None):
+    """Enrol a reviewer as the lead does (see ``lead``), with a new key unless ``key`` and ``public`` are given,
+    and load them as a signer."""
+    from qsentinel import reviewers
+    if key is None or public is None:
+        key = key or Path(tmp_path) / f"{reviewer_id}.key"
+        public = reviewers.keygen(key)
+    reviewers.enrol(out, reviewer_id, name or reviewer_id.title(), list(roles), public, signer=lead(out, tmp_path))
+    return reviewers.signer(out, reviewer_id, key)
+
+
+def revoke_reviewer(out, tmp_path, reviewer_id):
+    from qsentinel import reviewers
+    return reviewers.revoke(out, reviewer_id, lead(out, tmp_path))

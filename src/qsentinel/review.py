@@ -142,5 +142,6 @@ def signoff(out: Path, by: str, signer: Signer | None = None) -> None:
     _, body = report.read_text(encoding="utf-8").split("\n", 1)
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by, signer=signer,
                                       anchor=reviewers.read_anchor(out) if signer else None)
-    who = f"{decision.by} (reviewer {decision.reviewer}, signed)" if decision.reviewer else decision.by
+    root = reviewers.load(out).root if decision.reviewer else ""  # type: ignore[union-attr]  # signed: enrolled
+    who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {root})" if decision.reviewer else decision.by
     report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}", encoding="utf-8")

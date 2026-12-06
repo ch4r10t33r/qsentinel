@@ -1,33 +1,39 @@
 """Authenticated reviewers and their roles (issue #8). Offline: no identity provider, nothing leaves the machine.
 
-The engagement lead enrols each reviewer in the engagement's ``reviewers.yaml`` with an Ed25519 public key and
-the roles they hold. The reviewer keeps the private key. Every decision they record carries their reviewer id
-and a signature over the decision, the role it was made under and the engagement, so the log shows who decided
-and cannot be extended by anyone without an enrolled key.
+The engagement lead enrols each reviewer, with an Ed25519 public key and the roles they hold, in the engagement's
+decision log (copied to ``reviewers.yaml``). The reviewer keeps the private key. Every decision they record carries
+their reviewer id and a signature over the decision, the role it was made under and the engagement, so the log
+shows who decided and cannot be extended by anyone without an enrolled key, short of replacing the registry whole
+(see the end of this note).
 
 Roles separate the three gates: ``scope`` approves or rejects proposed targets, ``review`` rules on findings
 (approve, reject, accept), rates rubric activities and records manual coverage, and ``signoff`` issues the
 report. A reviewer may hold any of them.
 
-An intel pack has a ``reviewers.yaml`` of its own, in the same format and enrolled with the same commands, whose
+An intel pack has a registry of its own, in the same format and enrolled with the same commands, whose
 reviewers hold the fourth role, ``knowledge``: deciding knowledge-base proposals and releasing the knowledge base.
 Its log is the pack's ``kb_decisions.jsonl``, signed and pinned exactly as an engagement's ``decisions.jsonl``.
 
-Older engagements have no ``reviewers.yaml`` and keep working exactly as before, with free-text ``--by``. Once
-the first reviewer is enrolled, the decisions already in the log are pinned by count and hash as *legacy*: they
-stay in force (they were valid when made) and are shown as unauthenticated. Every line after them must be
-signed by an enrolled reviewer holding the role, or the log is refused, as a malformed line is.
+Engagements that never enrolled a reviewer keep working exactly as before, with free-text ``--by``.
 
-Each signed line also carries its line number (``seq``) and the hash of the line above it (``prev``), so a signed
-line replayed, moved or removed from among the others breaks the chain. Removing lines from the end leaves the
-chain whole, so the log's length and hash are also pinned outside it, in ``reviewers_anchor.json`` (updated on
-every decision, and copied into ``run.json`` by ``assess``): a log shorter than that, or with other lines
-there, is refused.
+Enrolments are themselves lines of the log. The first is signed with the first reviewer's own key: that key's
+fingerprint is the registry's *root of trust*, and the line pins the decisions already in the log by count and
+hash as *legacy* (they stay in force, shown as unauthenticated). Every later enrolment or revocation is a line
+signed by a reviewer holding ``signoff`` (in a pack, ``knowledge``), so nobody without an enrolled key can enrol
+one. ``reviewers.yaml`` is a copy of what the log establishes and is refused if it says anything else. Every line
+after the first enrolment must be signed by a reviewer enrolled at that point, under a role they hold.
 
-The anchor also records the registry's random id and the hash of ``reviewers.yaml`` as ``reviewer add`` and
-``revoke`` last wrote it. A registry removed (which would bring back free-text names) or changed by any other
-means (a key swapped, a reviewer re-enrolled so that a forged line is pinned as legacy) is refused until it is
-restored.
+Each signed line carries its line number (``seq``) and the hash of the line above it (``prev``), so a signed line
+replayed, moved or removed from among the others breaks the chain. Removing lines from the end leaves the chain
+whole, so the log's length and hash are also recorded outside it, in ``reviewers_anchor.json`` (on every write),
+in ``run.json`` and in each assessment in ``history/``: a log that no longer starts with every recorded head is
+refused, and so is a log with no enrolment where any of them, or a pinned root, shows there was one.
+
+What this does not do: these records sit in the same directory. Someone who can rewrite every file in it can
+replace the whole registry with one of their own, rooted in their own key. The root fingerprint is therefore
+printed in the report and the dashboard, recorded in ``run.json``, and can be pinned (``reviewers: {root: ...}``
+in the manifest, or in an intel pack's ``pack.yaml``), after which a registry with any other root is refused.
+A client checks the fingerprint printed in the issued report against the one they were given.
 """
 
 from __future__ import annotations
@@ -37,18 +43,26 @@ import hashlib
 import json
 import os
 import secrets
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
-from typing import Literal
+from typing import Concatenate, Literal, ParamSpec, TypeVar
 
 import yaml
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 FILE = "reviewers.yaml"
+LOCK = ".qsentinel.lock"  # held while a log is checked, extended and re-pinned, so writers never interleave
+LOCK_TIMEOUT = 120.0  # seconds to wait for another writer before giving up
 ANCHOR = "reviewers_anchor.json"  # the log's head, kept outside the log so that truncating it is noticed
 PASSPHRASE_ENV = "QSENTINEL_REVIEWER_PASSPHRASE"  # decrypts (and, at keygen, encrypts) a reviewer's private key
 Role = Literal["scope", "review", "signoff", "knowledge"]
@@ -60,6 +74,9 @@ ENGAGEMENT_LOG: Log = "decisions.jsonl"
 PACK_LOG: Log = "kb_decisions.jsonl"
 # The roles each kind of registry enrols: a pack decides only knowledge-base proposals, an engagement never does.
 ROLES_IN: dict[str, tuple[Role, ...]] = {ENGAGEMENT_LOG: ("scope", "review", "signoff"), PACK_LOG: ("knowledge",)}
+# Who enrols and revokes reviewers once the first is enrolled: whoever issues the report, or releases the KB.
+ADMIN: dict[str, Role] = {ENGAGEMENT_LOG: "signoff", PACK_LOG: "knowledge"}
+PACK_CONFIG = "pack.yaml"  # an intel pack's settings: ``reviewers: {root: <fingerprint>}`` pins its root of trust
 _PACK_FILES = ("kb_proposals.json", PACK_LOG, "intel.jsonl")
 _ENGAGEMENT_FILES = ("manifest.yaml", ENGAGEMENT_LOG, "observations.jsonl", "inventory.json")
 
@@ -73,18 +90,25 @@ class Reviewer(BaseModel):
     name: str = Field(min_length=1)
     roles: list[Role]
     public_key: str  # raw Ed25519 public key, base64
-    # Decisions after this time are not accepted from this reviewer. To take a role away, revoke the identity
-    # and enrol a new one: past decisions are checked against the roles held now.
+    # When the reviewer was revoked. To take a role away, revoke the identity and enrol a new one: past decisions
+    # are checked against the roles held now.
     revoked: str | None = None
-    # How many lines the log had when the reviewer was revoked: any line of theirs below that is refused, whatever
-    # time it claims, since a key kept after revocation can write any time it likes. Older registries have none.
-    revoked_after_line: int | None = None
+    # The log line that revoked them: any line of theirs below it is refused, whatever time it claims, since a key
+    # kept after revocation can write any time it likes. Set exactly when ``revoked`` is: a revocation without it
+    # would refuse nothing.
+    revoked_after_line: int | None = Field(default=None, ge=1)
 
     @field_validator("public_key")
     @classmethod
     def _key(cls, value: str) -> str:
         _public(value)
         return value
+
+    @model_validator(mode="after")
+    def _revocation(self) -> Reviewer:
+        if (self.revoked is None) != (self.revoked_after_line is None):
+            raise ValueError("a revoked reviewer needs both revoked and revoked_after_line (the line that revoked them)")
+        return self
 
 
 class Legacy(BaseModel):
@@ -96,11 +120,17 @@ class Legacy(BaseModel):
 
 
 class Registry(BaseModel):
+    """Who may decide, as the signed enrolments in the log establish it. ``reviewers.yaml`` is a copy of this,
+    checked against the log on every read."""
+
     engagement: str  # random, bound into every signature so a signed line cannot be replayed into another engagement
     legacy: Legacy = Legacy()
-    # The decision log this registry authenticates: an engagement's, or an intel pack's. Older registries have none.
-    log: Log = ENGAGEMENT_LOG
+    log: Log = ENGAGEMENT_LOG  # the decision log it authenticates: an engagement's, or an intel pack's
+    root: str  # fingerprint of the first reviewer's key, which signed the first enrolment: the root of trust
     reviewers: list[Reviewer] = []
+    # An intel pack's legacy acceptances: proposal id to the digest of the change accepted, as the first enrolment
+    # found it, so that a legacy acceptance's change cannot be rewritten afterwards.
+    legacy_changes: dict[str, str] = {}
 
     def get(self, reviewer_id: str) -> Reviewer | None:
         return next((r for r in self.reviewers if r.id == reviewer_id), None)
@@ -117,33 +147,9 @@ def _encode(key: Ed25519PublicKey) -> str:
     return base64.b64encode(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
 
 
-def load(out: Path, log: str | None = None) -> Registry | None:
-    """The registry in ``out``, or None. With ``log``, refuse a registry that authenticates another kind of log
-    (an intel pack's where an engagement's is expected, or the reverse). Refuses a registry that the anchor shows
-    was removed or changed other than by ``enrol`` or ``revoke``."""
-    path = Path(out) / FILE
-    anchor = read_anchor(out)
-    if not path.exists():
-        if anchor and anchor.get("engagement"):
-            raise ValueError(f"{path} has been removed, but {ANCHOR} shows reviewers were enrolled here; restore it "
-                             "(without it, decisions would be recorded under free-text names again)")
-        return None
-    if anchor and anchor.get("engagement") and _sha(path.read_text(encoding="utf-8")) != anchor["reviewers_sha256"]:
-        raise ValueError(f"{path} was changed other than by `qsentinel reviewer add` or `revoke` (it no longer "
-                         f"matches {ANCHOR}); restore it")
-    try:
-        registry = Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
-    except (ValueError, yaml.YAMLError) as exc:
-        raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
-    if log is not None and registry.log != log:
-        kinds: dict[str, str] = {PACK_LOG: "an intel pack", ENGAGEMENT_LOG: "an engagement"}
-        raise ValueError(f"{path} enrols reviewers for {kinds[registry.log]}, but {out} is used as {kinds[log]} here")
-    return registry
-
-
-def _save(out: Path, registry: Registry) -> None:
-    text = yaml.safe_dump(registry.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
-    (Path(out) / FILE).write_text(text, encoding="utf-8")
+def fingerprint(public_key: str) -> str:
+    """A reviewer key's fingerprint, as printed in reports and pinned in a manifest: ``ed25519:<sha256 hex>``."""
+    return "ed25519:" + hashlib.sha256(base64.b64decode(public_key, validate=True)).hexdigest()
 
 
 def read_log(path: Path) -> list[str]:
@@ -154,16 +160,273 @@ def read_log(path: Path) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
-def _log_lines(out: Path, log: str) -> list[str]:
-    return read_log(Path(out) / log)
-
-
 def _digest(lines: list[str]) -> str:
     return hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
 
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _log_for(out: Path) -> Log:
+    """Which decision log ``out`` holds: an intel pack's or an engagement's, by the files present."""
+    pack = [n for n in _PACK_FILES if (Path(out) / n).exists()]
+    engagement = [n for n in _ENGAGEMENT_FILES if (Path(out) / n).exists()]
+    if pack and engagement:
+        raise ValueError(f"{out} holds both an intel pack ({', '.join(pack)}) and an engagement "
+                         f"({', '.join(engagement)}); keep them in separate directories to enrol reviewers")
+    return PACK_LOG if pack else ENGAGEMENT_LOG
+
+
+def _kind(log: str) -> str:
+    return "an intel pack" if log == PACK_LOG else "an engagement"
+
+
+# --- reading and checking a log ---
+
+@dataclass
+class Verified:
+    """A log that passed every check: the registry its enrolments establish (None where nobody is enrolled), and
+    its decision lines as written, each with its line number under ``_line`` (registry events left out)."""
+
+    registry: Registry | None
+    entries: list[dict]
+    lines: list[str]
+
+
+def verify(out: Path, log: Log) -> Verified:
+    """Read ``out``'s log and check it whole. Raises, naming the line, on anything a reviewer did not sign after
+    the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root or anchor that
+    does not match the log."""
+    out, path = Path(out), Path(out) / log
+    _check_kind(out, log)
+    lines = read_log(path)
+    parsed = []
+    for n, line in enumerate(lines, 1):
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            raise ValueError(f"{path}, line {n}, is not valid JSON; correct or remove that line")
+        parsed.append({**d, "_line": n})
+    genesis = next((d for d in parsed if d.get("event") == "genesis"), None)
+    if stray := next((d for d in parsed if "event" in d and (genesis is None or d["_line"] < genesis["_line"])), None):
+        raise ValueError(f"{path}, line {stray['_line']}: a reviewer enrolment or release recorded before the first "
+                         "enrolment; remove that line")
+    registry = None
+    anchors = _anchors(out)
+    for where, anchor in anchors:  # first: a log cut short or rewritten is named as such
+        n = int(anchor.get("log_lines", 0))
+        if n > len(lines) or _digest(lines[:n]) != anchor.get("log_sha256"):
+            raise ValueError(f"{path}: the first {n} decision line(s), pinned in {where}, have been removed or "
+                             "changed since (the log was truncated or rewritten); restore them")
+    if genesis is None:
+        _refuse_missing(out, log, path, anchors)
+    else:
+        registry = _replay(log, path, lines, parsed, genesis)
+        _check_root(out, log, registry)
+        for where, anchor in anchors:
+            if anchor.get("engagement") != registry.engagement or anchor.get("root") != registry.root:
+                raise ValueError(f"{path}: {where} records another registry (root {anchor.get('root')}) than the "
+                                 f"log's ({registry.root}); restore the log")
+    _check_cache(out, log, registry)
+    return Verified(registry, [d for d in parsed if "event" not in d], lines)
+
+
+def _replay(log: Log, path: Path, lines: list[str], parsed: list[dict], genesis: dict) -> Registry:
+    """The registry the log's signed enrolments establish, checking every line after the first enrolment."""
+    n = genesis["_line"]
+    legacy = Legacy(lines=n - 1, sha256=_digest(lines[:n - 1]))
+
+    def refuse(line: int, problem: str) -> ValueError:
+        return ValueError(f"{path}, line {line}: {problem}. Every line after reviewers were enrolled must be "
+                          "recorded by an enrolled reviewer with their key; remove that line")
+
+    try:
+        first = Reviewer.model_validate(genesis.get("enrol"))
+        registry = Registry(engagement=str(genesis.get("engagement")), legacy=legacy, log=log,
+                            root=fingerprint(first.public_key), reviewers=[first],
+                            legacy_changes=genesis.get("legacy_changes") or {})
+    except ValueError as exc:
+        raise refuse(n, f"the first enrolment is malformed ({exc})") from None
+    if genesis.get("log") != log or genesis.get("legacy") != legacy.model_dump():
+        raise ValueError(f"{path}: the {n - 1} decision line(s) recorded before reviewers were enrolled have been "
+                         "changed since the first enrolment pinned them; restore them")
+    if genesis.get("reviewer") != first.id or genesis.get("by") != first.name or first.revoked:
+        raise refuse(n, "the first enrolment is not signed by the reviewer it enrols")
+    if problem := _signature(registry, first, genesis) or _chained(genesis, lines):
+        raise refuse(n, problem)
+    latest = str(genesis.get("at", ""))
+    for d in parsed:
+        if d["_line"] <= n:
+            continue
+        problem = _problem(registry, d, lines)
+        if problem is None and str(d.get("at", "")) < latest:
+            problem = f"dated {d.get('at')}, before the signed line above it ({latest}); times only move forward"
+        if problem:
+            raise refuse(d["_line"], problem)
+        latest = str(d.get("at", ""))
+    return registry
+
+
+def _signature(registry: Registry, reviewer: Reviewer, d: dict) -> str | None:
+    fields = {k: v for k, v in d.items() if k != "_line"}
+    try:
+        _public(reviewer.public_key).verify(base64.b64decode(str(d.get("sig")), validate=True),
+                                            payload(fields, registry.engagement))
+    except (InvalidSignature, ValueError):
+        return f"the signature does not match {reviewer.id}'s key (the line was changed, or signed elsewhere)"
+    return None
+
+
+def _chained(d: dict, lines: list[str]) -> str | None:
+    n = d["_line"]
+    if d.get("seq") != n or d.get("prev") != _sha(lines[n - 2] if n > 1 else ""):
+        return ("out of sequence: it is not chained to the line above it (a signed line was replayed, moved or "
+                "removed)")
+    return None
+
+
+def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
+    """What is wrong with a line after the first enrolment, or None. A valid enrolment or revocation is applied to
+    ``registry``, so each line is judged by the reviewers enrolled at that point in the log."""
+    if not d.get("reviewer") or not d.get("sig"):
+        return "not signed by an enrolled reviewer"
+    reviewer = registry.get(d["reviewer"])
+    if reviewer is None:
+        return f"signed as {d['reviewer']}, who is not enrolled"
+    if problem := _signature(registry, reviewer, d):
+        return problem
+    if reviewer.revoked_after_line is not None and d["_line"] > reviewer.revoked_after_line:
+        return f"recorded after {reviewer.id} was revoked (on line {reviewer.revoked_after_line})"
+    event = d.get("event")
+    if event is None:  # a decision. Every line of a pack's log is a knowledge-base decision.
+        role = "knowledge" if registry.log == PACK_LOG else ROLE_FOR.get(d.get("subject_type", ""))
+    elif event in ("enrol", "revoke"):
+        role = ADMIN[registry.log]
+    elif event == "release" and registry.log == PACK_LOG:
+        role = "knowledge"
+    else:
+        return f"{event!r} is not something {_kind(registry.log)}'s log records"
+    if d.get("role") != role or role not in reviewer.roles:
+        return f"{reviewer.id} does not hold the {role} role this {event or 'decision'} needs"
+    if d.get("by") != reviewer.name:
+        return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
+    if problem := _chained(d, lines):
+        return problem
+    if event == "enrol":
+        try:
+            new = Reviewer.model_validate(d.get("enrol"))
+        except ValueError as exc:
+            return f"the enrolment is malformed ({exc})"
+        if new.revoked or set(new.roles) - set(ROLES_IN[registry.log]):
+            return f"enrols roles {_kind(registry.log)} does not have, or a revoked reviewer"
+        if registry.get(new.id) or any(r.public_key == new.public_key for r in registry.reviewers):
+            return f"enrols {new.id} or their key a second time"
+        registry.reviewers.append(new)
+    elif event == "revoke":
+        target = registry.get(str(d.get("revoke")))
+        if target is None or target.revoked:
+            return f"revokes {d.get('revoke')}, who is not an enrolled, unrevoked reviewer"
+        target.revoked, target.revoked_after_line = str(d.get("at")), d["_line"]
+    return None
+
+
+def _pinned_root(out: Path, log: str) -> str | None:
+    """The root fingerprint pinned for ``out``: ``reviewers: {root: ...}`` in the engagement's manifest, or in an
+    intel pack's ``pack.yaml``."""
+    path = Path(out) / ("manifest.yaml" if log == ENGAGEMENT_LOG else PACK_CONFIG)
+    if not path.exists():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"cannot read {path} ({exc})") from None
+    root = (data.get("reviewers") or {}).get("root") if isinstance(data, dict) else None
+    return str(root) if root else None
+
+
+def _check_root(out: Path, log: str, registry: Registry) -> None:
+    if (pinned := _pinned_root(out, log)) and pinned != registry.root:
+        raise ValueError(f"{Path(out) / log}: its reviewers are rooted in key {registry.root}, but the pinned root is "
+                         f"{pinned}; this is not the registry that was agreed")
+
+
+def _anchors(out: Path) -> list[tuple[str, dict]]:
+    """Every record of the log's head and registry kept outside the log: the anchor file, the copy in ``run.json``
+    and the copies in the assessment history."""
+    found = []
+    sources = [(Path(out) / ANCHOR, None), (Path(out) / "run.json", "reviewers_anchor")]
+    sources += [(p, "reviewers_anchor") for p in sorted((Path(out) / "history").glob("*/run.json"))]
+    for path, key in sources:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise ValueError(f"cannot read {path} ({exc}); restore it") from None
+        anchor = data if key is None else data.get(key)
+        if isinstance(anchor, dict) and anchor.get("engagement"):
+            found.append((path.relative_to(out).as_posix(), anchor))
+    return found
+
+
+def _refuse_missing(out: Path, log: str, path: Path, anchors: list[tuple[str, dict]]) -> None:
+    """With no enrolment in the log: refuse if anything outside it shows reviewers were enrolled here."""
+    evidence = [where for where, _ in anchors]
+    if pinned := _pinned_root(out, log):
+        evidence.append(f"the pinned root {pinned}")
+    if evidence:
+        raise ValueError(f"{path} holds no reviewer enrolment, but reviewers were enrolled here ({', '.join(evidence)}): "
+                         "the log or its first enrolment was removed or cut short; restore it (without it, decisions "
+                         "would be recorded under free-text names again)")
+
+
+def _check_kind(out: Path, log: str) -> None:
+    path = Path(out) / FILE
+    try:
+        cached = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
+    if isinstance(cached, dict) and cached.get("log", log) != log:
+        raise ValueError(f"{path} enrols reviewers for {_kind(cached['log'])}, but {out} is used as {_kind(log)} here")
+
+
+def _check_cache(out: Path, log: str, registry: Registry | None) -> None:
+    """``reviewers.yaml`` must say what the log says. A missing copy is fine: the log is what counts."""
+    path = Path(out) / FILE
+    if not path.exists():
+        return
+    try:
+        cached = Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
+    if cached.log != log:
+        raise ValueError(f"{path} enrols reviewers for {_kind(cached.log)}, but {out} is used as {_kind(log)} here")
+    if registry is None:
+        raise ValueError(f"{path} enrols reviewers, but {Path(out) / log} holds no enrolment: the log or its first "
+                         "enrolment was removed or cut short; restore it")
+    if cached.model_dump() != registry.model_dump():
+        raise ValueError(f"{path} does not match the enrolments signed in {Path(out) / log} (it was changed by hand); "
+                         "restore it, or remove it to have it rewritten by the next `qsentinel reviewer` command")
+
+
+def load(out: Path, log: Log | None = None) -> Registry | None:
+    """The registry ``out``'s log establishes, after checking the whole log; None where nobody is enrolled. With
+    ``log``, the kind of directory it is used as (an engagement's or an intel pack's)."""
+    if log is None:
+        path = Path(out) / FILE
+        cached = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else None
+        log = load_log_kind(out) if isinstance(cached, dict) else _log_for(out)
+    return verify(out, log).registry
+
+
+def _save(out: Path, registry: Registry) -> None:
+    text = yaml.safe_dump(registry.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
+    (Path(out) / FILE).write_text(text, encoding="utf-8")
 
 
 def chain(path: Path) -> dict:
@@ -174,79 +437,202 @@ def chain(path: Path) -> dict:
 
 
 def read_anchor(out: Path) -> dict | None:
-    """The pinned head of ``out``'s decision log: the anchor file, or the copy the last ``assess`` kept in
-    ``run.json`` if the file is gone."""
-    for path, key in ((Path(out) / ANCHOR, None), (Path(out) / "run.json", "reviewers_anchor")):
-        if path.exists():
+    """The anchor file's record of the registry and the log's head, or None."""
+    path = Path(out) / ANCHOR
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+_held = threading.local()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+@contextmanager
+def locked(out: Path) -> Iterator[None]:
+    """Hold ``out``'s write lock: one writer at a time, across processes, checks the log, chains the next line to
+    its last, appends it and re-pins the head. Two writers chaining to the same last line would otherwise leave a
+    log every later read refuses. Reentrant within a thread; the lock goes with the process if it dies."""
+    path = (Path(out) / LOCK).resolve()
+    held: set[Path] = _held.__dict__.setdefault("paths", set())
+    if path in held:
+        yield
+        return
+    with path.open("a+b") as f:
+        _acquire(f.fileno(), path)
+        held.add(path)
+        try:
+            yield
+        finally:
+            held.discard(path)
+            _release(f.fileno())
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _acquire(fd: int, path: Path) -> None:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except ValueError as exc:
-                raise ValueError(f"cannot read {path} ({exc}); restore it") from None
-            if key is None or data.get(key):
-                return data if key is None else data[key]
-    return None
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # the first byte, as every writer locks it
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{path} is held by another qsentinel command; try again") from None
+                time.sleep(0.05)
+
+    def _release(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _acquire(fd: int, path: Path) -> None:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{path} is held by another qsentinel command; try again") from None
+                time.sleep(0.05)
+
+    def _release(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def record_anchor(out: Path, registry: Registry, keep_head: bool = False) -> None:
-    """Pin the registry as it is now and the decision log's head: as it stands now (called by whatever appends to
-    the log, after the log was checked), or with ``keep_head`` as last pinned (``enrol`` and ``revoke``, which do
-    not check the log)."""
-    lines = _log_lines(out, registry.log)
-    anchor = {"engagement": registry.engagement,
-              "reviewers_sha256": _sha((Path(out) / FILE).read_text(encoding="utf-8")),
-              "log_lines": len(lines), "log_sha256": _digest(lines)}
-    if keep_head and (old := read_anchor(out)):
-        anchor |= {"log_lines": old["log_lines"], "log_sha256": old["log_sha256"]}
+def exclusive(func: Callable[Concatenate[Path, _P], _R]) -> Callable[Concatenate[Path, _P], _R]:
+    """Run ``func(out, ...)`` holding ``out``'s write lock (see ``locked``)."""
+    @wraps(func)
+    def run(out: Path, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with locked(out):
+            return func(out, *args, **kwargs)
+    return run
+
+
+def _record_anchor(out: Path, registry: Registry) -> None:
+    lines = read_log(Path(out) / registry.log)
+    anchor = {"engagement": registry.engagement, "root": registry.root, "log_lines": len(lines),
+              "log_sha256": _digest(lines)}
     (Path(out) / ANCHOR).write_text(json.dumps(anchor, indent=2) + "\n", encoding="utf-8")
 
 
-def _log_for(out: Path) -> Log:
-    """Which decision log a first enrolment in ``out`` authenticates: an intel pack's or an engagement's."""
-    pack = [n for n in _PACK_FILES if (Path(out) / n).exists()]
-    engagement = [n for n in _ENGAGEMENT_FILES if (Path(out) / n).exists()]
-    if pack and engagement:
-        raise ValueError(f"{out} holds both an intel pack ({', '.join(pack)}) and an engagement "
-                         f"({', '.join(engagement)}); keep them in separate directories to enrol reviewers")
-    return PACK_LOG if pack else ENGAGEMENT_LOG
+def write(out: Path, log: str, registry: Registry | None, fields: dict, signer: Signer | None) -> dict:
+    """Append one line to ``out``'s log, which the caller has just verified: chained and signed by ``signer``
+    where given, written in ASCII so no character in it can split the line, and then pinned in the anchor."""
+    path = Path(out) / log
+    fields = dict(fields)
+    if signer is not None:
+        fields |= chain(path)
+        fields["sig"] = signer.sign(fields)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(fields, ensure_ascii=True, separators=(",", ":")) + "\n")
+    if registry is not None:
+        _record_anchor(out, registry)
+    return fields
 
 
-def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: str) -> Reviewer:
-    """Add a reviewer. The first enrolment creates the registry and pins the decisions recorded so far."""
-    registry = load(out)
-    log = registry.log if registry else _log_for(out)
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@exclusive
+def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: str,
+          signer: Signer | None = None, key: Path | None = None) -> Reviewer:
+    """Enrol a reviewer, as a signed line in the log.
+
+    The first enrolment is signed with the new reviewer's own private key (``key``): their key becomes the root
+    of trust, and the line pins the decisions recorded so far as legacy. Every later one is signed by an enrolled
+    reviewer holding ``signoff`` (in an intel pack, ``knowledge``), given as ``signer``.
+    """
+    log = load_log_kind(out)
+    registry = verify(out, log).registry
     allowed = ROLES_IN[log]
     if not roles:
         raise ValueError(f"give at least one role ({', '.join(allowed)})")
     if wrong := sorted(set(roles) - set(allowed)):
-        where = "an intel pack" if log == PACK_LOG else "an engagement"
-        raise ValueError(f"{', '.join(wrong)} is not a role in {where}; its reviewers hold {', '.join(allowed)}")
+        raise ValueError(f"{', '.join(wrong)} is not a role in {_kind(log)}; its reviewers hold {', '.join(allowed)}")
+    new = Reviewer(id=reviewer_id, name=name, roles=sorted(set(roles), key=list(ROLES).index),  # type: ignore[arg-type]
+                   public_key=public_key)
+    entry = new.model_dump(exclude_none=True)
     if registry is None:
-        lines = _log_lines(out, log)
-        registry = Registry(engagement=secrets.token_hex(16), legacy=Legacy(lines=len(lines), sha256=_digest(lines)),
-                            log=log)
-    reviewer = Reviewer(id=reviewer_id, name=name, roles=sorted(set(roles), key=list(ROLES).index),  # type: ignore[arg-type]
-                        public_key=public_key)
-    if registry.get(reviewer_id):
-        raise ValueError(f"reviewer {reviewer_id} is already enrolled; revoke it and enrol a new id to change it")
-    if any(r.public_key == public_key for r in registry.reviewers):
-        raise ValueError("that public key is already enrolled: each reviewer needs a key of their own")
-    registry.reviewers.append(reviewer)
-    _save(out, registry)
-    record_anchor(out, registry, keep_head=True)
-    return reviewer
+        if key is None:
+            raise ValueError(f"the first reviewer enrolled becomes the root of trust of {out}: give their private key "
+                             "(--key) so that the enrolment is signed with it")
+        private = _private(key)
+        if _encode(private.public_key()) != public_key:
+            raise ValueError(f"{key} is not the private key of the public key being enrolled")
+        lines = read_log(Path(out) / log)
+        first = Signer(new, private, secrets.token_hex(16))
+        fields = {"event": "genesis", "engagement": first.engagement, "log": log,
+                  "legacy": Legacy(lines=len(lines), sha256=_digest(lines)).model_dump(), "enrol": entry,
+                  "reviewer": new.id, "by": new.name, "at": _now()}
+        if log == PACK_LOG:
+            from qsentinel.intel.proposals import legacy_changes  # the pack module imports this one
+            fields["legacy_changes"] = legacy_changes(Path(out), lines)
+        write(out, log, None, fields, first)
+    else:
+        if signer is None:
+            raise ValueError(f"{out} already enrols reviewers: another is enrolled by one holding the "
+                             f"{ADMIN[log]} role (--as <id> --key <file>)")
+        admin = _admin(registry, signer, log)
+        if registry.get(reviewer_id):
+            raise ValueError(f"reviewer {reviewer_id} is already enrolled; revoke it and enrol a new id to change it")
+        if any(r.public_key == public_key for r in registry.reviewers):
+            raise ValueError("that public key is already enrolled: each reviewer needs a key of their own")
+        write(out, log, registry, {"event": "enrol", "enrol": entry, "reviewer": admin.reviewer.id,
+                                   "role": ADMIN[log], "by": admin.reviewer.name, "at": _now()}, admin)
+    _rewrite_cache(out, log)
+    return new
 
 
-def revoke(out: Path, reviewer_id: str) -> Reviewer:
-    registry = load(out)
-    reviewer = registry.get(reviewer_id) if registry else None
-    if registry is None or reviewer is None:
+@exclusive
+def revoke(out: Path, reviewer_id: str, signer: Signer) -> Reviewer:
+    """Revoke a reviewer from this point in the log on, as a line signed by one holding ``signoff`` (in an intel
+    pack, ``knowledge``). Their earlier decisions stand."""
+    log = load_log_kind(out)
+    registry = verify(out, log).registry
+    target = registry.get(reviewer_id) if registry else None
+    if registry is None or target is None:
         raise ValueError(f"no enrolled reviewer {reviewer_id}")
-    if reviewer.revoked is None:
-        reviewer.revoked = datetime.now(UTC).isoformat(timespec="seconds")
-        reviewer.revoked_after_line = len(_log_lines(out, registry.log))
-        _save(out, registry)
-        record_anchor(out, registry, keep_head=True)
-    return reviewer
+    if target.revoked is None:
+        admin = _admin(registry, signer, log)
+        write(out, log, registry, {"event": "revoke", "revoke": reviewer_id, "reviewer": admin.reviewer.id,
+                                   "role": ADMIN[log], "by": admin.reviewer.name, "at": _now()}, admin)
+        _rewrite_cache(out, log)
+    current = load(out, log)
+    assert current is not None
+    return current.get(reviewer_id) or target
+
+
+def load_log_kind(out: Path) -> Log:
+    """The kind of log ``out`` keeps: as its registry copy says, else by the files present."""
+    path = Path(out) / FILE
+    if path.exists():
+        cached = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(cached, dict) and cached.get("log") in (ENGAGEMENT_LOG, PACK_LOG):
+            return cached["log"]
+    return _log_for(out)
+
+
+def _admin(registry: Registry, signer: Signer, log: str) -> Signer:
+    if registry.engagement != signer.engagement:
+        raise ValueError("the signing key was loaded for another registry's reviewers")
+    current = refresh(registry, signer)
+    if ADMIN[log] not in current.reviewer.roles:
+        raise RoleError(f"{current.reviewer.name} ({current.reviewer.id}) does not hold the {ADMIN[log]} role, which "
+                        f"enrolling and revoking reviewers in {_kind(log)} needs")
+    return current
+
+
+def _rewrite_cache(out: Path, log: Log) -> None:
+    (Path(out) / FILE).unlink(missing_ok=True)  # rewritten from the log, which was just extended
+    registry = verify(out, log).registry
+    assert registry is not None
+    _save(out, registry)
+    _record_anchor(out, registry)  # the first enrolment too: cutting it out alone is then noticed
 
 
 def keygen(path: Path) -> str:
@@ -293,16 +679,7 @@ _WHAT = {"target": "approving scope", "finding": "ruling on a finding", "rubric"
          "proposal": "deciding a knowledge-base proposal", "release": "releasing the knowledge base"}
 
 
-def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
-    """Load ``reviewer_id``'s key and check it is the one enrolled for them in this engagement."""
-    registry = load(out)
-    if registry is None:
-        raise ValueError(f"{out} has no enrolled reviewers ({FILE}); enrol them with `qsentinel reviewer add`")
-    reviewer = registry.get(reviewer_id)
-    if reviewer is None:
-        raise ValueError(f"{reviewer_id} is not an enrolled reviewer of this engagement")
-    if reviewer.revoked:
-        raise ValueError(f"reviewer {reviewer_id} was revoked on {reviewer.revoked[:10]}")
+def _private(key_path: Path) -> Ed25519PrivateKey:
     passphrase = os.environ.get(PASSPHRASE_ENV)
     try:
         key = serialization.load_pem_private_key(Path(key_path).read_bytes(),
@@ -314,6 +691,25 @@ def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
                          f"{PASSPHRASE_ENV}") from None
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError(f"{key_path} is not an Ed25519 key")
+    return key
+
+
+def public_key_of(key_path: Path) -> str:
+    """The public key, to enrol, of the private key in ``key_path``."""
+    return _encode(_private(key_path).public_key())
+
+
+def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
+    """Load ``reviewer_id``'s key and check it is the one enrolled for them in this engagement."""
+    registry = load(out)
+    if registry is None:
+        raise ValueError(f"{out} has no enrolled reviewers ({FILE}); enrol them with `qsentinel reviewer add`")
+    reviewer = registry.get(reviewer_id)
+    if reviewer is None:
+        raise ValueError(f"{reviewer_id} is not an enrolled reviewer of this engagement")
+    if reviewer.revoked:
+        raise ValueError(f"reviewer {reviewer_id} was revoked on {reviewer.revoked[:10]}")
+    key = _private(key_path)
     if _encode(key.public_key()) != reviewer.public_key:
         raise ValueError(f"{key_path} is not the key enrolled for {reviewer_id}")
     return Signer(reviewer, key, registry.engagement)
@@ -331,75 +727,26 @@ def refresh(registry: Registry, signer: Signer) -> Signer:
     return Signer(current, signer.key, signer.engagement)
 
 
+def verify_signature(public_key: str, fields: dict, engagement: str) -> bool:
+    """Whether ``fields["sig"]`` is ``public_key``'s signature over ``fields`` for registry ``engagement``."""
+    try:
+        _public(public_key).verify(base64.b64decode(str(fields.get("sig")), validate=True), payload(fields, engagement))
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
 def payload(fields: dict, engagement: str) -> bytes:
-    """The bytes a decision's signature covers: every field but the signature, and the engagement."""
+    """The bytes a line's signature covers: every field but the signature, and the registry's id."""
     body = {k: v for k, v in fields.items() if k != "sig" and v is not None}
     return json.dumps({"engagement": engagement, "decision": body}, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False).encode()
 
 
-def check_log(out: Path, registry: Registry, lines: list[str], decisions: list[dict]) -> None:
-    """Raise if the pinned legacy decisions were changed, or if a decision after them is unsigned, signed by no
-    enrolled reviewer, made under a role they do not hold, or changed since it was signed.
-
-    ``lines`` is every line of the log; ``decisions`` the parsed non-empty ones as written, each with its line
-    number under ``_line``.
-    """
-    path = Path(out) / registry.log
-    legacy = registry.legacy
-    if legacy.lines > len(lines) or _digest(lines[:legacy.lines]) != legacy.sha256:
-        raise ValueError(f"{path}: the {legacy.lines} decision line(s) recorded before reviewers were enrolled have "
-                         f"been changed since ({FILE} pins them); restore them")
-    if (anchor := read_anchor(out)) and (anchor["log_lines"] > len(lines)
-                                         or _digest(lines[:anchor["log_lines"]]) != anchor["log_sha256"]):
-        raise ValueError(f"{path}: the first {anchor['log_lines']} decision line(s), pinned in {ANCHOR}, have been "
-                         "removed or changed since (the log was truncated or rewritten); restore them")
-    latest = ""
-    for d in decisions:
-        if d["_line"] <= legacy.lines:
-            continue
-        problem = _problem(registry, d, lines)
-        if problem is None and str(d.get("at", "")) < latest:
-            problem = f"dated {d.get('at')}, before the signed line above it ({latest}); times only move forward"
-        latest = max(latest, str(d.get("at", "")))
-        if problem:
-            raise ValueError(f"{path}, line {d['_line']}: {problem}. Every decision after reviewers were enrolled "
-                             "must be recorded by an enrolled reviewer with their key; remove that line")
-
-
-def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
-    if not d.get("reviewer") or not d.get("sig"):
-        return "not signed by an enrolled reviewer"
-    reviewer = registry.get(d["reviewer"])
-    if reviewer is None:
-        return f"signed as {d['reviewer']}, who is not enrolled"
-    fields = {k: v for k, v in d.items() if k != "_line"}
-    try:
-        _public(reviewer.public_key).verify(base64.b64decode(d["sig"], validate=True),
-                                            payload(fields, registry.engagement))
-    except (InvalidSignature, ValueError):
-        return f"the signature does not match {reviewer.id}'s key (the line was changed, or signed elsewhere)"
-    # Every line of a pack's log is a knowledge-base decision; an engagement's line names its subject.
-    role = "knowledge" if registry.log == PACK_LOG else ROLE_FOR.get(d.get("subject_type", ""))
-    if d.get("role") != role or role not in reviewer.roles:
-        return f"{reviewer.id} does not hold the {role} role this decision needs"
-    if d.get("by") != reviewer.name:
-        return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
-    if reviewer.revoked_after_line is not None and d["_line"] > reviewer.revoked_after_line:
-        return f"recorded after {reviewer.id} was revoked (the log had {reviewer.revoked_after_line} line(s) then)"
-    if reviewer.revoked and d.get("at", "") > reviewer.revoked:
-        return f"recorded after {reviewer.id} was revoked"
-    n = d["_line"]
-    if d.get("seq") != n or d.get("prev") != _sha(lines[n - 2] if n > 1 else ""):
-        return ("out of sequence: it is not chained to the line above it (a signed line was replayed, moved or "
-                "removed)")
-    return None
-
-
 def describe(out: Path) -> str:
-    """One line for `review`: whether this engagement authenticates its reviewers."""
+    """One line for `review`: whether this engagement authenticates its reviewers, and its root of trust."""
     registry = load(out)
     if registry is None:
         return "Reviewers: not enrolled; decisions are recorded under the name given with --by"
     active = [f"{r.id} ({', '.join(r.roles)})" for r in registry.reviewers if not r.revoked]
-    return f"Reviewers (decisions must be signed): {', '.join(active) or 'none active'}"
+    return f"Reviewers (decisions must be signed, root {registry.root}): {', '.join(active) or 'none active'}"

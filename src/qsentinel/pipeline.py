@@ -223,6 +223,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     }
     if anchor := reviewers.read_anchor(out):  # a copy, so that removing the anchor file alone is noticed
         run["reviewers_anchor"] = anchor
+    if registry := reviewers.load(out):  # what a client checks the issued report's root against
+        run["reviewers_root"] = {"engagement": registry.engagement, "fingerprint": registry.root}
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None
