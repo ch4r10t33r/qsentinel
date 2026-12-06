@@ -662,7 +662,7 @@ and the collectors (the image has it).
 
 | Command | What it does |
 |---|---|
-| `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
+| `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). Each feed item is classified as guidance (about post-quantum and naming a standard, deadline or deprecation), research, administrative (meetings, charters, liaison statements: dropped for the IETF and IRTF feeds) or off-topic (another field's paper that borrows the words, such as zero knowledge or homomorphic encryption: always dropped), and ranked; each source keeps at most its `max_items` best per sync (default 25, set in `sources.yaml`). The pack records each item's category and score. `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
 | `intel proposals <pack>` | Lists the analyst's knowledge-base proposals and whether each is accepted, rejected or open |
 | `intel show <pack> <id>` | Prints one proposal in full, with the change it would make |
 | `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited |
