@@ -90,6 +90,21 @@ def test_the_identity_is_signed_with_the_first_enrolment(tmp_path, keys):
         DecisionStore(b).latest("finding")
 
 
+def test_a_root_pinned_before_the_first_enrolment_decides_who_may_make_it(tmp_path, keys):
+    """Pinning first leaves no window in which whoever enrols first becomes the root."""
+    engagement_id = "0123456789abcdef0123456789abcdef"
+    root = reviewers.fingerprint(keys["lead"][1])
+    out = engagement(tmp_path / "e", pin=f"reviewers:\n  root: '{root}'\n  engagement: '{engagement_id}'\n")
+    with pytest.raises(ValueError, match="holds no reviewer enrolment, but .*the pinned root"):
+        DecisionStore(out).add("finding", "f1", True, "Anyone", "free text, though reviewers are expected")
+    with pytest.raises(ValueError, match="must hold that key"):
+        reviewers.enrol(out, "mal", "Mallory", ["signoff"], keys["mallory"][1], key=keys["mallory"][0])
+    assert not (out / "decisions.jsonl").exists()
+    reviewers.enrol(out, "lead", "The Lead", ["signoff"], keys["lead"][1], key=keys["lead"][0])
+    registry = reviewers.load(out)
+    assert (registry.root, registry.engagement) == (root, engagement_id)  # the pinned registry, as pinned
+
+
 def test_a_pack_log_moved_into_another_pack_is_refused(tmp_path, keys):
     one, two = tmp_path / "one", tmp_path / "two"
     for pack, name in ((one, "pqc-intel"), (two, "other-intel")):

@@ -406,7 +406,7 @@ def test_a_pack_root_pinned_in_pack_yaml_refuses_a_restarted_registry(kb_pack, t
     with pytest.raises(ValueError, match=f"the pinned root {root}"):
         proposals.load(directory)
     key = tmp_path / "m.key"
-    with pytest.raises(ValueError, match=f"the pinned root {root}"):  # nor can a new registry be started
+    with pytest.raises(ValueError, match="must hold that key"):  # nor can a new registry be started
         reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.keygen(key), key=key)
     (directory / reviewers.PACK_CONFIG).unlink()
     reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.public_key_of(key), key=key)

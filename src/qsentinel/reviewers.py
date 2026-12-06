@@ -197,10 +197,11 @@ class Verified:
     lines: list[str]
 
 
-def verify(out: Path, log: Log) -> Verified:
+def verify(out: Path, log: Log, *, start: bool = False) -> Verified:
     """Read ``out``'s log and check it whole. Raises, naming the line, on anything a reviewer did not sign after
     the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root, engagement or
-    anchor that does not match the log."""
+    anchor that does not match the log. ``start``: the caller is about to make the first enrolment, which a pin
+    alone does not refuse."""
     out, path = Path(out), Path(out) / log
     _check_kind(out, log)
     lines = read_log(path)
@@ -227,7 +228,7 @@ def verify(out: Path, log: Log) -> Verified:
             raise ValueError(f"{path}: the first {n} decision line(s), pinned in {where}, have been removed or "
                              "changed since (the log was truncated or rewritten); restore them")
     if genesis is None:
-        _refuse_missing(out, log, path, anchors)
+        _refuse_missing(out, log, path, anchors, start)
     else:
         registry = _replay(log, path, lines, parsed, genesis)
         _check_identity(out, log, path, registry)
@@ -406,10 +407,11 @@ def _anchors(out: Path) -> list[tuple[str, dict]]:
     return found
 
 
-def _refuse_missing(out: Path, log: str, path: Path, anchors: list[tuple[str, dict]]) -> None:
-    """With no enrolment in the log: refuse if anything outside it shows reviewers were enrolled here."""
+def _refuse_missing(out: Path, log: str, path: Path, anchors: list[tuple[str, dict]], start: bool) -> None:
+    """With no enrolment in the log: refuse if anything outside it shows reviewers were enrolled here, or are to
+    be (a pin), unless this is the first enrolment being made."""
     evidence = [where for where, _ in anchors]
-    if pinned := _pin(out, log).get("root"):
+    if (pinned := _pin(out, log).get("root")) and not start:
         evidence.append(f"the pinned root {pinned}")
     if evidence:
         raise ValueError(f"{path} holds no reviewer enrolment, but reviewers were enrolled here ({', '.join(evidence)}): "
@@ -580,7 +582,7 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
     reviewer holding ``signoff`` (in an intel pack, ``knowledge``), given as ``signer``.
     """
     log = load_log_kind(out)
-    registry = verify(out, log).registry
+    registry = verify(out, log, start=True).registry
     allowed = ROLES_IN[log]
     if not roles:
         raise ValueError(f"give at least one role ({', '.join(allowed)})")
@@ -596,8 +598,12 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
         private = _private(key)
         if _encode(private.public_key()) != public_key:
             raise ValueError(f"{key} is not the private key of the public key being enrolled")
+        pin = _pin(out, log)
+        if "root" in pin and fingerprint(public_key) != pin["root"]:
+            raise ValueError(f"the pinned root of {out} is {pin['root']}: the first reviewer enrolled must hold that "
+                             f"key, not {fingerprint(public_key)}")
         lines = read_log(Path(out) / log)
-        first = Signer(new, private, secrets.token_hex(16))
+        first = Signer(new, private, pin.get("engagement") or secrets.token_hex(16))
         fields = {"event": "genesis", "engagement": first.engagement, "identity": identity(out, log), "log": log,
                   "legacy": Legacy(lines=len(lines), sha256=_digest(lines)).model_dump(), "enrol": entry,
                   "reviewer": new.id, "by": new.name, "at": _now()}
