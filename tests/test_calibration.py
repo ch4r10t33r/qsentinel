@@ -22,6 +22,8 @@ def values(profile: Profile) -> dict[str, object]:
         "milestones": profile.milestones,
         "rubric": {k: o.model_dump() for k, o in profile.rubric.items()},
     }
+    if profile.traffic is not None:  # the traffic weighting's calibration hook (#13): sourced like any other value
+        found["traffic"] = profile.traffic.model_dump()
     for field in ("migration_years", "confidentiality_years"):
         for key, value in getattr(profile, field).items():
             found[f"{field}.{key}"] = value

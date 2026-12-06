@@ -87,6 +87,16 @@ class DimensionOverride(BaseModel):
     levels: list[str] = []
 
 
+class Traffic(BaseModel):
+    """Overrides for the traffic weighting in engine/scoring.py: the calibration hook for issue #13.
+
+    Bounded so that no profile can let traffic outweigh exposure, criticality or urgency.
+    """
+
+    max_uplift: float = Field(0.15, ge=0.0, le=0.25)  # 0.25: scoring.PREVALENCE_CEILING
+    saturation: int = Field(1_000_000, ge=10)  # connections at which the volume term reaches 1
+
+
 class Profile(BaseModel):
     name: str
     description: str = ""
@@ -100,6 +110,8 @@ class Profile(BaseModel):
     cnsa_alignment: bool = False
     # Per-vertical calibration of the readiness rubric, keyed by dimension id.
     rubric: dict[str, DimensionOverride] = {}
+    # Left out, the traffic weighting uses the defaults in engine/scoring.py.
+    traffic: Traffic | None = None
     # Where each value comes from, keyed by field name or `field.key` (for example `migration_years.default`).
     sources: dict[str, str] = {}
 

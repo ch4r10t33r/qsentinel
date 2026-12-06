@@ -223,6 +223,8 @@ class CryptoAsset(BaseModel):
     locations: list[str]
     evidence: list[str]
     observation_count: int
+    # Share of its system's observed connections for the same usage, for a finding observed in use; None otherwise.
+    traffic_share: float | None = None
     occurrences: list[Occurrence] = []  # every place it was seen, in file and line order
     package: Package | None = None  # the dependency that brings it, for findings from dependencies
     used_in_code: bool = False  # for a dependency finding: the system's own code uses the same algorithm

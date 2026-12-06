@@ -130,10 +130,10 @@ def test_readiness_weights_findings_by_system_criticality():
 def test_traffic_raises_risk_within_bounds_and_never_past_the_exposure_cap():
     """A key exchange carrying millions of connections exposes more recorded data than one seen once,
     but traffic is not a public break: quantum exposure must stay a migration priority, not an emergency."""
-    m = manifest([{"name": "payments", "criticality": 1, "confidentiality_years": 7}])
-    once, busy, flood, in_code = (asset("payments", count=1), asset("payments", count=1000),
-                                  asset("payments", count=10**9), asset("payments", count=1000,
-                                                                        confidence=Confidence.MEDIUM))
+    # One system each, so every finding is all of its system's traffic and only the volume differs.
+    m = manifest([{"name": n, "criticality": 1, "confidentiality_years": 7} for n in ("a", "b", "c", "d")])
+    once, busy, flood, in_code = (asset("a", count=1), asset("b", count=1000),
+                                  asset("c", count=10**9), asset("d", count=1000, confidence=Confidence.MEDIUM))
     score([once, busy, flood, in_code], m, load_profile("default"), TODAY)
     assert once.risk_score < busy.risk_score <= flood.risk_score <= 100
     assert flood.risk_score == min(100, round(once.risk_score * (1 + PREVALENCE_MAX), 1))
@@ -141,7 +141,7 @@ def test_traffic_raises_risk_within_bounds_and_never_past_the_exposure_cap():
     assert flood.risk_score >= 80 > once.risk_score  # traffic lifts the score into the critical band...
     assert flood.priority is Priority.HIGH  # ...but no public break exists, so the cap holds
 
-    again = asset("payments", count=1000)
+    again = asset("b", count=1000)
     score([again], m, load_profile("default"), TODAY)
     assert again.risk_score == busy.risk_score
 

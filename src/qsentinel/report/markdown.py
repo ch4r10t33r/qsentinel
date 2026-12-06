@@ -544,10 +544,13 @@ def _method(profile: Profile) -> list[str]:
         "- Dependencies are matched against a knowledge base of cryptographic libraries and runtimes. Each brings "
         "the algorithms it offers into the inventory; until the system's own code is seen using the same algorithm, "
         "such a finding is ranked no higher than medium.\n"
-        f"- Findings observed in use are scaled by traffic: x (1 + {PREVALENCE_MAX} x log10(connections) / "
-        f"{math.log10(PREVALENCE_SATURATION):.0f}), at most x {1 + PREVALENCE_MAX}, from {PREVALENCE_SATURATION:,} "
-        "connections, and at most 100. Priority caps apply after it, so traffic alone never makes quantum "
-        "exposure critical.\n"
+        f"- Findings observed in use are scaled by traffic: x (1 + {_most(profile)} x volume x share), where volume = "
+        f"log10(connections) / {math.log10(_saturation(profile)):.0f} (at most 1, from {_saturation(profile):,} "
+        "connections) and share is the finding's part of every connection seen for the same system and usage. So at "
+        f"most x {1 + _most(profile)}, and at most 100. A finding with no connection counts is not scaled; traffic never "
+        "makes a finding that scores 0 count, nor an accepted risk count towards readiness. Priority caps apply after "
+        "it, so traffic alone never makes quantum exposure critical. These weights are not yet calibrated on "
+        "engagement data.\n"
         "- Readiness score = 100 minus the average finding score, each finding weighted by its system's "
         "criticality (1-5): sum(criticality x score) / sum(criticality). It is an average, so read it with the "
         "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed, or whose "
@@ -559,6 +562,14 @@ def _method(profile: Profile) -> list[str]:
         "- Areas listed with internet-facing and internal rows are examined per hop: a scan counts only for the "
         "exposure the manifest declares for its target or system, and for neither if none is declared.",
     ]
+
+
+def _most(profile: Profile) -> float:
+    return profile.traffic.max_uplift if profile.traffic else PREVALENCE_MAX
+
+
+def _saturation(profile: Profile) -> int:
+    return profile.traffic.saturation if profile.traffic else PREVALENCE_SATURATION
 
 
 def _guidance(intel: list[IntelItem]) -> list[str]:
