@@ -19,6 +19,7 @@ from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, Priority
+from ..review import ISSUED
 
 _PRIORITY = list(Priority)
 # Status steps for severity; low is neutral so the eye goes to what needs work. Each is at least 3:1
@@ -173,9 +174,11 @@ def _issued(out: Path, latest_generated: str) -> str | None:
     report, run_file = out / "report.md", out / "run.json"
     if not (report.is_file() and run_file.is_file()):
         return None
-    body = report.read_text(encoding="utf-8").split("\n", 1)[-1]
+    first, _, body = report.read_text(encoding="utf-8").partition("\n")
+    if not first.startswith(ISSUED):  # an assessment in the signed-off one's second rewrites it as a DRAFT
+        return None
     decision = DecisionStore(out).latest("report").get(hashlib.sha256(body.encode()).hexdigest())
-    generated = json.loads(run_file.read_text())["generated"]
+    generated = json.loads(run_file.read_text(encoding="utf-8"))["generated"]
     if decision is None or not decision.approved or f"Generated {generated} " not in body \
             or generated < latest_generated:
         return None

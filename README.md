@@ -573,8 +573,12 @@ and the collectors (the image has it).
    [qsentinel's own cryptography](#qsentinels-own-cryptography) gives the `openssl` command, the start-up
    log to expect, and the `--allow-classical-tls` escape hatch for collectors without ML-KEM.
 
-3. Start the intake. Put a proxy in front of it that limits connections and request rates per address,
-   because the intake does not:
+3. Start the intake. An internet-facing intake must run behind a rate-limiting proxy, one that limits
+   connections and request rates per address. The intake itself only lets each source address hold 3
+   of its 16 connections at once (`--max-per-address`), so one sender reconnecting as fast as it is cut
+   cannot take every slot; a sender with many addresses still can. Behind a proxy every connection
+   comes from the proxy's address, so give `--max-per-address 16` there and let the proxy limit each
+   client:
 
    ```bash
    qsentinel intake --root /srv/qsentinel --keys intake-keys.yaml \
@@ -651,7 +655,7 @@ and the collectors (the image has it).
 |---|---|
 | `bundle <dir> -o <file>` | Packs the evidence into one signed file, for carrying out of an air-gapped network |
 | `unpack <file> -o <dir>` | Verifies a bundle's signature and hashes, then extracts it with its signed index as `bundle.json`, which the report reads to say whether the agent log travelled whole; refuses a bundle that does not match, or whose index calls a log redacted that is not |
-| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]] [--allow-classical-tls]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries (for `--busy-wait` seconds in all). A request with a missing or malformed Content-Length gets 411, after the body that arrives within a couple of seconds is discarded, as for 404 and 413, so the sender sees the reply rather than a reset. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`, with the bundle's signed index as `bundle.json`. A bundle whose index says its agent log is redacted is refused if it is not. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Its TLS is post-quantum: TLS 1.3 and hybrid ML-KEM key exchange only, on OpenSSL 3.5 or later; `--allow-classical-tls` accepts classical key exchange and older OpenSSL, with a warning on every start (see [qsentinel's own cryptography](#qsentinels-own-cryptography)). Every key in the keys file must be at least 32 bytes. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped and time out, but there is no per-address rate limit: run it behind a proxy that has one |
+| `intake --root <dir> --keys <file> [--host] [--port] [--cert <pem> --key <pem>] [--assess [--allow-llm]] [--allow-classical-tls] [--max-per-address <n>]` | A permanent endpoint for scheduled collectors: accepts `PUT /<client_id>/<name>.tar.gz` only when the bundle is signed with that client's key (the keys file maps each `client_id` to its key), its manifest names the same client, and it is newer than the last bundle accepted for that client (and not dated in the future); resending the bundle last accepted gets 200. While that client's engagement is being written or assessed it answers 503 with Retry-After, and `collect --ship` retries (for `--busy-wait` seconds in all). A request with a missing or malformed Content-Length gets 411, after the body that arrives within a couple of seconds is discarded, as for 404 and 413, so the sender sees the reply rather than a reset. Keeps it under `<root>/<client_id>/inbox/` and replaces the evidence files in `<root>/<client_id>/`; the engagement's decisions and `agent_log.jsonl` are never touched, and the collector's agent log is kept as `collect_agent_log.jsonl`, with the bundle's signed index as `bundle.json`. A bundle whose index says its agent log is redacted is refused if it is not. `--assess` assesses after replying, without an LLM unless `--allow-llm` lets the delivered manifest's `llm` settings apply. Ship to it with `QSENTINEL_SHIP_URL=https://<intake>/<client_id>/nightly.tar.gz`. Its TLS is post-quantum: TLS 1.3 and hybrid ML-KEM key exchange only, on OpenSSL 3.5 or later; `--allow-classical-tls` accepts classical key exchange and older OpenSSL, with a warning on every start (see [qsentinel's own cryptography](#qsentinels-own-cryptography)). Every key in the keys file must be at least 32 bytes. Plain HTTP only on localhost, behind a TLS proxy. Connections are capped (16 in all, `--max-per-address` from one source address, default 3) and time out, but there is no rate limit: an internet-facing intake must run behind a rate-limiting proxy, with `--max-per-address 16` since every connection then comes from the proxy |
 
 ### Guidance intelligence
 
@@ -739,6 +743,18 @@ or user agents into the evidence. `tls_access_logs` understands nginx-style `ssl
 `ssl_cipher`, `ssl_curve`, `host`; Envoy-style `downstream_tls_version`, `downstream_tls_cipher`; and
 Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`. Of the common
 formats, only nginx's `$ssl_curve` records the key-exchange group.
+
+### Collector plugins
+
+A third-party collector subclasses `qsentinel.collectors.Collector`, implements
+`collect(target, options)` returning `(observations, limitations)`, and registers through the
+`qsentinel.collectors` entry-point group. Set `reads_code = True` on a collector that scans source
+files and reports each call at its `file:line`. When two or more collectors report a finding at the
+same target and location and all of them set it, the inventory treats them as seeing the same call:
+it keeps the larger of their counts and joins their evidence, so running a plugin beside
+`source_code` or `semgrep` does not double a call. Leave it `False` (the default) for collectors
+whose counts are connections, log lines or keys: their counts at one place add up, as do the counts
+of a code reader and a collector that does not set it.
 
 ### Code that describes cryptography
 
@@ -1007,7 +1023,7 @@ uv run mypy
 uv run pytest -q
 ```
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, lints and renders the Helm
+CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
 chart, and builds the container image.
 
 **Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,

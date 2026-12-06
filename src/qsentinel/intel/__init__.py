@@ -53,7 +53,7 @@ _TAG = re.compile(r"<[^>]+>")
 
 
 def default_sources() -> list[dict]:
-    return yaml.safe_load(resources.files(__package__).joinpath("sources.yaml").read_text())["sources"]
+    return yaml.safe_load(resources.files(__package__).joinpath("sources.yaml").read_text(encoding="utf-8"))["sources"]
 
 
 def _text(node, *names: str) -> str:
@@ -154,9 +154,9 @@ def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:
         new = [i for i in found if i.url not in known]
         known.update({i.url: i for i in new})
         status[src["name"]] = f"ok: {len(found)} relevant, {len(new)} new"
-    (out / "intel.jsonl").write_text("".join(i.model_dump_json() + "\n" for i in known.values()))
+    (out / "intel.jsonl").write_text("".join(i.model_dump_json() + "\n" for i in known.values()), encoding="utf-8")
     synced_at = datetime.now(UTC).isoformat(timespec="seconds")
-    (out / "sync_status.json").write_text(json.dumps({"synced_at": synced_at, "sources": status}, indent=2))
+    (out / "sync_status.json").write_text(json.dumps({"synced_at": synced_at, "sources": status}, indent=2), encoding="utf-8")
     return status
 
 
@@ -165,11 +165,11 @@ def last_synced(directory: Path) -> str | None:
     path = Path(directory) / "sync_status.json"
     if not path.exists():
         return None
-    return json.loads(path.read_text()).get("synced_at")
+    return json.loads(path.read_text(encoding="utf-8")).get("synced_at")
 
 
 def load(directory: Path) -> list[IntelItem]:
     path = Path(directory) / "intel.jsonl"
     if not path.exists():
         return []
-    return [IntelItem.model_validate_json(line) for line in path.read_text().splitlines() if line]
+    return [IntelItem.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines() if line]

@@ -23,7 +23,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import load_der_public_key
@@ -395,7 +395,7 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
 # qsentinel: describes-crypto-end
 
 
-def is_non_production(relative: Path) -> bool:
+def is_non_production(relative: PurePath) -> bool:
     """Tests, examples, scripts and fixtures, judged by path segments below the target and file name."""
     return bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
         bool(NON_PRODUCTION_FILE.search(relative.name))
@@ -517,10 +517,10 @@ class SourceCodeCollector(Collector):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
                 continue
-            relative = path.relative_to(root)
+            relative = PurePosixPath(path.relative_to(root).as_posix())  # a location reads the same on Windows
             non_production = is_non_production(relative)
             try:
-                text, places = readable(path, path.read_text(errors="ignore"))
+                text, places = readable(path, path.read_text(encoding="utf-8", errors="ignore"))
             except NotRead as e:
                 notebooks.append(f"{relative} ({e})")
                 continue
@@ -609,7 +609,7 @@ class SourceCodeCollector(Collector):
                                "counted as findings; the report lists each, with the reason.")
         return out, limitations
 
-    def _pem(self, target: str, relative: Path, text: str,
+    def _pem(self, target: str, relative: PurePath, text: str,
              at: Callable[[int], str] = str) -> tuple[list[Observation], int]:
         """Certificates and public keys in PEM form, wherever they appear. Returns (found, unparsable)."""
         out: list[Observation] = []

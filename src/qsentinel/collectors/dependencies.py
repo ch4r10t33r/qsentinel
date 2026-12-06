@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..models import Confidence, FixRoute, Observation
 from . import Collector, lockfiles, register
@@ -60,29 +60,29 @@ class DependenciesCollector(Collector):
             bun_locks.append(above)
         for path, folder in bun_locks:
             try:
-                text = path.read_text(errors="ignore")
+                text = path.read_text(encoding="utf-8", errors="ignore")
                 wanted = {w for w in lockfiles.bun_workspaces(text)
                           if (root / folder / w).resolve().is_relative_to(root.resolve())
                           and not excluded((root / folder / w).resolve().relative_to(root.resolve()))}
                 packages = lockfiles.bun_packages(path, text, include=wanted.__contains__)
             except Exception as exc:
-                failed.append(f"{os.path.relpath(path, root)} ({type(exc).__name__})")
+                failed.append(f"{_posix(os.path.relpath(path, root))} ({type(exc).__name__})")
                 continue
             read["bun.lock"] += 1
             covered |= {(root / folder / w).resolve() for w in wanted}
             if not path.is_relative_to(root):
-                notes.append(f"Dependencies are read from the monorepo lockfile {os.path.relpath(path, root)}, "
+                notes.append(f"Dependencies are read from the monorepo lockfile {_posix(os.path.relpath(path, root))}, "
                              f"limited to the workspaces in this target ({', '.join(sorted(wanted)) or 'none'}).")
-            record(packages, os.path.relpath(path.parent, root), False)
+            record(packages, _posix(os.path.relpath(path.parent, root)), False)
 
         for path in files:
-            relative = path.relative_to(root)
+            relative = PurePosixPath(path.relative_to(root).as_posix())
             if path.name == "bun.lock":
                 continue
             reader = reader_for(path)
             assert reader is not None
             try:
-                packages = reader(path, path.read_text(errors="ignore"))
+                packages = reader(path, path.read_text(encoding="utf-8", errors="ignore"))
             except lockfiles.Unreadable as exc:
                 failed.append(f"{relative} ({exc})")
                 continue
@@ -92,7 +92,7 @@ class DependenciesCollector(Collector):
             read[path.name] += 1
             if path.name == "package.json" and path.parent.resolve() in covered:
                 packages = [p for p in packages if p.ecosystem != "npm"]  # the lockfile has the exact versions
-            record(packages, str(relative.parent), is_non_production(relative))
+            record(packages, relative.parent.as_posix(), is_non_production(relative))
         limitations = [
             "Reads what lockfiles, manifests, images and SBOMs declare; nothing is resolved over the network.",
             "A library being present does not show its quantum-vulnerable algorithms are used.",
@@ -109,6 +109,11 @@ class DependenciesCollector(Collector):
         return out, limitations
 
 
+def _posix(relative: str) -> str:
+    """A relative path as locations write it, with / on every platform."""
+    return Path(relative).as_posix()
+
+
 def _enclosing_bun_lock(root: Path) -> tuple[Path, Path] | None:
     """The bun.lock of the monorepo `root` is a workspace of, with its folder relative to `root`;
     the search stops at the repository's top (the folder holding .git)."""
@@ -117,7 +122,7 @@ def _enclosing_bun_lock(root: Path) -> tuple[Path, Path] | None:
         lock = parent / "bun.lock"
         if lock.is_file():
             try:
-                workspaces = lockfiles.bun_workspaces(lock.read_text(errors="ignore"))
+                workspaces = lockfiles.bun_workspaces(lock.read_text(encoding="utf-8", errors="ignore"))
             except ValueError:
                 return None
             inside = any((parent / w).resolve().is_relative_to(here) for w in workspaces if w)

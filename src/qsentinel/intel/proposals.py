@@ -51,7 +51,7 @@ def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
     path = Path(directory) / OVERLAY if directory else None
     if path is None or not path.exists():
         return kb
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     for entry in yaml.safe_load(text)["applied"]:
         try:
             kb = apply_change(kb, entry)
@@ -64,17 +64,17 @@ def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
 def merge(directory: Path, found: list[dict]) -> None:
     """Add new proposals to the pack, keeping earlier ones so their decisions still have a subject."""
     path = Path(directory) / PROPOSALS
-    old = json.loads(path.read_text()) if path.exists() else []
-    path.write_text(json.dumps(list({p["id"]: p for p in old + found}.values()), indent=2))
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    path.write_text(json.dumps(list({p["id"]: p for p in old + found}.values()), indent=2), encoding="utf-8")
 
 
 def load(directory: Path) -> list[dict]:
     """Every proposal with its status: pending, accepted or rejected, and who decided when."""
     path = Path(directory) / PROPOSALS
     decisions_path = Path(directory) / DECISIONS
-    lines = decisions_path.read_text().splitlines() if decisions_path.exists() else []
+    lines = decisions_path.read_text(encoding="utf-8").splitlines() if decisions_path.exists() else []
     decided = {d["id"]: d for d in map(json.loads, lines)}
-    proposals = json.loads(path.read_text()) if path.exists() else []
+    proposals = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     return [p | _status(decided.get(p["id"])) for p in proposals]
 
 
@@ -104,13 +104,13 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
         directory = Path(directory)
         apply_change(with_overlay(load_kb(), directory), proposal)  # refuse before recording anything
         path = directory / OVERLAY
-        overlay = yaml.safe_load(path.read_text()) if path.exists() else {"applied": []}
+        overlay = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {"applied": []}
         overlay["applied"].append({
             "id": proposal_id, "item_url": proposal["item_url"], "change_type": proposal["change_type"],
             "change": proposal["change"], "by": by, "at": at, "base_kb_version": load_kb().version,
         })
-        path.write_text(yaml.safe_dump(overlay, sort_keys=False))
+        path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
     decision = {"id": proposal_id, "accepted": accept, "applied": applied, "by": by, "reason": reason, "at": at}
-    with (Path(directory) / DECISIONS).open("a") as f:
+    with (Path(directory) / DECISIONS).open("a", encoding="utf-8") as f:
         f.write(json.dumps(decision) + "\n")
     return decision

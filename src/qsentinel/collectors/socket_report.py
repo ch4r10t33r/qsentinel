@@ -54,7 +54,7 @@ class SocketReportCollector(Collector):
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         path = Path(target)
         out = []
-        for a in artifacts(path.read_text()):
+        for a in artifacts(path.read_text(encoding="utf-8")):
             if a.get("_type") or not a.get("name"):
                 continue  # the trailing scores record, or not a package
             ecosystem = a.get("type", "unknown")

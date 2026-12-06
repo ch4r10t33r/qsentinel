@@ -48,10 +48,10 @@ def plan(manifest_path: Path, out: Path, documents: list[Path], llm: LLM | None 
         raise ValueError("planning needs the LLM enabled in the manifest")
     out.mkdir(parents=True, exist_ok=True)
     found = propose_targets(
-        manifest, {p.name: p.read_text(errors="ignore") for p in documents}, llm, AgentLog(out / "agent_log.jsonl")
+        manifest, {p.name: p.read_text(encoding="utf-8", errors="ignore") for p in documents}, llm, AgentLog(out / "agent_log.jsonl")
     )
     merged = {p["id"]: p for p in review.load_proposals(out) + found}
-    (out / "proposals.json").write_text(json.dumps(list(merged.values()), indent=2))
+    (out / "proposals.json").write_text(json.dumps(list(merged.values()), indent=2), encoding="utf-8")
     return found
 
 
@@ -105,8 +105,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                 observations += found
                 record.ok, record.observations = True, len(found)
 
-    (out / "observations.jsonl").write_text("".join(o.model_dump_json() + "\n" for o in observations))
-    (out / "coverage.json").write_text(json.dumps([c.model_dump() for c in coverage], indent=2))
+    (out / "observations.jsonl").write_text("".join(o.model_dump_json() + "\n" for o in observations), encoding="utf-8")
+    (out / "coverage.json").write_text(json.dumps([c.model_dump() for c in coverage], indent=2), encoding="utf-8")
     return coverage
 
 
@@ -115,9 +115,9 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     """``allow_llm=False`` ignores the manifest's ``llm`` block: the intake assesses manifests that
     arrived from the client network, and those must not decide how the operator's credentials are spent."""
     manifest = load_manifest(out / "manifest.yaml")
-    bundle = (out / "observations.jsonl").read_text()
+    bundle = (out / "observations.jsonl").read_text(encoding="utf-8")
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
-    coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text())]
+    coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text(encoding="utf-8"))]
     kb, profile = with_overlay(load_kb(), intel_dir), load_profile(manifest.profile)
     llm = llm or (make_llm(manifest) if allow_llm else None)
     log = AgentLog(out / "agent_log.jsonl")
@@ -217,27 +217,27 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None
-    previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text())
+    previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text(encoding="utf-8"))
     run["baseline"] = previous.name if previous else None  # the history/ snapshot the change section is against
     if previous:
         before_run, before, before_coverage = history.load(previous)
         changes = {"since": before_run["generated"], "snapshot": previous.name,
                    **history.changes(before, assets, coverage, before_coverage)}
-    (out / "run.json").write_text(json.dumps(run, indent=2))
-    (out / "inventory.json").write_text(inventory)
+    (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
+    (out / "inventory.json").write_text(inventory, encoding="utf-8")
     (out / "dependencies.json").write_text(json.dumps({
         "libraries_version": libraries.version,
         "cryptographic": [d.model_dump(mode="json") for d in dependencies],
         "alerts": [{"system": d.system, "package": d.package.model_dump(mode="json"), "locations": d.locations}
                    for d in alerted],
-    }, indent=2))
-    (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2))
+    }, indent=2), encoding="utf-8")
+    (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2), encoding="utf-8")
     report = out / "report.md"
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
         dependencies=dependencies, alerted=alerted, changes=changes,
-    ))
+    ), encoding="utf-8")
     history.snapshot(out)
     return report

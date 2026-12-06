@@ -3,8 +3,11 @@ is signed off, and show the same figures as the recorded assessments: a fix must
 shows and never appear as a new finding, and dismissed, test-code and no-risk findings must not count."""
 
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime
 from html import escape
 
@@ -48,6 +51,12 @@ def _unexamined(html):
 
 def _tile(html, name):
     return re.search(rf'<span class="muted">{name}</span><b>([^<]*)</b>', html).group(1)
+
+
+def _dots(html):
+    """Fill of each readiness dot, oldest first."""
+    svg = html.split("<h2>Readiness score</h2>")[1].split("</svg>")[0]
+    return re.findall(r'<circle cx="[\d.]+" cy="[\d.]+" r="5" fill="([^"]+)"', svg)
 
 
 def _change_section(html):
@@ -122,13 +131,15 @@ def test_client_supplied_text_is_escaped(tmp_path):
     manifest = out / "manifest.yaml"
     manifest.write_text(yaml.safe_dump(yaml.safe_load(manifest.read_text()) | {"client_id": HOSTILE}))
     _rerun(out)
-    (repo / "x<b>.py").write_text("import hashlib\n\ndef h(p):\n    return hashlib.sha1(p)\n")
+    # A file name is client text too; Windows allows no < or > in one, so there it carries & and ' instead.
+    name = "x&b'.py" if os.name == "nt" else "x<b>.py"
+    (repo / name).write_text("import hashlib\n\ndef h(p):\n    return hashlib.sha1(p)\n")
     _rerun(out)
     assert json.loads((out / "run.json").read_text())["client_id"] == HOSTILE
 
     html = dashboard.render(out)
-    assert HOSTILE not in html and "<img" not in html and "x<b>.py" not in html
-    assert escape(HOSTILE) in html and "x&lt;b&gt;.py" in _change_section(html)
+    assert HOSTILE not in html and "<img" not in html and name not in html
+    assert escape(HOSTILE) in html and escape(name) in _change_section(html)
 
 
 def test_an_unsigned_report_is_marked_draft_and_a_signed_one_issued(tmp_path):
@@ -173,6 +184,7 @@ def test_a_target_that_was_not_scanned_does_not_lower_the_counts(tmp_path):
     assert _tile(html, "Critical \\+ high") == str(before[0] + before[1])
     assert "Coverage gap.</b> " + str(gone) in html and "may be overstated" in html
     assert "0 resolved" in _change_section(html) and f"{gone} not re-examined" in _change_section(html)
+    assert _dots(html) == ["var(--line)", "var(--bg)"]  # hollow: the score may be overstated
 
     code = repos["payments"] / "payments.py"  # a later assessment with ledger still unscanned keeps carrying them
     code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
@@ -186,6 +198,9 @@ def test_a_target_that_was_not_scanned_does_not_lower_the_counts(tmp_path):
     html = dashboard.render(out)
     assert _trend(html)[-1][2] == [before[0], before[1], before[2] - 1, before[3]]  # only payments' MD5 fix
     assert _unexamined(html)[-1] == "0" and "Coverage gap" not in html
+    assert _dots(html)[-1] == "var(--line)"
+    # Compared with the assessment before, which still carried ledger's findings: seen again, they are not new.
+    assert "need work: 0 new, 0 resolved, 0 not re-examined" in _change_section(html)
 
 
 def test_a_snapshot_without_coverage_does_not_count_anything_as_fixed(tmp_path):
@@ -242,6 +257,25 @@ def test_a_restored_issued_report_does_not_vouch_for_later_figures(tmp_path, mon
     for name, text in kept.items():
         (out / name).write_text(text)
     assert (out / "report.md").read_text().startswith("> **ISSUED**")
+
+    html = dashboard.render(out)
+    assert "DRAFT: not signed off." in html and "Issued." not in html
+
+
+def test_a_draft_reassessed_in_the_signed_off_second_is_not_issued(tmp_path, monkeypatch):
+    """Re-assessed in the second it was signed off, report.md says DRAFT again over the same body and run
+    time: the page handed to the client must say DRAFT too."""
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2030, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(pipeline, "datetime", Frozen)
+    _, out = _on_copy(tmp_path)
+    _sign_off(out)
+    assert "<b>Issued.</b>" in dashboard.render(out)
+    pipeline.assess(out, today=TODAY)
+    assert (out / "report.md").read_text().startswith("> **DRAFT**")
 
     html = dashboard.render(out)
     assert "DRAFT: not signed off." in html and "Issued." not in html
@@ -308,3 +342,24 @@ def test_dashboard_is_self_contained(tmp_path):
 def test_dashboard_needs_an_assessment(tmp_path):
     with pytest.raises(ValueError, match="no recorded assessment"):
         dashboard.render(tmp_path)
+
+
+def _cli(*argv):
+    return subprocess.run([sys.executable, "-m", "qsentinel.cli", "dashboard", *map(str, argv)],
+                          capture_output=True, text=True)
+
+
+def test_the_command_never_overwrites_the_engagement(tmp_path):
+    """A dashboard written over report.md or inventory.json destroys the assessment it shows: review,
+    signoff and every later dashboard read those files."""
+    _, _, out = run(tmp_path, [system()])
+    before = {n: (out / n).read_bytes() for n in ("report.md", "inventory.json")}
+    os.link(out / "inventory.json", tmp_path / "linked.html")
+    for target in (out / "report.md", out / "inventory.json", out / HISTORY / "dash.html", tmp_path / "linked.html"):
+        result = _cli(out, "-o", target)
+        assert result.returncode == 1 and "engagement's own files" in result.stderr, target
+    assert {n: (out / n).read_bytes() for n in before} == before
+    assert not (out / HISTORY / "dash.html").exists()
+
+    elsewhere = tmp_path / "dashboard.html"
+    assert _cli(out, "-o", elsewhere).returncode == 0 and "<html" in elsewhere.read_text(encoding="utf-8")

@@ -397,6 +397,20 @@ def test_the_recorded_flag_is_used_over_the_name(tmp_path):
     assert location_root("/r/exports.json", is_file=False) == "/r/exports.json"
     assert location_root("/r/socket-scan.txt", is_file=True) == "/r"
     assert location_root("/r/socket-scan.txt") == "/r/socket-scan.txt"  # no record: the old guess
+
+
+def test_a_cbom_location_is_written_as_its_target_is_whatever_platform_assesses_it():
+    """Evidence collected on Windows may be assessed on Linux and the reverse. Locations are recorded with /,
+    so a Windows target's CBOM location must not come out as C:\\repo/src/a.py, nor a POSIX one gain a \\."""
+    from qsentinel.models import LocationKind, Occurrence
+    from qsentinel.report.cbom import _occurrence, location_root
+
+    assert location_root("C:\\r\\socket-scan.txt", is_file=True) == "C:\\r"
+    assert location_root("C:\\r\\exports.json", is_file=False) == "C:\\r\\exports.json"
+    for target, expected in (("C:\\repo", "C:\\repo\\src\\a.py"), ("/repo", "/repo/src/a.py")):
+        found = _occurrence(Occurrence(target=target, location="src/a.py:3", evidence="e",
+                                       location_kind=LocationKind.FILE), None, {target: False})
+        assert (found["location"], found["line"]) == (expected, 3)
     assert Coverage(collector="c", system="s", target="t", ok=True).target_is_file is None
 
 

@@ -20,7 +20,7 @@ _SSH_DH_GROUP_BITS = {"1": 1024, "14": 2048, "15": 3072, "16": 4096, "17": 6144,
 
 def open_text(path: Path) -> IO[str]:
     opener = gzip.open if path.suffix == ".gz" else open
-    return opener(path, "rt", errors="ignore")
+    return opener(path, "rt", encoding="utf-8", errors="ignore")
 
 
 def log_files(target: str) -> list[Path]:
