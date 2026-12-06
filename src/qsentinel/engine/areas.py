@@ -33,6 +33,14 @@ def hop(record: Coverage, manifest: Manifest) -> str | None:
     return "external" if address.is_global else "internal" if address.is_private or address.is_loopback else None
 
 
+def _examined(record: Coverage, area: CoverageArea) -> bool:
+    """A search that returned no SSH says nothing about SSH, though its collector could have read it."""
+    collector = REGISTRY.get(record.collector)
+    if not (area.protocol and collector and collector.covers_what_it_reports):
+        return True
+    return any(p.upper().startswith(area.protocol) for p in record.protocols)
+
+
 def area_statuses(
     areas: list[CoverageArea], coverage: list[Coverage], manifest: Manifest, manual: dict[str, Decision],
 ) -> list[AreaStatus]:
@@ -42,7 +50,7 @@ def area_statuses(
     """
     out = []
     for area in areas:
-        ran = [c for c in coverage if c.ok and c.collector in area.covered_by]
+        ran = [c for c in coverage if c.ok and c.collector in area.covered_by and _examined(c, area)]
         for area_id in area.ids:
             name, mine, undeclared = area.name, ran, []
             if area.split_by_exposure:

@@ -752,7 +752,11 @@ formats, only nginx's `$ssl_curve` records the key-exchange group.
 `tls_access_logs` field names, plus Zeek's `version`, `cipher`, `curve`) or an SSH connection (Zeek's `kex_alg`,
 `host_key_alg`, `cipher_alg`), placed by `host` or `id.resp_h` and, if present, `port` or `id.resp_p`. A `count`
 (SPL `stats count`) or `count_` (KQL `summarize count()`) column says how many connections a row stands for, so
-aggregate in the SIEM rather than return every event. Rename columns in the search, or map them with `fields`.
+aggregate in the SIEM rather than return every event. Rename columns in the search, or map them with `fields`;
+where several columns map to one field (a union of tables), the first holding a value is used. A row with several
+values in one field (a Splunk multivalue field) is not counted, since which value goes with which cannot be told;
+`mvexpand` it in the search. A run counts for the TLS or SSH coverage area only if it returned rows of that
+protocol: a search of web logs examines no SSH, and a search that returned nothing examines nothing.
 
 ```yaml
 scope:
@@ -782,16 +786,26 @@ systems:
 | `splunk_search` | `token_env` | Variable holding a Splunk authentication token (default `SPLUNK_TOKEN`) |
 | `sentinel_query` | `workspace`, `query` | Log Analytics workspace ID and the KQL query; call a saved function by name |
 | `sentinel_query` | `timespan` | ISO 8601 duration (default `P7D`) |
-| `sentinel_query` | `token_env` | Variable holding a bearer token for `https://api.loganalytics.io` (default `SENTINEL_TOKEN`). Unset, a token is requested for the service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` from `authority` (default `login.microsoftonline.com`) |
+| `sentinel_query` | `token_env` | Variable holding a bearer token for `https://api.loganalytics.io` (default `SENTINEL_TOKEN`). Unset, a token is requested for the service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` from `authority`: `login.microsoftonline.com` (default), `login.microsoftonline.us`, `login.chinacloudapi.cn` or `login.partner.microsoftonline.cn`, and no other host, since it is sent the client secret |
 | both | `fields: {protocol, cipher, host, group, port, kex_alg, host_key_alg, cipher_alg, count}` | Rename columns |
 | both | `ca_file`, `timeout` | Trust only this CA (for a SIEM with a private certificate; it replaces the system store), and the request timeout in seconds (default 300) |
 
-Credentials come only from environment variables: an option such as `token` or `password` is refused, because
-the manifest is copied into the evidence bundle. Requests are HTTPS only with the certificate verified, and no
-redirect is followed (it would carry the token to another host). Nothing is written: a Splunk search using
-`collect`, `outputlookup`, `outputcsv`, `delete`, `sendemail`, `sendalert`, `map`, `script` or similar, or a
-macro (whose text cannot be checked), is refused before it runs; still, give the token a role that can only
-search. Declare `exposure` on these targets: the SIEM's own address says nothing about which hop it logged.
+Credentials come only from environment variables. A manifest with an option whose name suggests a credential
+(`token`, `access_token`, `password`, `secret`, `api_key`, `bearer`, ...) is refused when it is loaded, before
+anything is collected or copied into the evidence bundle, and so is a `*_env` option that does not look like a
+variable name. Requests are HTTPS only with the certificate verified, and no redirect is followed (it would carry
+the token to another host).
+
+Searches only read. Every command in a Splunk search, subsearches and `append`, `appendpipe` and `join` bodies
+included, must be on a read-only list (`search`, `stats`, `tstats`, `eval`, `rex`, `lookup`, `inputlookup`,
+`table` and similar); anything else is refused before it runs, including commands that write (`collect`,
+`summaryindex`, `outputlookup`, `delete`), send (`sendemail`, `sendalert`), run code or SQL (`script`,
+`runshellscript`, `dbxquery`), run unchecked text (`savedsearch`, `from`, `union`, `map`), call `rest`, or come
+from an app, and macros, whose text the server expands. This check is defence in depth, not the guarantee: give
+the token a Splunk role that can only search the indexes it needs, without capabilities such as `delete_by_keyword`,
+`run_collect`, `run_mcollect`, `output_file` or `edit_*`, and with no access to scripted or DB Connect
+commands. A KQL query through the Log Analytics query API cannot write; give the service principal Log Analytics Reader on the
+workspace. Declare `exposure` on these targets: the SIEM's own address says nothing about which hop it logged.
 
 ### Collector plugins
 

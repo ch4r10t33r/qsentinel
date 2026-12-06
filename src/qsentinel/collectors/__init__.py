@@ -27,6 +27,8 @@ class Collector(ABC):
     # A host target is the endpoint examined. False for a service queried for others' telemetry (a SIEM):
     # its address says nothing about which hop the connections it reports were on.
     target_is_endpoint: ClassVar[bool] = True
+    # What it examined is whatever its query returned: it covers an area with a protocol only if it reported it.
+    covers_what_it_reports: ClassVar[bool] = False
 
     def __init__(self, llm=None):
         self.llm = llm  # only LLM-based collectors use it

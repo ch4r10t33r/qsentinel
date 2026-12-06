@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 
+from ..manifest import credential_problem
 from ..models import Confidence, FixRoute, LocationKind, Observation
 from . import Collector, register
 from .common import ssh_findings
@@ -39,26 +40,37 @@ FIELDS = {
     "cipher_alg": ["cipher_alg"],
     "count": ["count", "count_"],
 }
-# Options that would put a credential in the manifest, and so in the evidence bundle.
-_LITERAL_SECRETS = {"token", "password", "secret", "client_secret", "api_key", "authorization"}
-# SPL commands that write to an index, a lookup or a file, send something, or run a script.
-_SPL_WRITES = re.compile(
-    r"\|\s*(collect|outputlookup|outputcsv|outputtext|delete|sendemail|sendalert|tscollect|mcollect|"
-    r"meventcollect|script|run|dump|map)\b", re.IGNORECASE)
+# SPL commands that only read, transform or format results. Anything else is refused: commands that write
+# (collect, summaryindex, outputlookup, delete, ...), send (sendemail, sendalert), run code or SQL (script,
+# runshellscript, dbxquery), run text that was not checked (savedsearch, from, union, map), reach other
+# endpoints (rest), and every command an app adds, whose effects cannot be known here.
+SPL_READ_ONLY = frozenset({
+    "search", "where", "stats", "eventstats", "streamstats", "tstats", "chart", "timechart", "top", "rare",
+    "table", "fields", "rename", "eval", "rex", "spath", "lookup", "inputlookup", "dedup", "sort", "head",
+    "tail", "fillnull", "mvexpand", "makemv", "mvcombine", "nomv", "bin", "bucket", "convert", "append",
+    "appendcols", "appendpipe", "join", "multisearch", "foreach", "regex", "replace", "addinfo", "addtotals",
+    "transaction", "untable", "xyseries", "format", "return", "makeresults", "metadata", "reverse",
+    "iplocation", "fieldformat", "extract", "kv", "strcat", "accum", "delta", "uniq",
+})
 LOG_ANALYTICS = "https://api.loganalytics.io/.default"
+# Entra ID sign-in hosts (global, US Government, China). Any other host would be sent the client secret.
+AUTHORITIES = {"login.microsoftonline.com", "login.microsoftonline.us", "login.chinacloudapi.cn",
+               "login.partner.microsoftonline.cn"}
 
 
 def refuse_literals(options: dict) -> None:
-    if literal := sorted(_LITERAL_SECRETS & {k.lower() for k in options}):
-        raise ValueError(f"options.{literal[0]} would put a credential in the manifest, which is copied into the "
-                         "evidence bundle: set an environment variable and name it in options.token_env")
+    """The manifest's check, again for a collector called directly: a credential must not sit in the options."""
+    if problem := credential_problem(options):
+        raise ValueError(problem)
 
 
 def secret(options: dict, key: str, default: str) -> str:
-    """The value of the environment variable ``options[key]`` names (else ``default``)."""
+    """The value of the environment variable ``options[key]`` names (else ``default``). A name from the options
+    is not quoted: one pasted in by mistake may be the credential itself."""
     name = options.get(key, default)
     if not (value := os.environ.get(name)):
-        raise ValueError(f"environment variable {name} is not set")
+        raise ValueError(f"the environment variable options.{key} names is not set" if key in options else
+                         f"environment variable {name} is not set")
     return value
 
 
@@ -94,8 +106,9 @@ class Client:
             return json.load(response)
 
     def clean(self, text: str) -> str:
-        for value in self.secrets:
-            text = text.replace(value, "[redacted]")
+        for value in self.secrets:  # as sent, and as a form or URL would carry it
+            for form in {value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}:
+                text = text.replace(form, "[redacted]")
         return text
 
 
@@ -113,11 +126,30 @@ def _api_error(exc: urllib.error.HTTPError) -> str:
     return str(exc.reason)
 
 
+class Multivalue(Exception):
+    """A field held several values (a Splunk multivalue field): which goes with the row's other fields is unknown."""
+
+
 def _scalar(value):
-    """Splunk returns a multivalue field as a list: its first value stands for the row."""
     if isinstance(value, list):
-        value = value[0] if value else None
+        values = list(dict.fromkeys(str(v) for v in value if v not in _UNSET))
+        if len(values) > 1:
+            raise Multivalue
+        value = values[0] if values else None
     return None if isinstance(value, dict) else value
+
+
+def _count(raw) -> int | None:
+    """A row's connection count: a positive whole number, else None (a float, a flag, Infinity, a huge value)."""
+    if raw in _UNSET:
+        return 1
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        value = raw
+    elif isinstance(raw, str) and re.fullmatch(r"[0-9]{1,12}", raw.strip()):
+        value = int(raw)
+    else:
+        return None
+    return value if 0 < value < 10**12 else None
 
 
 class Tally:
@@ -129,20 +161,20 @@ class Tally:
         self.fallback = fallback  # where rows with no host were seen
         self.tls = TLSTally()
         self.ssh: dict[tuple, int] = {}
-        self.rows = self.neither = self.bad_count = 0
+        self.rows = self.neither = self.bad_count = self.multivalue = 0
 
     def add(self, row: dict) -> None:
         self.rows += 1
-
-        def get(key: str):
-            return next((_scalar(row[n]) for n in self.fields[key] if n in row), None)
-
-        raw = get("count")
         try:
-            count = 1 if raw in _UNSET else int(raw)
-        except (TypeError, ValueError):
-            count = -1
-        if count < 1:  # not a number of connections: the row still shows the algorithms were used
+            # The first name holding a value: a union of tables has every table's columns, most of them empty.
+            values = {k: next((v for n in names if n in row and (v := _scalar(row[n])) not in _UNSET), None)
+                      for k, names in self.fields.items()}
+        except Multivalue:
+            self.multivalue += 1
+            return
+        get = values.get
+        count = _count(get("count"))
+        if count is None:  # not a number of connections: the row still shows the algorithms were used
             self.bad_count, count = self.bad_count + 1, 1
         port = get("port")
         if self.tls.add(get, self.fallback, count, port):
@@ -185,6 +217,11 @@ class Tally:
         if self.bad_count:
             limitations.append(f"{self.bad_count} row(s) had a count that is not a positive whole number; each was "
                                "counted as one connection.")
+        if self.multivalue:
+            limitations.append(
+                f"{self.multivalue} row(s) had several values in one field, which cannot be paired with the row's "
+                "other fields, and were not counted; split them in the search (mvexpand) or group by single values."
+            )
         return out, limitations
 
 
@@ -197,6 +234,7 @@ class SplunkSearchCollector(Collector):
     fix_route = FixRoute.CONFIGURATION
     location_kind = LocationKind.NETWORK
     target_is_endpoint = False
+    covers_what_it_reports = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         if ("query" in options) == ("saved_search" in options):
@@ -219,33 +257,103 @@ class SplunkSearchCollector(Collector):
         else:
             query = options["query"]
         earliest, latest = earliest or "-7d", latest or "now"
-        check_spl(query)
         query = query.strip()
-        if not query.startswith(("|", "search ")):
+        if not query.startswith("|") and query.split(maxsplit=1)[:1] != ["search"]:
             query = f"search {query}"
+        check_spl(query)  # exactly what is sent
 
         tally = Tally(options, f"{target} search")
         warnings: list[str] = []
         form = {"search": query, "output_mode": "json", "earliest_time": earliest, "latest_time": latest}
+        ended: list[bool] = []
         with client.open(host, "/services/search/v2/jobs/export", form=form, token=token) as response:
-            for row in splunk_rows(response, warnings, client.clean):
+            for row in splunk_rows(response, warnings, client.clean, ended):
                 tally.add(row)
         out, limitations = tally.results(self.name, target, f"{earliest} to {latest}")
+        if tally.rows and not ended:
+            limitations.append("The results stream did not mark its last row (lastrow), so it may have been cut off "
+                               "between rows and the counts may be incomplete.")
         return out, limitations + [f"Splunk warned: {w}" for w in warnings]
 
 
 def check_spl(query: str) -> None:
-    """Refuse a search that could write, send or run something. Macros expand to text that cannot be seen here."""
-    if m := _SPL_WRITES.search(query):
-        raise ValueError(f"the search uses the {m.group(1)} command, which can write, send or run other searches; "
-                         "the collector runs read-only searches only")
+    """Refuse a search unless every command in it, subsearches included, is on the read-only list.
+
+    Defence in depth: the token's Splunk role is what guarantees nothing is written. Macros are refused, since
+    the server expands them out of sight."""
     if "`" in query:
         raise ValueError("the search uses a macro, whose commands cannot be checked; expand it in the search")
+    segments, _ = _pipeline(query, 0, None)
+    _check_pipeline(segments, implicit=False)
 
 
-def splunk_rows(lines: Iterable[bytes], warnings: list[str], clean: Callable[[str], str]):
+def _pipeline(text: str, i: int, close: str | None) -> tuple[list[tuple[str, list]], int]:
+    """Split ``text`` from ``i`` up to ``close`` on the pipes outside quotes and brackets: a list of (command text,
+    [the same split of each [...] in it]). A double-quoted string may hold an escaped quote, as in SPL."""
+    segments: list[tuple[str, list]] = []
+    current: list[str] = []
+    subs: list = []
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < len(text) and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= len(text):
+                raise ValueError("the search has an unterminated quoted string")
+            current.append(text[i:j + 1])
+            i = j + 1
+            continue
+        if c == "[":
+            body, i = _pipeline(text, i + 1, "]")
+            subs.append(body)
+            current.append(" [] ")
+            continue
+        if c == "]":
+            if close != "]":
+                raise ValueError("the search has an unmatched ]")
+            segments.append(("".join(current), subs))
+            return segments, i + 1
+        if c == "|":
+            segments.append(("".join(current), subs))
+            current, subs = [], []
+        else:
+            current.append(c)
+        i += 1
+    if close:
+        raise ValueError("the search has an unmatched [")
+    segments.append(("".join(current), subs))
+    return segments, i
+
+
+def _check_pipeline(segments: list[tuple[str, list]], implicit: bool) -> None:
+    """``implicit``: the first segment, without a leading pipe, is an implicit search (a subsearch's). A bracket
+    body of appendpipe or foreach is commands instead; a bare first word that is not a read-only command is
+    refused either way, so both readings are checked."""
+    if len(segments) > 1 and not segments[0][0].strip() and not segments[0][1]:
+        segments, implicit = segments[1:], False  # a leading pipe: the first segment names its command
+    for n, (text, subs) in enumerate(segments):
+        words = text.split()
+        if n == 0 and implicit:
+            # A bare first word may be a search term or a command name: the subsearch must say which.
+            if words and re.fullmatch(r"\w+", words[0]) and words[0].lower() not in SPL_READ_ONLY:
+                raise ValueError(f"the subsearch starts with {words[0][:40]}; begin it with search or |")
+            command = "search"
+        elif not words:
+            raise ValueError("the search has an empty command")
+        else:
+            command = words[0].lower()
+        if command not in SPL_READ_ONLY:
+            raise ValueError(f"the search uses the {command[:40]} command, which is not on the read-only list; "
+                             "the collector runs searches that only read")
+        for body in subs:
+            _check_pipeline(body, implicit=True)
+
+
+def splunk_rows(lines: Iterable[bytes], warnings: list[str], clean: Callable[[str], str], ended: list[bool]):
     """The final rows of a ``search/v2/jobs/export`` stream (``output_mode=json``): one JSON object per line,
-    ``{"preview": false, "result": {...}}``. Preview rows are skipped; a fatal message stops the run."""
+    ``{"preview": false, "result": {...}}``, the last with ``"lastrow": true`` (noted in ``ended``). Preview rows
+    are skipped; a fatal message stops the run."""
     for line in lines:
         if not line.strip():
             continue
@@ -260,6 +368,8 @@ def splunk_rows(lines: Iterable[bytes], warnings: list[str], clean: Callable[[st
             if message.get("type") == "WARN":
                 warnings.append(text)
         if isinstance(item.get("result"), dict) and not item.get("preview"):
+            if item.get("lastrow"):
+                ended.append(True)
             yield item["result"]
 
 
@@ -272,6 +382,7 @@ class SentinelQueryCollector(Collector):
     fix_route = FixRoute.CONFIGURATION
     location_kind = LocationKind.NETWORK
     target_is_endpoint = False
+    covers_what_it_reports = True
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         for key in ("workspace", "query"):
@@ -307,6 +418,9 @@ class SentinelQueryCollector(Collector):
                 raise ValueError(f"set {name}, or {', '.join(missing)} for a service principal")
             client.secrets.append(str(env["AZURE_CLIENT_SECRET"]))
             authority = options.get("authority", "login.microsoftonline.com")
+            if authority not in AUTHORITIES:
+                raise ValueError("options.authority must be an Entra ID sign-in host "
+                                 f"({', '.join(sorted(AUTHORITIES))}): the client secret is sent to it")
             reply = client.json(authority, f"/{urllib.parse.quote(str(env['AZURE_TENANT_ID']), safe='')}/oauth2/v2.0/token",
                                 form={"grant_type": "client_credentials", "client_id": env["AZURE_CLIENT_ID"],
                                       "client_secret": env["AZURE_CLIENT_SECRET"], "scope": LOG_ANALYTICS})

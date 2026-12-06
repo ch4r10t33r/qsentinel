@@ -130,6 +130,9 @@ class CoverageArea(BaseModel):
     covered_by: list[str] = []  # collectors whose successful run counts as covering the area
     # Examined separately for internet-facing and internal hops: one external scan says nothing inside.
     split_by_exposure: bool = False
+    # The protocol it is about, by prefix of an observation's protocol ("TLS", "SSH"). A collector whose results
+    # depend on the search it was given counts for the area only if it reported that protocol.
+    protocol: str | None = None
 
     @property
     def ids(self) -> list[str]:
