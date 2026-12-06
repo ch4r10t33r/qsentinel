@@ -478,7 +478,17 @@ def _replace(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(temp, path)
+        # Windows refuses to replace a file another process has open, as an unlocked reader briefly does; it lets go
+        # within milliseconds, so retry for a few seconds before giving up. Elsewhere the first attempt succeeds.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.01)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise

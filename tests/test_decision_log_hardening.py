@@ -6,6 +6,7 @@ signature valid. Each line is therefore chained to the one above it, and the log
 """
 
 import json
+import os
 
 import pytest
 from test_reviewers import append, engagement, enrol, lines  # noqa: F401 - engagement is a fixture
@@ -275,3 +276,42 @@ def test_a_decision_is_never_appended_to_a_log_that_was_cut_short(two_rulings, t
     with pytest.raises(ValueError, match=r"first 6 decision line\(s\), pinned in reviewers_anchor.json"):
         review.decide(out, finding, False, "", "an honest ruling", signer=alice)
     assert (out / "decisions.jsonl").read_bytes() == before
+
+
+def test_a_registry_rewrite_waits_out_a_reader_holding_the_file(tmp_path, monkeypatch):
+    """On Windows a reader that has reviewers.yaml open makes the replace fail for a moment; giving up at once
+    would fail an honest enrolment or decision whenever someone was reading the log."""
+    real, refusals = os.replace, []
+
+    def held_twice(src, dst):
+        if len(refusals) < 2:
+            refusals.append(dst)
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+
+    monkeypatch.setattr(reviewers.os, "replace", held_twice)
+    target = tmp_path / "reviewers.yaml"
+    reviewers._replace(target, "a: 1\n")
+    assert target.read_text(encoding="utf-8") == "a: 1\n"
+    assert len(refusals) == 2
+    assert not list(tmp_path.glob(".reviewers.yaml.*"))  # no temporary file left behind
+
+
+def test_a_registry_rewrite_still_fails_loud_if_the_file_stays_held(tmp_path, monkeypatch):
+    """The wait is bounded: a file held for good must raise, not hang the command."""
+    def always_held(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    clock = iter(range(0, 1000, 3))
+    monkeypatch.setattr(reviewers.os, "replace", always_held)
+    monkeypatch.setattr(reviewers.time, "monotonic", lambda: next(clock))
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        assert len(waits) < 10_000, "the retry never gave up"
+
+    monkeypatch.setattr(reviewers.time, "sleep", sleep)
+    with pytest.raises(PermissionError):
+        reviewers._replace(tmp_path / "reviewers.yaml", "a: 1\n")
+    assert not list(tmp_path.glob(".reviewers.yaml.*"))
