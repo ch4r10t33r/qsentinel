@@ -5,6 +5,7 @@ Append-only: a changed mind is a new line, and the full history stays for audit.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from . import reviewers
 from .models import CryptoAsset, FindingKind, Review
 
 SubjectType = Literal["target", "finding", "report", "rubric", "area"]
@@ -33,6 +35,11 @@ class Decision(BaseModel):
     # Accept and reject: the (target, file) pairs the person saw. The ruling covers those and nothing else.
     # A reject recorded before rejections were scoped has none, and still covers every place (see ruling_on).
     files: list[tuple[str, str]] | None = None
+    # Written only where the engagement authenticates its reviewers (reviewers.py): the enrolled reviewer's id,
+    # the role the decision was made under, and their signature over the line. Older lines have none.
+    reviewer: str | None = None
+    role: str | None = None
+    sig: str | None = None
 
     @property
     def ruling(self) -> Verdict:
@@ -97,22 +104,41 @@ class DecisionStore:
     def add(
         self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
         verdict: Verdict | None = None, files: list[tuple[str, str]] | None = None,
+        signer: reviewers.Signer | None = None,
     ) -> Decision:
+        """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
+        one, under their enrolled name; elsewhere ``by`` is free text, as it always was."""
+        registry = reviewers.load(self.path.parent)
+        if registry is not None and signer is None:
+            raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
+                             "reviewer (--as <id> --key <file>), not with --by")
+        if signer is not None:
+            if registry is None or registry.engagement != signer.engagement:
+                raise ValueError("the signing key was loaded for another engagement's reviewers")
+            role, by = signer.require(subject_type), signer.reviewer.name
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
             at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
+            reviewer=signer.reviewer.id if signer else None, role=role if signer else None,
         )
-        unset = {name for name in ("verdict", "files") if getattr(decision, name) is None}  # older lines' shape
+        # Older lines' shape: fields a decision does not use are left out, not written as null.
+        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig") if getattr(decision, name) is None}
+        line = decision.model_dump_json(exclude=unset)
+        if signer is not None:
+            fields = json.loads(line)
+            decision.sig = fields["sig"] = signer.sign(fields)
+            line = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(decision.model_dump_json(exclude=unset) + "\n")
+            f.write(line + "\n")
         return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
         """The most recent decision per subject."""
         if not self.path.exists():
             return {}
-        decisions = []
-        for n, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
+        decisions, raw = [], []
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        for n, line in enumerate(lines, 1):
             if not line:
                 continue
             try:
@@ -121,4 +147,7 @@ class DecisionStore:
                 problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'line'}: {e['msg']}" for e in exc.errors())
                 raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
                                  "correct or remove that line") from None
+            raw.append({**json.loads(line), "_line": n})  # as written: a signature covers these fields
+        if (registry := reviewers.load(self.path.parent)) is not None:
+            reviewers.check_log(self.path.parent, registry, lines, raw)  # raises on an unauthenticated line
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

@@ -276,6 +276,76 @@ report through review to the exports.
 Code that only names algorithms, such as detection tables or lookups, should be marked rather than
 dismissed one by one; see [Code that describes cryptography](#code-that-describes-cryptography).
 
+### Authenticate reviewers and use the review queue
+
+By default `--by` is free text, so nothing shows that the named person made the decision. To make
+decisions attributable, enrol each reviewer in the engagement with a key and the roles they hold:
+
+| Role | Allows |
+|---|---|
+| `scope` | approving or rejecting proposed targets |
+| `review` | ruling on findings (`approve`, `reject`, `accept`), `rate` and `cover` |
+| `signoff` | issuing the report |
+
+Everything works offline. No identity provider is involved.
+
+1. Each reviewer creates a key on their own machine and sends the engagement lead the public key it prints:
+
+   ```bash
+   qsentinel reviewer keygen -o ~/.qsentinel/arao.key   # encrypted if QSENTINEL_REVIEWER_PASSPHRASE is set
+   ```
+
+2. The lead enrols them. This writes `reviewers.yaml` in the engagement directory:
+
+   ```bash
+   qsentinel reviewer add runs/acme --id arao --name "Asha Rao" --role review --role signoff --public-key <key>
+   ```
+
+3. From then on, record every decision as an enrolled reviewer. `--by` is refused:
+
+   ```bash
+   qsentinel decide runs/acme 48cecaa06804 approve --as arao --key ~/.qsentinel/arao.key --reason "..."
+   qsentinel signoff runs/acme --as arao --key ~/.qsentinel/arao.key
+   ```
+
+   Each decision line records the reviewer id and the role, and carries an Ed25519 signature over the
+   decision and the engagement. A decision needs the role for its gate.
+
+4. Or work through the queue in a browser. It lists pending targets and findings, each with its evidence
+   beside it: every location, what matched, and the collector that found it.
+
+   ```bash
+   qsentinel queue runs/acme --as arao --key ~/.qsentinel/arao.key
+   ```
+
+   The queue prints a sign-in link that works once. It serves only `127.0.0.1` unless you pass `--host`
+   with `--allow-remote`, and then it is plain HTTP, so put it behind TLS. Decisions made in the queue
+   are signed with your key, exactly as with `decide`. Your roles are checked on the server for every
+   action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page.
+   Rubric ratings and coverage reviews are recorded with `rate` and `cover`. Stop the queue with Ctrl-C.
+
+**What happens to existing decisions.** An engagement without `reviewers.yaml` works as before. When the
+first reviewer is enrolled, the decisions already in `decisions.jsonl` are pinned by count and hash as
+*legacy*:
+
+- They stay in force under their free-text names.
+- None can be changed or inserted among them afterwards.
+
+Every later line must be signed by an enrolled reviewer, made under a role they hold, and unchanged since
+it was signed. `assess`, `backlog` and the dashboard refuse the log otherwise, and name the line, as they
+do for a malformed line.
+
+**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting decisions dated after
+that moment. Past decisions are checked against the roles held now, so to take a role away, revoke the
+identity and enrol a new id.
+
+**Limits.**
+
+- `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
+  directory writable only by the lead.
+- A revoked reviewer who still holds the key could backdate a line, because the time is taken from the
+  line itself.
+
 ### Move evidence out of the client network
 
 Collection runs inside the client network and assessment runs elsewhere. The evidence travels as a
@@ -645,6 +715,11 @@ and the collectors (the image has it).
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
+| `decide`, `rate`, `cover`, `signoff` with `--as <id> --key <file>` | Where reviewers are enrolled: records the decision as that reviewer, signed, if they hold the role (`scope` for targets, `review` for findings, ratings and coverage, `signoff` for the report). `--by` is refused there, and `--as` where nobody is enrolled. See [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue) |
+| `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
+| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff ... --public-key <key>` | Enrols a reviewer. The first enrolment pins the decisions recorded so far as legacy |
+| `reviewer revoke <dir> <id>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
+| `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
 | `dashboard <dir> -o <file>` | Writes one self-contained HTML page (no scripts, no network) from every recorded assessment: whether the report is issued (signed off for exactly this report and the latest assessment) or a draft, readiness and findings that need work by priority over time, change in those findings since the previous assessment, milestone levels and areas not examined. Findings whose target was not scanned stay counted, apart and at their last known priority, until a scan settles them; a coverage gap never shows as an improvement |
 | `diff <dir> [--from <run>] [--to <run>] [--json]` | Findings new, resolved (fixed, dismissed by a reviewer, or moved to test or example code), not re-examined (gone, but a target they were seen on or a collector that found them did not re-run cleanly, so not counted as resolved) or re-rated between two assessments; by default the previous and the latest. The report shows the same change since the last assessment that differed |
@@ -674,6 +749,7 @@ and the collectors (the image has it).
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
 | `QSENTINEL_NO_AGENT_CACHE` | `assess`, `run` | Set to `1` to ask the triage and narrative agents afresh, like `--no-cache` |
+| `QSENTINEL_REVIEWER_PASSPHRASE` | `reviewer keygen`, `--key`, `queue` | Passphrase that encrypts a new reviewer key and decrypts it when used |
 
 ---
 

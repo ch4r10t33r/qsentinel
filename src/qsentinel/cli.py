@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, bundle, history, intake, intel, pipeline, review
+from . import __version__, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
 from .agents import NO_CACHE_ENV, AgentLog, AnthropicLLM
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
@@ -21,7 +21,7 @@ KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
     "proposals.json", "decisions.jsonl", "run.json", "inventory.json", "dependencies.json", "cbom.json", "report.md",
-    "collect_agent_log.jsonl", "intake_state.json",
+    "collect_agent_log.jsonl", "intake_state.json", "reviewers.yaml",
 }
 
 
@@ -85,18 +85,15 @@ def main() -> None:
     p.add_argument("id")
     p.add_argument("verdict", choices=["approve", "reject", "accept"],
                    help="accept: the finding is real but its risk is accepted; it stays listed, apart from open work")
-    p.add_argument("--by", required=True, help="who is deciding")
     p.add_argument("--reason", default="", help="why; required for accept")
     p = sub.add_parser("rate", help="record a reviewer's level (0-4) for a rubric dimension")
     p.add_argument("out", type=Path)
     p.add_argument("dimension")
     p.add_argument("level", type=int)
-    p.add_argument("--by", required=True, help="who is rating")
     p.add_argument("--reason", required=True, help="the evidence that supports this level")
     p = sub.add_parser("cover", help="record a manual review of a coverage area no collector reaches")
     p.add_argument("out", type=Path)
     p.add_argument("area")
-    p.add_argument("--by", required=True, help="who examined it")
     p.add_argument("--reason", required=True, help="what was examined and how")
     p = sub.add_parser("backlog", help="export the findings as migration work items for a tracker")
     p.add_argument("out", type=Path)
@@ -129,7 +126,35 @@ def main() -> None:
                    help="accept classical key exchange, and OpenSSL older than 3.5: not post-quantum, warned on every start")
     p = sub.add_parser("signoff", help="issue the report once nothing awaits review")
     p.add_argument("out", type=Path)
-    p.add_argument("--by", required=True)
+    for name in ("decide", "rate", "cover", "signoff"):
+        sub.choices[name].add_argument("--by", help="who is deciding, where no reviewers are enrolled")
+        sub.choices[name].add_argument("--as", dest="reviewer", metavar="ID",
+                                       help="enrolled reviewer id, where reviewers are enrolled (with --key)")
+        sub.choices[name].add_argument("--key", type=Path, help="that reviewer's private key file")
+
+    reviewer_sub = sub.add_parser("reviewer", help="authenticated reviewers and their roles").add_subparsers(
+        dest="reviewer_command", required=True)
+    p = reviewer_sub.add_parser("keygen", help="create a reviewer's private key; prints the public key to enrol")
+    p.add_argument("-o", "--file", type=Path, required=True, help="where to write the private key (kept by the reviewer)")
+    p = reviewer_sub.add_parser("add", help="enrol a reviewer in an engagement, with their public key and roles")
+    p.add_argument("out", type=Path)
+    p.add_argument("--id", required=True, help="short id, e.g. arao")
+    p.add_argument("--name", required=True, help="name recorded on each decision")
+    p.add_argument("--role", action="append", choices=reviewers.ROLES, required=True,
+                   help="scope: approve targets; review: rule on findings, rate, cover; signoff: issue the report")
+    p.add_argument("--public-key", required=True, help="printed by `reviewer keygen`")
+    p = reviewer_sub.add_parser("revoke", help="stop accepting decisions from a reviewer from now on")
+    p.add_argument("out", type=Path)
+    p.add_argument("id")
+    p = reviewer_sub.add_parser("list", help="list an engagement's reviewers")
+    p.add_argument("out", type=Path)
+    p = sub.add_parser("queue", help="serve the review queue in a local browser, as one enrolled reviewer")
+    p.add_argument("out", type=Path)
+    p.add_argument("--as", dest="reviewer", metavar="ID", required=True)
+    p.add_argument("--key", type=Path, required=True)
+    p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1; any other address needs --allow-remote")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--allow-remote", action="store_true", help="serve on a non-loopback address (plain HTTP)")
 
     intel_sub = sub.add_parser("intel", help="guidance intelligence").add_subparsers(dest="intel_command", required=True)
     p = intel_sub.add_parser("sync", help="fetch new guidance and research items")
@@ -155,8 +180,54 @@ def main() -> None:
         parser.exit(1, f"error: {exc}\n")
 
 
+def _who(args) -> tuple[str, reviewers.Signer | None]:
+    """Who records a decision: free text where no reviewers are enrolled, else an enrolled reviewer and key."""
+    if reviewers.load(args.out) is None:
+        if args.reviewer or args.key:
+            raise ValueError(f"{args.out} has no enrolled reviewers: give --by, or enrol reviewers first "
+                             "with `qsentinel reviewer add`")
+        if not args.by:
+            raise ValueError("--by is required: who is deciding")
+        return args.by, None
+    if args.by:
+        raise ValueError("this engagement authenticates its reviewers: use --as <id> --key <file> instead of --by")
+    if not (args.reviewer and args.key):
+        raise ValueError("this engagement authenticates its reviewers: give --as <id> and --key <file>")
+    signer = reviewers.signer(args.out, args.reviewer, args.key)
+    return signer.reviewer.name, signer
+
+
 def _dispatch(args) -> None:
-    if args.command == "intel" and args.intel_command == "proposals":
+    if args.command == "reviewer":
+        if args.reviewer_command == "keygen":
+            print(f"private key written to {args.file}; keep it to yourself. Public key to enrol:\n"
+                  f"{reviewers.keygen(args.file)}")
+        elif args.reviewer_command == "add":
+            r = reviewers.enrol(args.out, args.id, args.name, args.role, args.public_key)
+            print(f"enrolled {r.id} ({r.name}) with roles {', '.join(r.roles)}; from now on every decision in "
+                  f"{args.out} must be signed by an enrolled reviewer")
+        elif args.reviewer_command == "revoke":
+            r = reviewers.revoke(args.out, args.id)
+            print(f"revoked {r.id} from {r.revoked}")
+        else:
+            registry = reviewers.load(args.out)
+            for r in registry.reviewers if registry else []:
+                print(f"{r.id}  {r.name}  {', '.join(r.roles)}" + (f"  revoked {r.revoked}" if r.revoked else ""))
+            print(reviewers.describe(args.out))
+
+    elif args.command == "queue":
+        me = reviewers.signer(args.out, args.reviewer, args.key)
+        queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote)
+        print(f"review queue for {me.reviewer.name} ({', '.join(me.reviewer.roles)}). Open this link to sign "
+              f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C.", flush=True)
+        try:
+            queue.serve()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            queue.close()
+
+    elif args.command == "intel" and args.intel_command == "proposals":
         for p in proposals.load(args.out):
             decided = f" by {p['decided_by']} {p['decided_at'][:10]}" if p["status"] != "pending" else ""
             print(f"{p['id']}  {p['status']}{decided}  {p['change_type']}: {p['detail']}")
@@ -203,21 +274,25 @@ def _dispatch(args) -> None:
         unrated = review.unrated(args.out)
         print(f"Rubric dimensions not yet rated: {', '.join(unrated) or 'none'}")
         print(f"Coverage areas not examined: {', '.join(review.uncovered(args.out)) or 'none'}")
+        print(reviewers.describe(args.out))
 
     elif args.command == "decide":
+        by, signer = _who(args)
         if args.verdict == "accept":
-            d = review.accept(args.out, args.id, args.by, args.reason)
+            d = review.accept(args.out, args.id, by, args.reason, signer=signer)
         else:
-            d = review.decide(args.out, args.id, args.verdict == "approve", args.by, args.reason)
+            d = review.decide(args.out, args.id, args.verdict == "approve", by, args.reason, signer=signer)
         follow_up = "collect" if d.subject_type == "target" else "assess"
         print(f"recorded: {d.subject_type} {d.subject_id} {args.verdict.removesuffix('e')}ed by {d.by}; re-run `{follow_up}` to apply")
 
     elif args.command == "rate":
-        d = review.rate(args.out, args.dimension, args.level, args.by, args.reason)
+        by, signer = _who(args)
+        d = review.rate(args.out, args.dimension, args.level, by, args.reason, signer=signer)
         print(f"recorded: {d.subject_id} rated level {d.level} by {d.by}; re-run `assess` to apply")
 
     elif args.command == "cover":
-        d = review.cover(args.out, args.area, args.by, args.reason)
+        by, signer = _who(args)
+        d = review.cover(args.out, args.area, by, args.reason, signer=signer)
         print(f"recorded: area {d.subject_id} reviewed manually by {d.by}; re-run `assess` to apply")
 
     elif args.command == "bundle":
@@ -292,7 +367,7 @@ def _dispatch(args) -> None:
                      max_per_address=args.max_per_address)
 
     elif args.command == "signoff":
-        review.signoff(args.out, args.by)
+        review.signoff(args.out, *_who(args))
         print(f"report issued: {args.out / 'report.md'}")
 
     else:

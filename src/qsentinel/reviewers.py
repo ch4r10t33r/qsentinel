@@ -1,0 +1,268 @@
+"""Authenticated reviewers and their roles (issue #8). Offline: no identity provider, nothing leaves the machine.
+
+The engagement lead enrols each reviewer in the engagement's ``reviewers.yaml`` with an Ed25519 public key and
+the roles they hold. The reviewer keeps the private key. Every decision they record carries their reviewer id
+and a signature over the decision, the role it was made under and the engagement, so the log shows who decided
+and cannot be extended by anyone without an enrolled key.
+
+Roles separate the three gates: ``scope`` approves or rejects proposed targets, ``review`` rules on findings
+(approve, reject, accept), rates rubric activities and records manual coverage, and ``signoff`` issues the
+report. A reviewer may hold any of them.
+
+Older engagements have no ``reviewers.yaml`` and keep working exactly as before, with free-text ``--by``. Once
+the first reviewer is enrolled, the decisions already in the log are pinned by count and hash as *legacy*: they
+stay in force (they were valid when made) and are shown as unauthenticated. Every line after them must be
+signed by an enrolled reviewer holding the role, or the log is refused, as a malformed line is.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from pydantic import BaseModel, Field, field_validator
+
+FILE = "reviewers.yaml"
+PASSPHRASE_ENV = "QSENTINEL_REVIEWER_PASSPHRASE"  # decrypts (and, at keygen, encrypts) a reviewer's private key
+Role = Literal["scope", "review", "signoff"]
+ROLES: tuple[Role, ...] = ("scope", "review", "signoff")
+ROLE_FOR: dict[str, Role] = {"target": "scope", "finding": "review", "rubric": "review", "area": "review",
+                             "report": "signoff"}
+
+
+class RoleError(ValueError):
+    """The reviewer does not hold the role the decision needs."""
+
+
+class Reviewer(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    name: str = Field(min_length=1)
+    roles: list[Role]
+    public_key: str  # raw Ed25519 public key, base64
+    # Decisions after this time are not accepted from this reviewer. To take a role away, revoke the identity
+    # and enrol a new one: past decisions are checked against the roles held now.
+    revoked: str | None = None
+
+    @field_validator("public_key")
+    @classmethod
+    def _key(cls, value: str) -> str:
+        _public(value)
+        return value
+
+
+class Legacy(BaseModel):
+    """The decisions recorded before the first reviewer was enrolled: kept, unsigned, and pinned so none can be
+    added or changed among them afterwards."""
+
+    lines: int = 0
+    sha256: str = hashlib.sha256(b"").hexdigest()
+
+
+class Registry(BaseModel):
+    engagement: str  # random, bound into every signature so a signed line cannot be replayed into another engagement
+    legacy: Legacy = Legacy()
+    reviewers: list[Reviewer] = []
+
+    def get(self, reviewer_id: str) -> Reviewer | None:
+        return next((r for r in self.reviewers if r.id == reviewer_id), None)
+
+
+def _public(value: str) -> Ed25519PublicKey:
+    try:
+        return Ed25519PublicKey.from_public_bytes(base64.b64decode(value, validate=True))
+    except ValueError as exc:
+        raise ValueError(f"not a base64 Ed25519 public key: {exc}") from None
+
+
+def _encode(key: Ed25519PublicKey) -> str:
+    return base64.b64encode(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+
+
+def load(out: Path) -> Registry | None:
+    path = Path(out) / FILE
+    if not path.exists():
+        return None
+    try:
+        return Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
+
+
+def _save(out: Path, registry: Registry) -> None:
+    text = yaml.safe_dump(registry.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
+    (Path(out) / FILE).write_text(text, encoding="utf-8")
+
+
+def _log_lines(out: Path) -> list[str]:
+    path = Path(out) / "decisions.jsonl"
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _digest(lines: list[str]) -> str:
+    return hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
+
+
+def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: str) -> Reviewer:
+    """Add a reviewer. The first enrolment creates the registry and pins the decisions recorded so far."""
+    if not roles:
+        raise ValueError(f"give at least one role ({', '.join(ROLES)})")
+    registry = load(out)
+    if registry is None:
+        lines = _log_lines(out)
+        registry = Registry(engagement=secrets.token_hex(16), legacy=Legacy(lines=len(lines), sha256=_digest(lines)))
+    reviewer = Reviewer(id=reviewer_id, name=name, roles=sorted(set(roles), key=list(ROLES).index),  # type: ignore[arg-type]
+                        public_key=public_key)
+    if registry.get(reviewer_id):
+        raise ValueError(f"reviewer {reviewer_id} is already enrolled; revoke it and enrol a new id to change it")
+    if any(r.public_key == public_key for r in registry.reviewers):
+        raise ValueError("that public key is already enrolled: each reviewer needs a key of their own")
+    registry.reviewers.append(reviewer)
+    _save(out, registry)
+    return reviewer
+
+
+def revoke(out: Path, reviewer_id: str) -> Reviewer:
+    registry = load(out)
+    reviewer = registry.get(reviewer_id) if registry else None
+    if registry is None or reviewer is None:
+        raise ValueError(f"no enrolled reviewer {reviewer_id}")
+    if reviewer.revoked is None:
+        reviewer.revoked = datetime.now(UTC).isoformat(timespec="seconds")
+        _save(out, registry)
+    return reviewer
+
+
+def keygen(path: Path) -> str:
+    """Write a new private key to ``path`` (encrypted with $QSENTINEL_REVIEWER_PASSPHRASE if set) and return the
+    public key to enrol. Refuses to overwrite a file."""
+    key = Ed25519PrivateKey.generate()
+    passphrase = os.environ.get(PASSPHRASE_ENV)
+    encryption: serialization.KeySerializationEncryption = (
+        serialization.BestAvailableEncryption(passphrase.encode()) if passphrase else serialization.NoEncryption())
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise ValueError(f"{path} already exists; choose another file") from None
+    with os.fdopen(fd, "wb") as f:
+        f.write(pem)
+    return _encode(key.public_key())
+
+
+@dataclass(frozen=True)
+class Signer:
+    """An enrolled reviewer whose private key is loaded: what records decisions in their name."""
+
+    reviewer: Reviewer
+    key: Ed25519PrivateKey
+    engagement: str
+
+    def may(self, subject_type: str) -> bool:
+        return ROLE_FOR[subject_type] in self.reviewer.roles
+
+    def require(self, subject_type: str) -> Role:
+        role = ROLE_FOR[subject_type]
+        if role not in self.reviewer.roles:
+            raise RoleError(f"{self.reviewer.name} ({self.reviewer.id}) does not hold the {role} role, which "
+                            f"{_WHAT[subject_type]} needs (holds: {', '.join(self.reviewer.roles)})")
+        return role
+
+    def sign(self, fields: dict) -> str:
+        return base64.b64encode(self.key.sign(payload(fields, self.engagement))).decode()
+
+
+_WHAT = {"target": "approving scope", "finding": "ruling on a finding", "rubric": "rating a rubric activity",
+         "area": "recording a manual review", "report": "signing off the report"}
+
+
+def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
+    """Load ``reviewer_id``'s key and check it is the one enrolled for them in this engagement."""
+    registry = load(out)
+    if registry is None:
+        raise ValueError(f"{out} has no enrolled reviewers ({FILE}); enrol them with `qsentinel reviewer add`")
+    reviewer = registry.get(reviewer_id)
+    if reviewer is None:
+        raise ValueError(f"{reviewer_id} is not an enrolled reviewer of this engagement")
+    if reviewer.revoked:
+        raise ValueError(f"reviewer {reviewer_id} was revoked on {reviewer.revoked[:10]}")
+    passphrase = os.environ.get(PASSPHRASE_ENV)
+    try:
+        key = serialization.load_pem_private_key(Path(key_path).read_bytes(),
+                                                 passphrase.encode() if passphrase else None)
+    except OSError as exc:
+        raise ValueError(f"cannot read {key_path}: {exc.strerror}") from None
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{key_path} is not a readable private key ({exc}); if it is encrypted, set "
+                         f"{PASSPHRASE_ENV}") from None
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError(f"{key_path} is not an Ed25519 key")
+    if _encode(key.public_key()) != reviewer.public_key:
+        raise ValueError(f"{key_path} is not the key enrolled for {reviewer_id}")
+    return Signer(reviewer, key, registry.engagement)
+
+
+def payload(fields: dict, engagement: str) -> bytes:
+    """The bytes a decision's signature covers: every field but the signature, and the engagement."""
+    body = {k: v for k, v in fields.items() if k != "sig" and v is not None}
+    return json.dumps({"engagement": engagement, "decision": body}, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode()
+
+
+def check_log(out: Path, registry: Registry, lines: list[str], decisions: list[dict]) -> None:
+    """Raise if the pinned legacy decisions were changed, or if a decision after them is unsigned, signed by no
+    enrolled reviewer, made under a role they do not hold, or changed since it was signed.
+
+    ``lines`` is every line of the log; ``decisions`` the parsed non-empty ones as written, each with its line
+    number under ``_line``.
+    """
+    path = Path(out) / "decisions.jsonl"
+    legacy = registry.legacy
+    if legacy.lines > len(lines) or _digest(lines[:legacy.lines]) != legacy.sha256:
+        raise ValueError(f"{path}: the {legacy.lines} decision line(s) recorded before reviewers were enrolled have "
+                         f"been changed since ({FILE} pins them); restore them")
+    for d in decisions:
+        if d["_line"] > legacy.lines and (problem := _problem(registry, d)):
+            raise ValueError(f"{path}, line {d['_line']}: {problem}. Every decision after reviewers were enrolled "
+                             "must be recorded by an enrolled reviewer with their key; remove that line")
+
+
+def _problem(registry: Registry, d: dict) -> str | None:
+    if not d.get("reviewer") or not d.get("sig"):
+        return "not signed by an enrolled reviewer"
+    reviewer = registry.get(d["reviewer"])
+    if reviewer is None:
+        return f"signed as {d['reviewer']}, who is not enrolled"
+    fields = {k: v for k, v in d.items() if k != "_line"}
+    try:
+        _public(reviewer.public_key).verify(base64.b64decode(d["sig"], validate=True),
+                                            payload(fields, registry.engagement))
+    except (InvalidSignature, ValueError):
+        return f"the signature does not match {reviewer.id}'s key (the line was changed, or signed elsewhere)"
+    role = ROLE_FOR.get(d.get("subject_type", ""))
+    if d.get("role") != role or role not in reviewer.roles:
+        return f"{reviewer.id} does not hold the {role} role this decision needs"
+    if d.get("by") != reviewer.name:
+        return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
+    if reviewer.revoked and d.get("at", "") > reviewer.revoked:
+        return f"recorded after {reviewer.id} was revoked"
+    return None
+
+
+def describe(out: Path) -> str:
+    """One line for `review`: whether this engagement authenticates its reviewers."""
+    registry = load(out)
+    if registry is None:
+        return "Reviewers: not enrolled; decisions are recorded under the name given with --by"
+    active = [f"{r.id} ({', '.join(r.roles)})" for r in registry.reviewers if not r.revoked]
+    return f"Reviewers (decisions must be signed): {', '.join(active) or 'none active'}"
