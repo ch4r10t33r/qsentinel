@@ -40,6 +40,9 @@ class Decision(BaseModel):
     reviewer: str | None = None
     role: str | None = None
     sig: str | None = None
+    # A signed sign-off only: the registry and log head it was made against (reviewers.ANCHOR), so the issued
+    # report's own decision says which reviewers and which decisions stood behind it.
+    anchor: dict | None = None
 
     @property
     def ruling(self) -> Verdict:
@@ -104,7 +107,7 @@ class DecisionStore:
     def add(
         self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
         verdict: Verdict | None = None, files: list[tuple[str, str]] | None = None,
-        signer: reviewers.Signer | None = None,
+        signer: reviewers.Signer | None = None, anchor: dict | None = None,
     ) -> Decision:
         """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
         one, under their enrolled name; elsewhere ``by`` is free text, as it always was."""
@@ -119,10 +122,11 @@ class DecisionStore:
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
             at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
-            reviewer=signer.reviewer.id if signer else None, role=role if signer else None,
+            reviewer=signer.reviewer.id if signer else None, role=role if signer else None, anchor=anchor,
         )
         # Older lines' shape: fields a decision does not use are left out, not written as null.
-        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig") if getattr(decision, name) is None}
+        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
+                 if getattr(decision, name) is None}
         fields = json.loads(decision.model_dump_json(exclude=unset))
         if signer is not None:
             fields |= reviewers.chain(self.path)  # its place in the log, signed with it

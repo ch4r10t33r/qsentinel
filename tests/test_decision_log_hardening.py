@@ -117,3 +117,72 @@ def test_a_signed_line_dated_before_the_one_above_it_is_refused(two_rulings, tmp
     (out / "decisions.jsonl").write_text("\n".join(lines(out)[:-1]) + "\n", encoding="utf-8")
     append(out, signed(alice, out, at="2999-01-01T00:00:00+00:00"))  # forward in time is how a log grows
     DecisionStore(out).latest("finding")
+
+
+# --- the registry itself ---
+
+def test_removing_the_registry_does_not_bring_back_free_text_names(two_rulings, tmp_path):
+    out, finding = two_rulings
+    (out / reviewers.FILE).unlink()
+    with pytest.raises(ValueError, match="reviewers.yaml has been removed"):
+        review.decide(out, finding, False, "Mallory", "forged")
+    with pytest.raises(ValueError, match="reviewers.yaml has been removed"):
+        DecisionStore(out).latest("finding")
+    # Nor can a new registry be started over the old log, pinning whatever was written as legacy.
+    with pytest.raises(ValueError, match="reviewers.yaml has been removed"):
+        reviewers.enrol(out, "alice", "Alice", ["review"], reviewers.keygen(tmp_path / "mallory.key"))
+
+
+def test_assess_keeps_the_registry_anchor_so_removing_both_files_is_still_noticed(two_rulings):
+    out, finding = two_rulings
+    pipeline.assess(out, today=TODAY)
+    anchor = json.loads((out / "run.json").read_text(encoding="utf-8"))["reviewers_anchor"]
+    assert anchor["engagement"] == reviewers.load(out).engagement
+    (out / reviewers.FILE).unlink()
+    (out / reviewers.ANCHOR).unlink()
+    with pytest.raises(ValueError, match="reviewers.yaml has been removed"):
+        review.decide(out, finding, False, "Mallory", "forged")
+
+
+def test_a_registry_changed_by_hand_is_refused_but_add_and_revoke_keep_it_valid(two_rulings, tmp_path):
+    """Swapping in one's own key under an enrolled reviewer's id would let one sign as them."""
+    out, finding = two_rulings
+    reviewers.enrol(out, "carol", "Carol", ["review"], reviewers.keygen(tmp_path / "carol.key"))
+    reviewers.revoke(out, "carol")
+    DecisionStore(out).latest("finding")  # both went through the commands: still valid
+    path = out / reviewers.FILE
+    original = path.read_text(encoding="utf-8")
+    alice_key = reviewers.load(out).get("alice").public_key
+    path.write_text(original.replace(alice_key, reviewers.keygen(tmp_path / "mallory.key")), encoding="utf-8")
+    with pytest.raises(ValueError, match="changed other than by `qsentinel reviewer add` or `revoke`"):
+        reviewers.signer(out, "alice", tmp_path / "mallory.key")
+    with pytest.raises(ValueError, match="changed other than by"):
+        DecisionStore(out).latest("finding")
+    path.write_text(original, encoding="utf-8")
+    DecisionStore(out).latest("finding")
+
+
+def test_a_signed_sign_off_records_the_registry_and_log_it_was_made_against(engagement, tmp_path):  # noqa: F811
+    out, _ = engagement
+    me = enrol(out, tmp_path, "lead", ["review", "signoff"])
+    for finding in review.pending(out)[1]:
+        review.decide(out, finding["id"], True, "", signer=me)
+    for dimension in review.unrated(out):
+        review.rate(out, dimension, 1, "", "rated for this test", signer=me)
+    pipeline.assess(out, today=TODAY)
+    before = reviewers.read_anchor(out)
+    review.signoff(out, "", signer=me)
+    report = json.loads(lines(out)[-1])
+    assert report["subject_type"] == "report" and report["anchor"] == before
+    assert before["engagement"] == reviewers.load(out).engagement and before["log_lines"] == len(lines(out)) - 1
+
+
+def test_enrolling_or_revoking_does_not_re_pin_a_log_that_was_cut_short(two_rulings, tmp_path):
+    """add and revoke do not read the log, so they must not move its pinned head: otherwise cutting lines off
+    and then enrolling someone would make the shorter log the one on record."""
+    out, _ = two_rulings
+    (out / "decisions.jsonl").write_text("\n".join(lines(out)[:-1]) + "\n", encoding="utf-8")
+    reviewers.enrol(out, "carol", "Carol", ["review"], reviewers.keygen(tmp_path / "carol.key"))
+    reviewers.revoke(out, "carol")
+    with pytest.raises(ValueError, match=r"first 3 decision line\(s\), pinned in reviewers_anchor.json"):
+        DecisionStore(out).latest("finding")

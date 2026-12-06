@@ -81,6 +81,11 @@ def test_a_pack_enrols_only_knowledge_reviewers_and_an_engagement_never_does(kb_
     # A registry edited by hand to give a pack reviewer another role still cannot decide or release.
     path = directory / reviewers.FILE
     path.write_text(path.read_text(encoding="utf-8").replace("- knowledge", "- review"), encoding="utf-8")
+    with pytest.raises(ValueError, match="changed other than by `qsentinel reviewer add` or `revoke`"):
+        reviewers.signer(directory, "arao", tmp_path / "arao.key")
+    # Even with the anchor rewritten to match, the role is checked.
+    reviewers.record_anchor(directory, reviewers.Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8"))),
+                            keep_head=True)
     me = reviewers.signer(directory, "arao", tmp_path / "arao.key")
     with pytest.raises(reviewers.RoleError, match="does not hold the knowledge role"):
         proposals.decide(directory, ids[BREAK], True, "", signer=me)

@@ -370,7 +370,12 @@ A pack without `reviewers.yaml` works as before.
 **Limits.**
 
 - `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
-  directory writable only by the lead.
+  directory writable only by the lead. `reviewers_anchor.json` records the registry's id and hash as
+  `reviewer add` and `revoke` last wrote it (and `assess` copies it into `run.json`; a signed sign-off
+  records it too), so a registry removed, which would bring back `--by`, or changed by hand, for example a
+  key swapped or a reviewer re-enrolled over a forged legacy line, is refused until restored. Someone who
+  can rewrite every file in the directory, `run.json` and the history included, can still start over: keep
+  a copy of the issued report and `run.json` outside it.
 
 ### Move evidence out of the client network
 

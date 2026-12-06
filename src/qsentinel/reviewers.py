@@ -23,6 +23,11 @@ line replayed, moved or removed from among the others breaks the chain. Removing
 chain whole, so the log's length and hash are also pinned outside it, in ``reviewers_anchor.json`` (updated on
 every decision, and copied into ``run.json`` by ``assess``): a log shorter than that, or with other lines
 there, is refused.
+
+The anchor also records the registry's random id and the hash of ``reviewers.yaml`` as ``reviewer add`` and
+``revoke`` last wrote it. A registry removed (which would bring back free-text names) or changed by any other
+means (a key swapped, a reviewer re-enrolled so that a forged line is pinned as legacy) is refused until it is
+restored.
 """
 
 from __future__ import annotations
@@ -114,10 +119,18 @@ def _encode(key: Ed25519PublicKey) -> str:
 
 def load(out: Path, log: str | None = None) -> Registry | None:
     """The registry in ``out``, or None. With ``log``, refuse a registry that authenticates another kind of log
-    (an intel pack's where an engagement's is expected, or the reverse)."""
+    (an intel pack's where an engagement's is expected, or the reverse). Refuses a registry that the anchor shows
+    was removed or changed other than by ``enrol`` or ``revoke``."""
     path = Path(out) / FILE
+    anchor = read_anchor(out)
     if not path.exists():
+        if anchor and anchor.get("engagement"):
+            raise ValueError(f"{path} has been removed, but {ANCHOR} shows reviewers were enrolled here; restore it "
+                             "(without it, decisions would be recorded under free-text names again)")
         return None
+    if anchor and anchor.get("engagement") and _sha(path.read_text(encoding="utf-8")) != anchor["reviewers_sha256"]:
+        raise ValueError(f"{path} was changed other than by `qsentinel reviewer add` or `revoke` (it no longer "
+                         f"matches {ANCHOR}); restore it")
     try:
         registry = Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except (ValueError, yaml.YAMLError) as exc:
@@ -174,10 +187,16 @@ def read_anchor(out: Path) -> dict | None:
     return None
 
 
-def record_anchor(out: Path, registry: Registry) -> None:
-    """Pin the decision log's head as it stands now. Called by whatever appends to the log."""
+def record_anchor(out: Path, registry: Registry, keep_head: bool = False) -> None:
+    """Pin the registry as it is now and the decision log's head: as it stands now (called by whatever appends to
+    the log, after the log was checked), or with ``keep_head`` as last pinned (``enrol`` and ``revoke``, which do
+    not check the log)."""
     lines = _log_lines(out, registry.log)
-    anchor = {"log_lines": len(lines), "log_sha256": _digest(lines)}
+    anchor = {"engagement": registry.engagement,
+              "reviewers_sha256": _sha((Path(out) / FILE).read_text(encoding="utf-8")),
+              "log_lines": len(lines), "log_sha256": _digest(lines)}
+    if keep_head and (old := read_anchor(out)):
+        anchor |= {"log_lines": old["log_lines"], "log_sha256": old["log_sha256"]}
     (Path(out) / ANCHOR).write_text(json.dumps(anchor, indent=2) + "\n", encoding="utf-8")
 
 
@@ -213,6 +232,7 @@ def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: 
         raise ValueError("that public key is already enrolled: each reviewer needs a key of their own")
     registry.reviewers.append(reviewer)
     _save(out, registry)
+    record_anchor(out, registry, keep_head=True)
     return reviewer
 
 
@@ -225,6 +245,7 @@ def revoke(out: Path, reviewer_id: str) -> Reviewer:
         reviewer.revoked = datetime.now(UTC).isoformat(timespec="seconds")
         reviewer.revoked_after_line = len(_log_lines(out, registry.log))
         _save(out, registry)
+        record_anchor(out, registry, keep_head=True)
     return reviewer
 
 
