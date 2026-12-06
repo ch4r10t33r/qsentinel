@@ -25,7 +25,7 @@ areas:
   - id: application_code
     name: Application cryptography
     includes: Cryptographic API calls, configuration files and key files in source repositories
-    covered_by: [source_code, code_analyst]
+    covered_by: [source_code, semgrep, code_analyst]
   - id: dependencies
     name: Dependencies and runtimes
     includes: Libraries, frameworks and language runtimes each system ships with, from lockfiles, manifests, images and SBOMs

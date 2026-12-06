@@ -13,10 +13,13 @@ RUN python -c "import ssl, sys; sys.exit(0 if ssl.OPENSSL_VERSION_INFO >= (3, 5)
     && python -c "import ssl; print(ssl.OPENSSL_VERSION)"
 
 ARG EXTRAS=""
+# The semgrep collector's engine, at the version its tests pin. --build-arg SEMGREP_VERSION="" leaves it out;
+# source_code still reads the code, and semgrep targets are then reported as not scanned.
+ARG SEMGREP_VERSION=1.188.0
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".${EXTRAS}" \
+RUN pip install --no-cache-dir ".${EXTRAS}" ${SEMGREP_VERSION:+"semgrep==${SEMGREP_VERSION}"} \
     && useradd --uid 10001 --create-home qsentinel \
     && mkdir /work && chown 10001 /work \
     && rm -rf /src
