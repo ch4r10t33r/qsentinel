@@ -169,6 +169,10 @@ class ReviewersConfig(BaseModel):
     # log's head on every write and checked on every read: cutting the newest lines off is then noticed even when
     # every file in the directory is rewritten to match. Relative paths are from the engagement directory.
     head: str | None = None
+    # What an issued report carries of the decision log, for verify-report: by default (redacted) the enrolments,
+    # revocations and sign-off line in full and every other line by its hash, so no ruling or reason travels with
+    # the report; full carries every ruling and its reason, for a reader who should see them.
+    embed_log: Literal["redacted", "full"] = "redacted"
 
 
 class Manifest(BaseModel):

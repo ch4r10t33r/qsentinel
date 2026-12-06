@@ -172,29 +172,66 @@ def _signoff(out: Path, by: str, signer: Signer | None) -> None:
                          "changed since the last assessment, or a model answer it used is no longer in agent_cache/); "
                          "re-run assess and sign off the report it writes")
     registry = reviewers.load(out)
+    anchor = None
+    if signer:  # the signed line names the log it follows, so a report cannot carry another, or hide a line of it
+        before = reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)
+        anchor = (reviewers.read_anchor(out) or {}) | {
+            "events": reviewers.events(before), "line_hashes": reviewers.line_hashes([_sha(x) for x in before])}
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by, signer=signer,
-                                      anchor=reviewers.read_anchor(out) if signer else None)
+                                      anchor=anchor)
     if registry is None or decision.reviewer is None:
         report.write_text(f"{ISSUED} Signed off by {decision.by} on {decision.at[:10]}.\n{body}", encoding="utf-8")
         return
     lines = reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)
-    log = "".join(f"{x}\n" for x in lines).encode("utf-8")  # as read and hashed, whatever line endings the OS wrote
-    line = json.loads(lines[-1])
+    full = reviewers.embeds_full_log(out)
+    # As read and hashed, whatever line endings the OS wrote.
+    log = "".join(f"{x}\n" for x in embedded(lines, full)).encode("utf-8")
     signer_key = registry.get(decision.reviewer).public_key  # type: ignore[union-attr]  # enrolled: it just signed
-    head = reviewers.head(lines)
-    block = {"line": line, "public_key": signer_key, "fingerprint": reviewers.fingerprint(signer_key),
+    head = log_head(lines, full)
+    block = {"line": json.loads(lines[-1]), "public_key": signer_key, "fingerprint": reviewers.fingerprint(signer_key),
              "root": registry.root, "engagement": registry.engagement, "head": head,
-             "log": base64.b64encode(zlib.compress(log, 9)).decode("ascii")}
+             "log_form": "full" if full else "redacted", "log": base64.b64encode(zlib.compress(log, 9)).decode("ascii")}
+    if full:
+        carried = ("the whole decision log up to it (`log`, compressed, `log_form` full): every ruling and its reason, "
+                   "for whoever this report reaches")
+        shown = f"SHA-256 of its lines `{head['log_sha256']}`"
+    else:
+        carried = ("the decision log up to it, redacted (`log`, compressed, `log_form` redacted): the enrolments, "
+                   "revocations and this sign-off line in full, and every other line by its SHA-256 only, so that no "
+                   "ruling or reason is disclosed")
+        shown = f"SHA-256 of its last line `{head['last_line_sha256']}`"
     who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {registry.root})"
     report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}{SIGNATURE}\n"
                       "The sign-off line as recorded in the engagement's `decisions.jsonl`, with the signer's public key, "
-                      "the registry's root of trust and the whole decision log up to it (`log`, compressed), so that "
-                      "`qsentinel verify-report report.md --root <fingerprint>` can check, from this report alone, that "
-                      "the signer was enrolled with `signoff` under that root and not revoked. It signs the SHA-256 of "
-                      "this report above this section (less the first line), as `subject_id`.\n\n"
-                      f"Decision log head at sign-off: {head['log_lines']} lines, SHA-256 `{head['log_sha256']}`. The log "
-                      "in any later issued report must start with these lines (`verify-report --previous`).\n\n"
+                      f"the registry's root of trust and {carried}. With them `qsentinel verify-report report.md --root "
+                      "<fingerprint>` can check, from this report alone, that the signer was enrolled with `signoff` "
+                      "under that root and not revoked. It signs the SHA-256 of this report above this section (less the "
+                      "first line), as `subject_id`.\n\n"
+                      f"Decision log head at sign-off: {head['log_lines']} lines, {shown}. The log in any later issued "
+                      "report must start with these lines (`verify-report --previous`).\n\n"
                       f"```json\n{json.dumps(block, indent=2)}\n```\n", encoding="utf-8")
+
+
+REDACTED = "sha256:"  # a line an issued report gives by its hash only. A log line is a JSON object: never this
+
+
+def embedded(lines: list[str], full: bool) -> list[str]:
+    """The decision log as an issued report carries it: whole, or with every line but its enrolments, revocations
+    and last line (the sign-off) given by its hash, which is all verify-report needs to replay who could sign."""
+    if full:
+        return lines
+    keep = {*reviewers.events(lines), len(lines)}
+    return [line if n in keep else f"{REDACTED}{_sha(line)}" for n, line in enumerate(lines, 1)]
+
+
+def log_head(lines: list[str], full: bool) -> dict:
+    """The head an issued report shows: with the whole log, its length and hash as anchors record them; redacted,
+    its length and its last line's hash, which, each line naming the hash of the one above it, stands for them all."""
+    return reviewers.head(lines) if full else {"log_lines": len(lines), "last_line_sha256": _sha(lines[-1])}
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _check_run(out: Path, run: dict) -> None:

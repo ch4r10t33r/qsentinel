@@ -268,20 +268,40 @@ def _parse(path: Path | str, lines: list[str]) -> tuple[list[dict], dict | None]
     return parsed, genesis
 
 
-def replay(lines: list[str], log: Log, where: str) -> tuple[Registry, list[dict]]:
+def replay(lines: list[str], log: Log, where: str, hashes: list[str] | None = None) -> tuple[Registry, list[dict]]:
     """Check a copy of a log held elsewhere (such as the one an issued report carries), on its own: every line
     after the first enrolment signed by a reviewer enrolled and unrevoked at that point, under a role they hold,
-    and chained to the line above. Returns the registry it establishes and its lines as parsed."""
+    and chained to the line above. Returns the registry it establishes and its lines as parsed.
+
+    A redacted copy gives some lines by their hash only: those are "" in ``lines``, and ``hashes`` holds every
+    line's hash. A line given by its hash is never read, so it enrols, revokes and is checked as nothing: only the
+    line after it, if given, is checked against its hash."""
     parsed, genesis = _parse(where, lines)
     if genesis is None:
         raise ValueError(f"{where} holds no reviewer enrolment")
-    return _replay(log, where, lines, parsed, genesis), parsed
+    return _replay(log, where, lines, parsed, genesis, hashes), parsed
 
 
-def _replay(log: Log, path: Path | str, lines: list[str], parsed: list[dict], genesis: dict) -> Registry:
+def events(lines: list[str]) -> list[int]:
+    """The numbers of a log's enrolment and revocation lines (and in a pack's, its releases)."""
+    return [d["_line"] for d in _parse("the decision log", lines)[0] if "event" in d]
+
+
+def line_hashes(hashes: list[str]) -> str:
+    """One hash over a log's line hashes, in order: what a redacted copy of the log can be checked against."""
+    return _sha("".join(f"{h}\n" for h in hashes))
+
+
+def _replay(log: Log, path: Path | str, lines: list[str], parsed: list[dict], genesis: dict,
+            hashes: list[str] | None = None) -> Registry:
     """The registry the log's signed enrolments establish, checking every line after the first enrolment."""
     n = genesis["_line"]
-    legacy = Legacy(lines=n - 1, sha256=_digest(lines[:n - 1]))
+    if hashes is None:
+        hashes = [_sha(line) for line in lines]
+        legacy = Legacy(lines=n - 1, sha256=_digest(lines[:n - 1]))
+    else:  # a redacted copy gives the lines before the first enrolment by hash: only their number can be checked
+        pinned = genesis.get("legacy")
+        legacy = Legacy(lines=n - 1, sha256=str(pinned.get("sha256") if isinstance(pinned, dict) else ""))
 
     def refuse(line: int, problem: str) -> ValueError:
         return ValueError(f"{path}, line {line}: {problem}. Every line after reviewers were enrolled must be "
@@ -299,13 +319,13 @@ def _replay(log: Log, path: Path | str, lines: list[str], parsed: list[dict], ge
                          "changed since the first enrolment pinned them; restore them")
     if genesis.get("reviewer") != first.id or genesis.get("by") != first.name or first.revoked:
         raise refuse(n, "the first enrolment is not signed by the reviewer it enrols")
-    if problem := _signature(registry, first, genesis) or _chained(genesis, lines):
+    if problem := _signature(registry, first, genesis) or _chained(genesis, hashes):
         raise refuse(n, problem)
     latest = str(genesis.get("at", ""))
     for d in parsed:
         if d["_line"] <= n:
             continue
-        problem = _problem(registry, d, lines)
+        problem = _problem(registry, d, hashes)
         if problem is None and str(d.get("at", "")) < latest:
             problem = f"dated {d.get('at')}, before the signed line above it ({latest}); times only move forward"
         if problem:
@@ -324,15 +344,15 @@ def _signature(registry: Registry, reviewer: Reviewer, d: dict) -> str | None:
     return None
 
 
-def _chained(d: dict, lines: list[str]) -> str | None:
+def _chained(d: dict, hashes: list[str]) -> str | None:
     n = d["_line"]
-    if d.get("seq") != n or d.get("prev") != _sha(lines[n - 2] if n > 1 else ""):
+    if d.get("seq") != n or d.get("prev") != (hashes[n - 2] if n > 1 else _sha("")):
         return ("out of sequence: it is not chained to the line above it (a signed line was replayed, moved or "
                 "removed)")
     return None
 
 
-def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
+def _problem(registry: Registry, d: dict, hashes: list[str]) -> str | None:
     """What is wrong with a line after the first enrolment, or None. A valid enrolment or revocation is applied to
     ``registry``, so each line is judged by the reviewers enrolled at that point in the log."""
     if not d.get("reviewer") or not d.get("sig"):
@@ -357,7 +377,7 @@ def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
         return f"{reviewer.id} does not hold the {role} role this {event or 'decision'} needs"
     if d.get("by") != reviewer.name:
         return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
-    if problem := _chained(d, lines):
+    if problem := _chained(d, hashes):
         return problem
     if event == "enrol":
         try:
@@ -431,6 +451,14 @@ def head_file(out: Path, log: str) -> Path | None:
     pinned = _config(out, log).get("reviewers")
     path = pinned.get("head") if isinstance(pinned, dict) else None
     return Path(out) / str(path) if path else None
+
+
+def embeds_full_log(out: Path) -> bool:
+    """Whether an issued report carries the whole decision log, every ruling and its reason (``reviewers:
+    {embed_log: full}`` in the manifest), rather than the default: the log with only its enrolments, revocations
+    and sign-off line in full, and every other line by its hash."""
+    pinned = _config(out, ENGAGEMENT_LOG).get("reviewers")
+    return isinstance(pinned, dict) and pinned.get("embed_log") == "full"
 
 
 def _anchors(out: Path, log: str) -> list[tuple[str, dict]]:

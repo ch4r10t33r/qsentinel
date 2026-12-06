@@ -249,22 +249,38 @@ report through review to the exports.
    of trust than the decision log. The report then starts with `> **ISSUED** Signed off by A. Reviewer`.
 
    A signed sign-off also appends a `Sign-off signature` section: the signed line from `decisions.jsonl`, the
-   signer's public key and fingerprint, the registry's root and id, the decision log's head (its length and
-   hash), and the whole decision log up to the sign-off (`log`, compressed). The line's `subject_id` is the
-   SHA-256 of the report above that section, less its first line. A client checks the report with only the
-   report and the root fingerprint agreed with the assessor:
+   signer's public key and fingerprint, the registry's root and id, the decision log's head, and the decision
+   log up to the sign-off (`log`, compressed). The line's `subject_id` is the SHA-256 of the report above that
+   section, less its first line. A report travels beyond the client, to auditors and regulators, so by default
+   the log is redacted (`log_form: redacted`): the enrolments, revocations and the sign-off line in full, and
+   every other line by its SHA-256 only. It carries no ruling, no finding id and no reason. `reviewers:
+   {embed_log: full}` in `manifest.yaml` embeds the whole log instead (`log_form: full`), which discloses every
+   ruling: what was accepted, confirmed, rejected or rated, by whom, when, on which findings and files, and
+   the free-text reason given. The section says which form it carries. A client checks the report with only
+   the report and the root fingerprint agreed with the assessor:
 
    ```bash
    qsentinel verify-report report.md --root ed25519:… [--engagement <id>] [--previous earlier-report.md]
    ```
 
-   It replays the embedded log as the engagement does: the signer must have been enrolled with `signoff`
-   under that root, by enrolments each signed in turn back to the root's own, and not revoked before signing;
-   the sign-off line must be the log's last and its signature must hold; and the report must be the text it
-   signs. `--previous` takes a report issued earlier for the same engagement: the new report's log must start
-   with all of that one's lines, so lines removed since (a rolled-back log) are caught. It exits 0 when
-   everything holds and 1, saying what does not, otherwise (a report with no signature section included).
-   The embedded log holds every ruling and its reason, as the report's own findings do.
+   It replays the embedded log's full lines as the engagement does: the signer must have been enrolled with
+   `signoff` under that root, by enrolments each signed in turn back to the root's own, and not revoked before
+   signing; the sign-off line must be the log's last and its signature must hold; and the report must be the
+   text it signs. A line given by its hash is never replayed, so whatever it was, it enrols and revokes no
+   one. That cannot be used to hide a revocation: the sign-off line, signed, names the log it follows (its
+   length, a hash over its line hashes, and which lines are enrolments and revocations), each of those must
+   be given in full, and a changed, added or removed line is refused. `--previous` takes a report issued
+   earlier for the same engagement: the new report's log must start with all of that one's lines, compared by
+   their hashes, so lines removed since (a rolled-back log) are caught, and so is a line the earlier report
+   shows as an enrolment or revocation that the new one gives by its hash. It exits 0 when everything holds
+   and 1, saying what does not, otherwise (a report with no signature section included).
+
+   What the signature cannot rule out is the signer's own lie. A key kept after its revocation can sign a
+   sign-off that names its revocation as a ruling, and a redacted report of it verifies on its own, as a
+   report whose whole log was cut off above the revocation would. Checked with `--previous` against a report
+   issued after the revocation, both are refused. Likewise, the redacted lines between two full lines are
+   held to the log by the signer's word: a dishonest signer can name hashes of a log other than the one their
+   sign-off follows, and only the whole log (or `reviewers: {head: <path>}`, below) shows that.
 
 7. Export:
 
@@ -436,8 +452,8 @@ A pack that never enrolled reviewers works as before.
   in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused. Those are files in the same
   directory, though, so the newest lines can be cut off and all of them rewritten to match. Two things catch
   that from outside it:
-  - Every issued report carries its log (see `verify-report --previous` above): a client holding an earlier
-    report detects a later one issued on a log that lost lines. Lines cut after the last issued report and
+  - Every issued report carries its log, redacted or whole (see `verify-report --previous` above): a client
+    holding an earlier report detects a later one issued on a log that lost lines. Lines cut after the last issued report and
     before the next are noticed only when the next one is checked against it.
   - `reviewers: {head: <path>}` in `manifest.yaml` (or a pack's `pack.yaml`) names a file somewhere only the
     operator can write. Every write keeps the log's head there and every read checks it, so a log cut short is

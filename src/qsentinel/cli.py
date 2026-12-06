@@ -454,8 +454,10 @@ def _dispatch(args) -> None:
         checked = verify_report(args.report, args.root, args.engagement, args.previous)
         print(f"verified: {args.report} was signed off by {checked.name} (reviewer {checked.signer}) on "
               f"{checked.signed_at[:10]}, enrolled with signoff under root of trust {checked.root} (registry "
-              f"{checked.engagement}), and is unchanged since. Decision log head: {checked.head['log_lines']} lines, "
-              f"SHA-256 {checked.head['log_sha256']}"
+              f"{checked.engagement}), and is unchanged since. Decision log ({checked.form}) head: "
+              f"{checked.head['log_lines']} lines, SHA-256 of "
+              + (f"its lines {checked.head['log_sha256']}" if checked.form == "full"
+                 else f"its last line {checked.head['last_line_sha256']}")
               + (f"; it extends the log {args.previous} was issued on" if args.previous else ""))
 
     elif args.command == "dashboard":
