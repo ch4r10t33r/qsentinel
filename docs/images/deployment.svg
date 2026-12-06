@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1020" viewBox="0 0 960 1020" role="img" aria-labelledby="t d">
+<title id="t">qsentinel deployment</title>
+<desc id="d">Inside the client network: a laptop or jump host running the CLI, a Kubernetes Job or CronJob from the Helm chart, and a sensor host running Zeek and the collector. Outside: the intake host and the assessment workstation. One container image from GitHub Container Registry serves every qsentinel runtime; the sensor also pulls Zeek and busybox from Docker Hub.</desc>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+.bg { fill: #ffffff; }
+.title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+.n { font-size: 14px; font-weight: 600; fill: #1f2328; }
+.k { font-size: 12px; fill: #59636e; }
+.d { font-size: 12px; fill: #1f2328; }
+.l { font-size: 12px; fill: #31373d; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+.bl { font-size: 12px; font-weight: 600; fill: #bc4c00; }
+.bls { font-size: 12px; font-weight: 600; fill: #59636e; }
+.person { fill: #dbe7fb; stroke: #2f5fb3; stroke-width: 1.5; }
+.sys { fill: #e3edfb; stroke: #2f5fb3; stroke-width: 1.5; }
+.comp { fill: #f2f6fd; stroke: #2f5fb3; stroke-width: 1.2; }
+.llm { fill: #f2f6fd; stroke: #8250df; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.human { fill: #fdf1e3; stroke: #bc4c00; stroke-width: 1.5; }
+.ext { fill: #eef0f2; stroke: #6e7781; stroke-width: 1.5; }
+.node { fill: none; stroke: #6e7781; stroke-width: 1.5; }
+.trust { fill: none; stroke: #bc4c00; stroke-width: 2; stroke-dasharray: 8 5; }
+.bnd { fill: none; stroke: #6e7781; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.a { fill: none; stroke: #57606a; stroke-width: 1.5; }
+.ah { fill: #57606a; }
+@media (prefers-color-scheme: dark) {
+  .bg { fill: #0d1117; }
+  .title, .n, .d { fill: #e6edf3; }
+  .k { fill: #9198a1; }
+  .l { fill: #d1d7e0; stroke: #0d1117; }
+  .bl { fill: #f0883e; }
+  .bls { fill: #9198a1; }
+  .person { fill: #1b2b45; stroke: #6ea8fe; }
+  .sys { fill: #172338; stroke: #6ea8fe; }
+  .comp { fill: #121c2c; stroke: #6ea8fe; }
+  .llm { fill: #121c2c; stroke: #b083f0; }
+  .human { fill: #2d2013; stroke: #f0883e; }
+  .ext { fill: #21262d; stroke: #8b949e; }
+  .node { stroke: #8b949e; }
+  .trust { stroke: #f0883e; }
+  .bnd { stroke: #8b949e; }
+  .a { stroke: #9198a1; }
+  .ah { fill: #9198a1; }
+}
+</style>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker><marker id="ahs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M10,0 L0,5 L10,10 z" class="ah"/></marker></defs>
+<rect x="0" y="0" width="960" height="1020" class="bg"/>
+<text x="40" y="32" class="title" text-anchor="start">Deployment</text>
+<rect x="350" y="50" width="280" height="112" rx="4" class="node"/>
+<text x="362" y="70" class="bls" text-anchor="start">GitHub Container Registry [Node]</text>
+<rect x="365" y="78" width="250" height="74" rx="4" class="sys"/>
+<text x="490.0" y="100" class="n" text-anchor="middle">qsentinel image</text>
+<text x="490.0" y="117" class="k" text-anchor="middle">[Artifact: private; uid 10001]</text>
+<rect x="650" y="50" width="260" height="112" rx="4" class="node"/>
+<text x="662" y="70" class="bls" text-anchor="start">Docker Hub [Node]</text>
+<rect x="665" y="78" width="230" height="74" rx="4" class="sys"/>
+<text x="780.0" y="100" class="n" text-anchor="middle">zeek/zeek, busybox</text>
+<text x="780.0" y="117" class="k" text-anchor="middle">[Artifacts: Zeek pinned by digest]</text>
+<rect x="30" y="186" width="900" height="420" rx="10" class="trust"/>
+<text x="44" y="206" class="bl" text-anchor="start">Client network [Trust boundary]</text>
+<rect x="50" y="222" width="280" height="360" rx="4" class="node"/>
+<text x="62" y="242" class="bls" text-anchor="start">Laptop or jump host [Node]</text>
+<rect x="65" y="257" width="250" height="90" rx="4" class="sys"/>
+<text x="190.0" y="279" class="n" text-anchor="middle">qsentinel CLI</text>
+<text x="190.0" y="296" class="k" text-anchor="middle">[Container: wheel, executable or image]</text>
+<text x="190.0" y="316" class="d" text-anchor="middle">collect, or run end to end</text>
+<text x="190.0" y="332" class="d" text-anchor="middle">where targets are reachable</text>
+<rect x="65" y="362" width="250" height="90" rx="4" class="sys"/>
+<text x="190.0" y="384" class="n" text-anchor="middle">Engagement directory</text>
+<text x="190.0" y="401" class="k" text-anchor="middle">[Files]</text>
+<text x="190.0" y="421" class="d" text-anchor="middle">evidence; bundle for carrying</text>
+<text x="190.0" y="437" class="d" text-anchor="middle">out of an air-gapped network</text>
+<rect x="350" y="222" width="280" height="360" rx="4" class="node"/>
+<text x="362" y="242" class="bls" text-anchor="start">Kubernetes cluster [Node]</text>
+<rect x="365" y="257" width="250" height="90" rx="4" class="sys"/>
+<text x="490.0" y="279" class="n" text-anchor="middle">Job or CronJob</text>
+<text x="490.0" y="296" class="k" text-anchor="middle">[Container: Helm chart]</text>
+<text x="490.0" y="316" class="d" text-anchor="middle">unprivileged, read-only root,</text>
+<text x="490.0" y="332" class="d" text-anchor="middle">no service-account token</text>
+<rect x="365" y="362" width="250" height="90" rx="4" class="sys"/>
+<text x="490.0" y="384" class="n" text-anchor="middle">PersistentVolumeClaim</text>
+<text x="490.0" y="401" class="k" text-anchor="middle">[Engagement directory]</text>
+<text x="490.0" y="421" class="d" text-anchor="middle">decisions survive between</text>
+<text x="490.0" y="437" class="d" text-anchor="middle">scheduled runs</text>
+<rect x="365" y="467" width="250" height="90" rx="4" class="sys"/>
+<text x="490.0" y="489" class="n" text-anchor="middle">ConfigMap</text>
+<text x="490.0" y="506" class="k" text-anchor="middle">[Manifest]</text>
+<text x="490.0" y="526" class="d" text-anchor="middle">engagement.yaml; log volumes</text>
+<text x="490.0" y="542" class="d" text-anchor="middle">mounted read-only</text>
+<rect x="650" y="222" width="260" height="360" rx="4" class="node"/>
+<text x="662" y="242" class="bls" text-anchor="start">Sensor host [Node: mirrored interface]</text>
+<rect x="665" y="257" width="230" height="90" rx="4" class="sys"/>
+<text x="780.0" y="279" class="n" text-anchor="middle">zeek</text>
+<text x="780.0" y="296" class="k" text-anchor="middle">[Container: host network, NET_RAW]</text>
+<text x="780.0" y="316" class="d" text-anchor="middle">TLS, SSH, x509 handshake</text>
+<text x="780.0" y="332" class="d" text-anchor="middle">logs, rotated hourly</text>
+<rect x="665" y="362" width="230" height="90" rx="4" class="sys"/>
+<text x="780.0" y="384" class="n" text-anchor="middle">expire</text>
+<text x="780.0" y="401" class="k" text-anchor="middle">[Container: busybox, no network]</text>
+<text x="780.0" y="421" class="d" text-anchor="middle">deletes logs older than</text>
+<text x="780.0" y="437" class="d" text-anchor="middle">RETENTION_DAYS (30)</text>
+<rect x="665" y="467" width="230" height="90" rx="4" class="sys"/>
+<text x="780.0" y="489" class="n" text-anchor="middle">collector</text>
+<text x="780.0" y="506" class="k" text-anchor="middle">[Container: qsentinel, on demand]</text>
+<text x="780.0" y="526" class="d" text-anchor="middle">zeek_logs reads the log volume;</text>
+<text x="780.0" y="542" class="d" text-anchor="middle">add --ship to send the bundle</text>
+<polyline points="450,162 450,220" class="a" marker-end="url(#ah)"/>
+<text x="458" y="178" class="l" text-anchor="start">pull</text>
+<polyline points="590,162 590,204 700,204 700,220" class="a" marker-end="url(#ah)"/>
+<text x="600" y="178" class="l" text-anchor="start">pull, tag 0.2.0</text>
+<polyline points="860,162 860,220" class="a" marker-end="url(#ah)"/>
+<text x="868" y="178" class="l" text-anchor="start">pull</text>
+<rect x="30" y="684" width="900" height="286" rx="10" class="bnd"/>
+<text x="44" y="704" class="bls" text-anchor="start">Operator environment [Boundary]</text>
+<rect x="50" y="720" width="290" height="230" rx="4" class="node"/>
+<text x="62" y="740" class="bls" text-anchor="start">Assessment workstation [Node]</text>
+<rect x="65" y="755" width="260" height="90" rx="4" class="sys"/>
+<text x="195.0" y="777" class="n" text-anchor="middle">qsentinel CLI</text>
+<text x="195.0" y="794" class="k" text-anchor="middle">[Container: wheel or image]</text>
+<text x="195.0" y="814" class="d" text-anchor="middle">unpack, assess, review,</text>
+<text x="195.0" y="830" class="d" text-anchor="middle">signoff, backlog, dashboard</text>
+<rect x="65" y="857" width="260" height="78" rx="4" class="sys"/>
+<text x="195.0" y="879" class="n" text-anchor="middle">Engagement directories</text>
+<text x="195.0" y="896" class="k" text-anchor="middle">[Files]</text>
+<text x="195.0" y="916" class="d" text-anchor="middle">decisions, history/, reports</text>
+<rect x="420" y="720" width="490" height="230" rx="4" class="node"/>
+<text x="432" y="740" class="bls" text-anchor="start">Intake host [Node]</text>
+<rect x="435" y="755" width="460" height="90" rx="4" class="sys"/>
+<text x="665.0" y="777" class="n" text-anchor="middle">qsentinel intake</text>
+<text x="665.0" y="794" class="k" text-anchor="middle">[Container: long-lived HTTPS endpoint]</text>
+<text x="665.0" y="814" class="d" text-anchor="middle">TLS 1.3 and hybrid ML-KEM only, self-checked at start-up;</text>
+<text x="665.0" y="830" class="d" text-anchor="middle">ML-DSA certificate recommended; one key per client; no replays</text>
+<rect x="435" y="857" width="460" height="78" rx="4" class="sys"/>
+<text x="665.0" y="879" class="n" text-anchor="middle">Intake root</text>
+<text x="665.0" y="896" class="k" text-anchor="middle">[Files]</text>
+<text x="665.0" y="916" class="d" text-anchor="middle">&lt;client_id&gt;/inbox/ and that client's engagement directory; --assess</text>
+<polyline points="295,582 295,753" class="a" marker-end="url(#ah)"/>
+<text x="305" y="640" class="l" text-anchor="start">Bundle file</text>
+<text x="305" y="655" class="l" text-anchor="start">(air gap)</text>
+<polyline points="545,582 545,753" class="a" marker-end="url(#ah)"/>
+<text x="555" y="640" class="l" text-anchor="start">HTTPS PUT,</text>
+<text x="555" y="655" class="l" text-anchor="start">signed bundle</text>
+<polyline points="780,582 780,753" class="a" marker-end="url(#ah)"/>
+<text x="790" y="640" class="l" text-anchor="start">HTTPS PUT,</text>
+<text x="790" y="655" class="l" text-anchor="start">signed bundle</text>
+<polyline points="420,896 342,896" class="a" marker-end="url(#ah)"/>
+<text x="381" y="874" class="l" text-anchor="middle">engagement</text>
+<text x="381" y="889" class="l" text-anchor="middle">directories</text>
+<text x="40" y="1000" class="n" text-anchor="start">Key</text>
+<rect x="84" y="987" width="30" height="16" rx="3" class="node"/>
+<text x="122" y="1000" class="d" text-anchor="start">Node</text>
+<rect x="170" y="987" width="30" height="16" rx="3" class="sys"/>
+<text x="208" y="1000" class="d" text-anchor="start">Container or artifact</text>
+<rect x="368" y="987" width="30" height="16" rx="3" class="trust"/>
+<text x="406" y="1000" class="d" text-anchor="start">Trust boundary</text>
+<polyline points="520,996 550,996" class="a" marker-end="url(#ah)"/>
+<text x="558" y="1000" class="d" text-anchor="start">Data flow</text>
+</svg>

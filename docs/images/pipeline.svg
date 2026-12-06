@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1090" viewBox="0 0 960 1090" role="img" aria-labelledby="t d">
+<title id="t">qsentinel collect and assess pipeline (C4 level 3)</title>
+<desc id="d">Collect: target gate, scope guard, collector plugins, optional code_analyst agent, evidence files. Assess: dependency matcher, classifier, triage agent, human rulings, scorer, rubric, narrative agent, change detection, report writers.</desc>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+.bg { fill: #ffffff; }
+.title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+.n { font-size: 14px; font-weight: 600; fill: #1f2328; }
+.k { font-size: 12px; fill: #59636e; }
+.d { font-size: 12px; fill: #1f2328; }
+.l { font-size: 12px; fill: #31373d; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+.bl { font-size: 12px; font-weight: 600; fill: #bc4c00; }
+.bls { font-size: 12px; font-weight: 600; fill: #59636e; }
+.person { fill: #dbe7fb; stroke: #2f5fb3; stroke-width: 1.5; }
+.sys { fill: #e3edfb; stroke: #2f5fb3; stroke-width: 1.5; }
+.comp { fill: #f2f6fd; stroke: #2f5fb3; stroke-width: 1.2; }
+.llm { fill: #f2f6fd; stroke: #8250df; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.human { fill: #fdf1e3; stroke: #bc4c00; stroke-width: 1.5; }
+.ext { fill: #eef0f2; stroke: #6e7781; stroke-width: 1.5; }
+.node { fill: none; stroke: #6e7781; stroke-width: 1.5; }
+.trust { fill: none; stroke: #bc4c00; stroke-width: 2; stroke-dasharray: 8 5; }
+.bnd { fill: none; stroke: #6e7781; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.a { fill: none; stroke: #57606a; stroke-width: 1.5; }
+.ah { fill: #57606a; }
+@media (prefers-color-scheme: dark) {
+  .bg { fill: #0d1117; }
+  .title, .n, .d { fill: #e6edf3; }
+  .k { fill: #9198a1; }
+  .l { fill: #d1d7e0; stroke: #0d1117; }
+  .bl { fill: #f0883e; }
+  .bls { fill: #9198a1; }
+  .person { fill: #1b2b45; stroke: #6ea8fe; }
+  .sys { fill: #172338; stroke: #6ea8fe; }
+  .comp { fill: #121c2c; stroke: #6ea8fe; }
+  .llm { fill: #121c2c; stroke: #b083f0; }
+  .human { fill: #2d2013; stroke: #f0883e; }
+  .ext { fill: #21262d; stroke: #8b949e; }
+  .node { stroke: #8b949e; }
+  .trust { stroke: #f0883e; }
+  .bnd { stroke: #8b949e; }
+  .a { stroke: #9198a1; }
+  .ah { fill: #9198a1; }
+}
+</style>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker><marker id="ahs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M10,0 L0,5 L10,10 z" class="ah"/></marker></defs>
+<rect x="0" y="0" width="960" height="1090" class="bg"/>
+<text x="40" y="32" class="title" text-anchor="start">Components: the collect and assess pipeline</text>
+<rect x="30" y="60" width="900" height="340" rx="10" class="bnd"/>
+<text x="44" y="80" class="bls" text-anchor="start">collect [Container: runs inside the client network]</text>
+<rect x="50" y="110" width="170" height="120" rx="6" class="human"/>
+<text x="135.0" y="132" class="n" text-anchor="middle">Target gate</text>
+<text x="135.0" y="149" class="k" text-anchor="middle">[Component: review.py]</text>
+<text x="135.0" y="169" class="d" text-anchor="middle">Adds agent-proposed</text>
+<text x="135.0" y="185" class="d" text-anchor="middle">targets only once a</text>
+<text x="135.0" y="201" class="d" text-anchor="middle">person approved them</text>
+<polyline points="220,170 278,170" class="a" marker-end="url(#ah)"/>
+<text x="249" y="162" class="l" text-anchor="middle">targets</text>
+<rect x="280" y="110" width="170" height="120" rx="6" class="comp"/>
+<text x="365.0" y="132" class="n" text-anchor="middle">Scope guard</text>
+<text x="365.0" y="149" class="k" text-anchor="middle">[Component: manifest.py]</text>
+<text x="365.0" y="169" class="d" text-anchor="middle">Allow-list of hosts and</text>
+<text x="365.0" y="185" class="d" text-anchor="middle">paths; refused targets</text>
+<text x="365.0" y="201" class="d" text-anchor="middle">are listed, not hidden</text>
+<polyline points="450,170 508,170" class="a" marker-end="url(#ah)"/>
+<text x="479" y="162" class="l" text-anchor="middle">allowed</text>
+<rect x="510" y="110" width="170" height="120" rx="6" class="comp"/>
+<text x="595.0" y="132" class="n" text-anchor="middle">Collector plugins</text>
+<text x="595.0" y="149" class="k" text-anchor="middle">[Component: collectors/]</text>
+<text x="595.0" y="169" class="d" text-anchor="middle">Observations and limits;</text>
+<text x="595.0" y="185" class="d" text-anchor="middle">comment mentions and</text>
+<text x="595.0" y="201" class="d" text-anchor="middle">marked code go to coverage</text>
+<polyline points="680,170 738,170" class="a" marker-end="url(#ah)"/>
+<text x="709" y="162" class="l" text-anchor="middle">metadata</text>
+<rect x="740" y="110" width="170" height="120" rx="6" class="comp"/>
+<text x="825.0" y="132" class="n" text-anchor="middle">Evidence</text>
+<text x="825.0" y="149" class="k" text-anchor="middle">[Files]</text>
+<text x="825.0" y="169" class="d" text-anchor="middle">observations.jsonl,</text>
+<text x="825.0" y="185" class="d" text-anchor="middle">coverage.json, manifest,</text>
+<text x="825.0" y="201" class="d" text-anchor="middle">agent_log.jsonl</text>
+<rect x="510" y="265" width="170" height="110" rx="6" class="llm"/>
+<text x="595.0" y="287" class="n" text-anchor="middle">code_analyst</text>
+<text x="595.0" y="304" class="k" text-anchor="middle">[Component: agent, LLM]</text>
+<text x="595.0" y="324" class="d" text-anchor="middle">Sends source files to</text>
+<text x="595.0" y="340" class="d" text-anchor="middle">the model; each claim</text>
+<text x="595.0" y="356" class="d" text-anchor="middle">must quote its line</text>
+<polyline points="595,263 595,232" class="a" marker-end="url(#ah)" marker-start="url(#ahs)"/>
+<text x="605" y="252" class="l" text-anchor="start">claims</text>
+<polyline points="682,320 780,320 780,232" class="a" marker-end="url(#ah)"/>
+<text x="690" y="312" class="l" text-anchor="start">model calls</text>
+<polyline points="860,230 860,518" class="a" marker-end="url(#ah)"/>
+<text x="870" y="430" class="l" text-anchor="start">bundle, or the</text>
+<text x="870" y="445" class="l" text-anchor="start">same directory</text>
+<rect x="30" y="460" width="900" height="540" rx="10" class="bnd"/>
+<text x="44" y="480" class="bls" text-anchor="start">assess [Container: runs anywhere]</text>
+<rect x="660" y="520" width="240" height="110" rx="6" class="comp"/>
+<text x="780.0" y="542" class="n" text-anchor="middle">Dependency matcher</text>
+<text x="780.0" y="559" class="k" text-anchor="middle">[Component: engine/dependencies.py]</text>
+<text x="780.0" y="579" class="d" text-anchor="middle">Packages to findings via</text>
+<text x="780.0" y="595" class="d" text-anchor="middle">libraries.yaml; capped</text>
+<text x="780.0" y="611" class="d" text-anchor="middle">unless used in code</text>
+<rect x="360" y="520" width="240" height="110" rx="6" class="comp"/>
+<text x="480.0" y="542" class="n" text-anchor="middle">Classifier</text>
+<text x="480.0" y="559" class="k" text-anchor="middle">[Component: engine/inventory.py]</text>
+<text x="480.0" y="579" class="d" text-anchor="middle">Classifies with algorithms.yaml;</text>
+<text x="480.0" y="595" class="d" text-anchor="middle">TLS set up in code becomes</text>
+<text x="480.0" y="611" class="d" text-anchor="middle">a runtime item to confirm</text>
+<rect x="60" y="520" width="240" height="110" rx="6" class="llm"/>
+<text x="180.0" y="542" class="n" text-anchor="middle">Triage agent</text>
+<text x="180.0" y="559" class="k" text-anchor="middle">[Component: agents/triage.py, LLM]</text>
+<text x="180.0" y="579" class="d" text-anchor="middle">Suggests what an unclear</text>
+<text x="180.0" y="595" class="d" text-anchor="middle">finding is; never sets risk</text>
+<rect x="60" y="690" width="240" height="110" rx="6" class="human"/>
+<text x="180.0" y="712" class="n" text-anchor="middle">Human rulings</text>
+<text x="180.0" y="729" class="k" text-anchor="middle">[Component: decisions.jsonl]</text>
+<text x="180.0" y="749" class="d" text-anchor="middle">A person's ruling overrides</text>
+<text x="180.0" y="765" class="d" text-anchor="middle">any agent; LLM-only</text>
+<text x="180.0" y="781" class="d" text-anchor="middle">findings wait for one</text>
+<rect x="360" y="690" width="240" height="110" rx="6" class="comp"/>
+<text x="480.0" y="712" class="n" text-anchor="middle">Scorer</text>
+<text x="480.0" y="729" class="k" text-anchor="middle">[Component: engine/scoring.py]</text>
+<text x="480.0" y="749" class="d" text-anchor="middle">Exposure, harvest test,</text>
+<text x="480.0" y="765" class="d" text-anchor="middle">caps, profile weights;</text>
+<text x="480.0" y="781" class="d" text-anchor="middle">runtime items not scored</text>
+<rect x="660" y="690" width="240" height="110" rx="6" class="comp"/>
+<text x="780.0" y="712" class="n" text-anchor="middle">Rubric and coverage</text>
+<text x="780.0" y="729" class="k" text-anchor="middle">[Component: engine/rubric.py, areas.py]</text>
+<text x="780.0" y="749" class="d" text-anchor="middle">NCSC milestone levels;</text>
+<text x="780.0" y="765" class="d" text-anchor="middle">areas examined or not</text>
+<rect x="660" y="860" width="240" height="110" rx="6" class="llm"/>
+<text x="780.0" y="882" class="n" text-anchor="middle">Narrative agent</text>
+<text x="780.0" y="899" class="k" text-anchor="middle">[Component: agents/narrative.py, LLM]</text>
+<text x="780.0" y="919" class="d" text-anchor="middle">Drafts the summary from</text>
+<text x="780.0" y="935" class="d" text-anchor="middle">computed facts only</text>
+<rect x="360" y="860" width="240" height="110" rx="6" class="comp"/>
+<text x="480.0" y="882" class="n" text-anchor="middle">Change detection</text>
+<text x="480.0" y="899" class="k" text-anchor="middle">[Component: history.py]</text>
+<text x="480.0" y="919" class="d" text-anchor="middle">Compares with the last</text>
+<text x="480.0" y="935" class="d" text-anchor="middle">different assessment;</text>
+<text x="480.0" y="951" class="d" text-anchor="middle">keeps a snapshot</text>
+<rect x="60" y="860" width="240" height="110" rx="6" class="comp"/>
+<text x="180.0" y="882" class="n" text-anchor="middle">Report writers</text>
+<text x="180.0" y="899" class="k" text-anchor="middle">[Component: report/]</text>
+<text x="180.0" y="919" class="d" text-anchor="middle">report.md, inventory, CBOM;</text>
+<text x="180.0" y="935" class="d" text-anchor="middle">backlog and dashboard</text>
+<text x="180.0" y="951" class="d" text-anchor="middle">on demand</text>
+<polyline points="660,575 602,575" class="a" marker-end="url(#ah)"/>
+<text x="631.0" y="567" class="l" text-anchor="middle">findings</text>
+<polyline points="360,575 302,575" class="a" marker-end="url(#ah)"/>
+<text x="331.0" y="567" class="l" text-anchor="middle">findings</text>
+<polyline points="180,630 180,688" class="a" marker-end="url(#ah)"/>
+<text x="190" y="660" class="l" text-anchor="start">suggestions, flagged for review</text>
+<polyline points="300,745 358,745" class="a" marker-end="url(#ah)"/>
+<text x="329.0" y="737" class="l" text-anchor="middle">ruled</text>
+<polyline points="600,745 658,745" class="a" marker-end="url(#ah)"/>
+<text x="629.0" y="737" class="l" text-anchor="middle">scored</text>
+<polyline points="780,800 780,858" class="a" marker-end="url(#ah)"/>
+<text x="790" y="830" class="l" text-anchor="start">facts, levels</text>
+<polyline points="660,915 602,915" class="a" marker-end="url(#ah)"/>
+<text x="631.0" y="907" class="l" text-anchor="middle">summary</text>
+<polyline points="360,915 302,915" class="a" marker-end="url(#ah)"/>
+<text x="331.0" y="907" class="l" text-anchor="middle">changes</text>
+<text x="40" y="1060" class="n" text-anchor="start">Key</text>
+<rect x="84" y="1047" width="30" height="16" rx="3" class="comp"/>
+<text x="122" y="1060" class="d" text-anchor="start">Deterministic rules</text>
+<rect x="269" y="1047" width="30" height="16" rx="3" class="llm"/>
+<text x="307" y="1060" class="d" text-anchor="start">LLM step (off by default)</text>
+<rect x="494" y="1047" width="30" height="16" rx="3" class="human"/>
+<text x="532" y="1060" class="d" text-anchor="start">Human gate</text>
+<polyline points="620,1056 650,1056" class="a" marker-end="url(#ah)"/>
+<text x="658" y="1060" class="d" text-anchor="start">Data flow</text>
+</svg>
