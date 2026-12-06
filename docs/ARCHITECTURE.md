@@ -105,20 +105,37 @@ Numbers are stable, because code and tests cite them.
       backdated. A system's `evidence_years` counts like a confidentiality lifetime.
     - **13i. Dependencies are facts at collection and findings at assessment.** Packages are matched against
       the library knowledge base when assessed, so a knowledge-base update re-rates an old bundle. A library's
-      presence is capped at medium unless the system's own code uses the same algorithm.
+      presence is capped at medium unless the system's own code uses the same algorithm, in a language that
+      can call the library (PyPI from Python, npm from JavaScript or TypeScript, and so on). A match in a
+      language no declared dependency is called from is listed as not attributed, never credited to one.
     - **13j. Naming an algorithm is not using it, and saying so is a recorded claim.** Matches in comments
       and docstrings are listed as mentions, not findings. A comment line that looks like code stays a
       low-confidence finding, so a misread never hides a call. Other code that only describes cryptography
       carries a `qsentinel: describes-crypto <reason>` marker (line, `-begin`/`-end` block, or `-file`). MD5 or
       SHA-1 called with `usedforsecurity=False` is treated the same way. Like a ruling (10a), each claim
       needs a reason, covers only its scope, and moves the match into the coverage record, where the report
-      lists it and the change history shows it as marked, not resolved.
+      lists it and the change history shows it as marked, not resolved. A marker explains a gone finding
+      only if it covers more matches with that evidence in the file than before, so deleting a real call
+      beside an example that was already marked shows as resolved. A comment line counts as looking like
+      code when it has a call, an assignment, `::`, `->`, a trailing `;`, `new`, `import`, `require`, or a
+      single `key: value,` field of an object or struct literal.
     - **13k. TLS set up in code is listed to confirm at run time, not scored.** The linked TLS library and the
       deployed certificate decide what is negotiated, not the code. Scored as unknown, such contexts pulled
       every readiness score towards the middle. So they are their own kind, `runtime`: in the inventory and
       CBOM, never scored, and listed with an action by role (server or client). A server leaves NOT EXAMINED
       only when a reviewer records what a `tls_endpoint` scan or SBOM showed. Groups or a TLS 1.0/1.1 floor
-      that the code itself sets are rated as themselves.
+      that the code itself sets are rated as themselves. Two limits of the detection:
+      - *OPENSSL_CONF goes by source order, not run time.* Setting it counts only "before the first context",
+        and both code collectors read that as earlier in the file's text. An assignment inside a function
+        defined above a module-level context but called after it is still credited as "set in code" (at low
+        confidence, so it is listed, not trusted). In the reverse case, a function defined below the context
+        but called before it, the file is not credited: the cautious direction, as the context then stays a
+        plain item to confirm at run time. Telling them apart needs a call graph, which neither collector has.
+      - *gunicorn is recognised by its configuration file's name.* `certfile = "..."` counts only in a
+        `*gunicorn*.py` file, because elsewhere such a name is anyone's variable. A configuration under any
+        other name, for example `conf/web.py` loaded with `gunicorn -c conf/web.py`, produces no TLS item at
+        all, not even one with an unknown role. Name gunicorn configurations `*gunicorn*.py`, or record the
+        server's TLS with a `tls_endpoint` scan.
     - **13l. qsentinel's own channel is post-quantum where qsentinel decides.** Evidence in transit is exactly
       the harvest-now risk the tool reports, so the intake accepts only hybrid ML-KEM key exchange and checks
       that at start-up. Python cannot set a server's groups, so the intake re-executes itself
@@ -128,7 +145,12 @@ Numbers are stable, because code and tests cite them.
     - **13m. An accepted risk is a third ruling, neither a fix nor a false positive.** `decide ... accept`
       needs a person and a reason; no agent may propose it. A tolerated risk must stay visible without
       dragging the readiness score, so it is reported apart, and it covers only the files it was seen in,
-      so new uses are ruled on afresh. Runtime items (13k) cannot be accepted. A qsentinel older than
+      so new uses are ruled on afresh. A rejection (false positive) is scoped to its files the same way, so a
+      new genuine use is never dismissed with an old one; one recorded before that has no files and keeps
+      covering every place, with a note. Files are recorded under the target as the manifest names it, so
+      moving or renaming a target lapses every ruling scoped to it (the lapse note names file and target), and
+      a target scanned from a fresh temporary checkout path on each run would lapse them on every run; a target
+      with rulings needs a stable name. Runtime items (13k) cannot be accepted. A qsentinel older than
       `accept` cannot read a run directory that holds an accepted finding. What it does in the report is in
       the [command reference](../README.md#review-and-sign-off).
 14. **Python.** The scanning tools, cloud SDKs and LLM SDKs are there, and consultants can read it. If a

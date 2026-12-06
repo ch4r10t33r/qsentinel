@@ -209,6 +209,38 @@ def test_code_like_text_in_a_carried_comment_is_reported_and_prose_stays_a_menti
     assert next(o for o in found if o.location == "page.jsx:4").confidence.value == "low"
 
 
+# Each line alone after JSX text the splitter takes for an open comment. Only one code-like form is on each
+# line, so each form is needed on its own: drop it and that line's algorithm drops to a mention.
+SWALLOWED = [
+    'x = "RS256"',  # an assignment and nothing else
+    '"P-256";',  # only a statement end
+    'algorithm: "RS256",',  # object literal fields
+    'namedCurve: "P-256",',
+    "MinVersion: tls.VersionTLS10,",  # a Go struct literal field
+]
+JSX_OPEN = "return (<p>\n/* not a comment in JSX text\n"
+
+
+@pytest.mark.parametrize("line", SWALLOWED)
+def test_one_code_like_form_alone_keeps_a_swallowed_line_reported(line):
+    """A misread comment must never turn code into a mention: the line is kept as suspect."""
+    split = split_lines(JSX_OPEN + line + "\n</p>);\n", syntax_for(Path("a.jsx")))[2]
+    assert line in split.suspect and line not in split.comment
+
+
+@pytest.mark.parametrize("prose", ["Supported: RSA, ECDSA,", "Keys are RSA-2048, rotated yearly,",
+                                   "note: we use RSA and ECDSA, not DSA"])
+def test_prose_with_a_colon_and_commas_stays_a_mention(prose):
+    """The literal-field form is one key and one value: a sentence in a real block comment is not code."""
+    split = split_lines("/*\n" + prose + "\n*/\n", syntax_for(Path("a.js")))[1]
+    assert prose in split.comment and not split.suspect
+
+
+def test_a_literal_field_swallowed_by_a_misread_comment_is_reported_as_use(tmp_path):
+    reported, _, mentioned, _ = _collect(tmp_path, {"page.jsx": JSX_OPEN + 'namedCurve: "P-256",\n</p>);\n'})
+    assert {loc for loc, _ in reported} == {"page.jsx:3"} and not mentioned
+
+
 # --- Markers ---
 
 def test_genuine_uses_outside_a_markers_scope_are_still_reported(tmp_path):
@@ -365,6 +397,49 @@ def test_a_marker_line_added_above_the_code_is_marked_not_resolved(tmp_path):
     _, _, changed = history.compare(out)
     assert changed["resolved"] == []
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (only a table)"]
+
+
+CALL = "k = rsa.generate_private_key(public_exponent=65537, key_size=1024)"
+EXAMPLE = f"{CALL}  # {M} an example kept for the docs\n"
+
+
+def test_deleting_the_real_call_beside_an_example_already_marked_is_resolved(tmp_path):
+    """The marked example was there before and did not take the finding away: the deletion is a fix, and the
+    change must not understate it as "marked"."""
+    root = _write(tmp_path, {"app.py": f"{CALL}\n\n{EXAMPLE}"})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    (root / "app.py").write_text(f"\n\n{EXAMPLE}")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    _, _, changed = history.compare(out)
+    assert changed["marked"] == [] and [c["reason"] for c in changed["resolved"]] == ["no longer observed"]
+    assert "1 resolved, 0 marked as describing cryptography (not resolved)" in (out / "report.md").read_text()
+    assert "1 resolved," in dashboard.render(out)
+
+
+def test_marking_the_real_call_beside_an_example_already_marked_is_still_marked(tmp_path):
+    """The other half: one more covered match than before means the marker is what took the finding away."""
+    root = _write(tmp_path, {"app.py": f"{CALL}\n\n{EXAMPLE}"})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    (root / "app.py").write_text(f"{EXAMPLE}\n{EXAMPLE}")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    _, _, changed = history.compare(out)
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
+
+
+def test_without_the_earlier_coverage_any_covering_marker_counts(tmp_path):
+    """Snapshots from before coverage was kept: the fix shows as marked. That understates progress but
+    never calls a marked finding resolved."""
+    root = _write(tmp_path, {"app.py": f"{CALL}\n\n{EXAMPLE}"})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    before = history.load(history.runs(out)[-1])[1]
+    (root / "app.py").write_text(f"\n\n{EXAMPLE}")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    _, after, coverage = history.load(history.runs(out)[-1])
+    assert len(history.changes(before, after, coverage)["marked"]) == 1
 
 
 def test_marking_a_finding_is_not_resolving_it_and_the_reason_is_shown_inert(tmp_path):

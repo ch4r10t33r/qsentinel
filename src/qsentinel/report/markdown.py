@@ -15,6 +15,7 @@ from ..engine.scoring import (
     PREVALENCE_SATURATION,
     accepted,
     dismissed,
+    unattributed,
 )
 from ..history import marked_counts, suppressed_counts
 from ..knowledge import KnowledgeBase, Profile, Rubric
@@ -267,7 +268,8 @@ _STATUS = {
 }
 
 
-def _dependencies(deps: list[DependencyStatus], refs: dict[str, str]) -> list[str]:
+def _dependencies(deps: list[DependencyStatus], refs: dict[str, str],
+                  elsewhere: list[tuple[str, str, str]] = ()) -> list[str]:  # type: ignore[assignment]
     if not deps:
         return []
     order = ["no_support", "upgrade", "unknown", "supported", "post_quantum"]
@@ -284,12 +286,16 @@ def _dependencies(deps: list[DependencyStatus], refs: dict[str, str]) -> list[st
     return [
         "## Cryptographic dependencies",
         "Libraries and runtimes each system ships with that provide cryptography, from lockfiles, manifests, images "
-        "and SBOMs. *Used in code* means the dependency is direct and the system's own code was seen using the same "
+        "and SBOMs. *Used in code* means the dependency is direct and the system's own code, in a language that can "
+        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), was seen using the same "
         "algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
         "does not show its vulnerable algorithms are used. Post-quantum versions come from the library knowledge base, which cites a "
         "source for each.",
         _table(["Refs", "System", "Package", "Version", "Direct", "Declared at", "Brings", "Post-quantum support",
                 "Used in code", "Action"], rows),
+        *([f"Not attributed to any dependency: code using an algorithm a direct dependency provides, in a language "
+           f"none of them can be called from: {'; '.join(f'{s} {a} at {loc}' for s, a, loc in elsewhere)}."]
+          if elsewhere else []),
     ]
 
 
@@ -379,9 +385,12 @@ def _accepted(risks: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
         "score here but are left out of the readiness score, principal risks, the findings tables, the executive "
         "summary's figures and the backlog. The algorithm is still in use, so they still count in the exposure "
         "overview, in the confirmed-break list if it has a public break, and in the rubric's public-key migration "
-        "and priority-system protection measures. An acceptance covers only the files listed: if the finding "
-        "is seen anywhere else, it lapses and the finding waits for a new ruling. Revisit each when its reason "
-        "stops holding.",
+        "and priority-system protection measures. An acceptance covers only the files listed, in the target "
+        "they were seen in: if the finding is seen anywhere else, or its target is moved or renamed, it lapses "
+        "and the finding waits for a new ruling. Revisit each when its reason stops holding."
+        + (f" {test_code} of them are in tests, examples or scripts, which never count towards readiness; the "
+           "count beside the readiness score, the executive summary's and the dashboard's are of the "
+           f"{len(risks) - test_code} in shipped code." if (test_code := sum(a.non_production for a in risks)) else ""),
         _table(["Ref", "Priority", "Score", "Kind", "System", "Algorithm", "Usage", "Seen at",
                 "Accepted (who, when: why)"],
                [[refs[a.id], a.priority.value, a.risk_score, a.kind.value, a.system, _name(a), a.usage.value,
@@ -588,7 +597,7 @@ def render(
         *_defects(scored, refs),
         *_exposure(scored, kb, refs),
         *_runtime(assets, coverage),
-        *_dependencies(dependencies or [], refs),
+        *_dependencies(dependencies or [], refs, unattributed(assets)),
         *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),

@@ -12,7 +12,7 @@ import sys
 import pytest
 from test_findings import SERVER, code_run, tls_items
 
-from helpers import REPO, TODAY, FakeLLM, inventory, run, system
+from helpers import REPO, TODAY, FakeLLM, inventory, run, system, write_manifest
 from qsentinel import history, pipeline, review
 from qsentinel.decisions import Decision, DecisionStore, files, ruling_on
 from qsentinel.engine.scoring import accepted, readiness_score
@@ -412,3 +412,117 @@ def test_the_dashboard_says_readiness_excludes_accepted_risks(tmp_path):
     _, _, out = _accept_rsa(tmp_path)
     assert re.search(r'<span class="muted">Readiness</span><b>[^<]*</b><small>excludes 1 accepted risk',
                      dashboard.render(out))
+
+
+# --- A rejection (false positive) is scoped to the files seen, like an acceptance ---
+
+BILLING = ("from cryptography.hazmat.primitives.asymmetric import rsa\n"
+           "key = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n")
+
+
+def _reject_rsa(tmp_path):
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    review.decide(out, rsa["id"], False, "Asha Rao", "example code only")
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "false_positive"
+    return repo, rsa, out
+
+
+def test_a_location_nobody_ruled_on_never_inherits_a_rejection(tmp_path):
+    """A finding id covers every place with the same algorithm and usage. Calling the sample's RSA a false
+    positive must not dismiss real RSA added later in another file: that would hide a new genuine use."""
+    repo, rsa, out = _reject_rsa(tmp_path)
+    dismissed_readiness = _readiness(out)
+    (repo / "billing.py").write_text(BILLING)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["id"] == rsa["id"] and any(loc.startswith("billing.py") for loc in after["locations"])
+    assert after["review"] == "needs_human" and after["awaiting_review"] and after["decided_by"] == ""
+    assert "Rejected as a false positive by Asha Rao" in after["review_note"] and "billing.py" in after["review_note"]
+    assert _readiness(out) < dismissed_readiness  # it counts again
+    report = (out / "report.md").read_text()
+    assert "billing.py" in _section(report, "Findings awaiting human review")
+    assert "RSA" in _section(report, "Principal risks")
+    current = [CryptoAsset(**a) for a in json.loads((out / "inventory.json").read_text())]
+    assert backlog.unapplied(current, DecisionStore(out).latest("finding")) == []  # re-assessing cannot change it
+
+    review.decide(out, rsa["id"], False, "Asha Rao", "both are examples")  # a new ruling covers both files
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "false_positive"
+
+
+def test_a_rejection_holds_while_the_finding_stays_in_the_files_ruled_on(tmp_path):
+    """The other half: code moving within a file it was rejected in keeps the ruling."""
+    repo, _, out = _reject_rsa(tmp_path)
+    (repo / "payments.py").write_text("\n\n" + (repo / "payments.py").read_text())
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["locations"] == ["payments.py:15"] and after["review"] == "false_positive"
+
+
+def test_a_rejection_records_the_files_and_an_approval_does_not(tmp_path):
+    _, assets, out = _copied(tmp_path)
+    rejected = review.decide(out, assets[("RSA", "unknown")]["id"], False, "Asha Rao", "example")
+    approved = review.decide(out, assets[("MD5", "hash")]["id"], True, "Asha Rao", "real")
+    assert rejected.files == [(str(tmp_path / "repo"), "payments.py")] and approved.files is None
+
+
+def test_an_older_rejection_without_files_still_covers_every_place_and_says_so(tmp_path):
+    """Backward compatible: a store written before rejections were scoped keeps its effect, with a note."""
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    line = {"subject_type": "finding", "subject_id": rsa["id"], "approved": False, "level": None, "by": "Asha Rao",
+            "reason": "example code only", "at": "2026-11-01T10:00:00+00:00"}
+    with (out / "decisions.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+    (repo / "billing.py").write_text(BILLING)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["review"] == "false_positive" and after["decided_by"] == "Asha Rao"
+    assert "recorded before a rejection named its files" in after["review_note"]
+
+
+@pytest.mark.parametrize("verdict", ["accept", "reject"])
+def test_moving_a_target_lapses_its_rulings_and_the_note_names_the_target(tmp_path, verdict):
+    """After a move the file is the same one the person ruled on, under another target. A note naming the file
+    alone ("now also seen in payments.py") would contradict the ruling it quotes; it must name the target."""
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    if verdict == "accept":
+        review.accept(out, rsa["id"], by="Asha Rao", reason="probe key only")
+    else:
+        review.decide(out, rsa["id"], False, "Asha Rao", "example code only")
+    moved = tmp_path / "checkout-2"
+    shutil.move(repo, moved)
+    pipeline.collect(write_manifest(tmp_path, [system(targets=[{"collector": "source_code", "target": str(moved)}])],
+                                    scope_paths=(moved,)), out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["review"] == "needs_human" and after["awaiting_review"]
+    assert f"now also seen in payments.py in {moved}," in after["review_note"]
+
+
+def test_every_count_of_accepted_risks_counts_shipped_code_and_the_list_says_how_many_are_test_code(tmp_path):
+    """The dashboard tile, the note beside the readiness score and the executive summary must give one figure,
+    and the list, which also holds test-code acceptances, must say why it is longer."""
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO, repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_keys.py").write_text("from cryptography.hazmat.primitives.asymmetric import dsa\n"
+                                                 "k = dsa.generate_private_key(key_size=2048)\n")
+    assets, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                         scope_paths=(repo,))
+    fixture = next(a for a in assets.values() if a["non_production"] and a["risk_score"] > 0)
+    for finding in (fixture, assets[("RSA", "unknown")]):
+        review.accept(out, finding["id"], by="Asha Rao", reason=REASON)
+    pipeline.assess(out, today=TODAY)
+    report = (out / "report.md").read_text()
+    assert _tile(dashboard.render(out), "Accepted risks") == "1"
+    assert "It excludes 1 accepted risk(s)" in report and "1 of them are risks a named person accepted" in report
+    listed = _section(report, "Accepted risks")
+    assert "tests/test_keys.py" in listed and "payments.py:13" in listed
+    assert "1 of them are in tests, examples or scripts" in listed and "are of the 1 in shipped code" in listed

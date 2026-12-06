@@ -220,9 +220,9 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text())
     run["baseline"] = previous.name if previous else None  # the history/ snapshot the change section is against
     if previous:
-        before_run, before, _ = history.load(previous)
+        before_run, before, before_coverage = history.load(previous)
         changes = {"since": before_run["generated"], "snapshot": previous.name,
-                   **history.changes(before, assets, coverage)}
+                   **history.changes(before, assets, coverage, before_coverage)}
     (out / "run.json").write_text(json.dumps(run, indent=2))
     (out / "inventory.json").write_text(inventory)
     (out / "dependencies.json").write_text(json.dumps({

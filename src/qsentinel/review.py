@@ -43,8 +43,13 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
             )
         return DecisionStore(out).add("target", subject_id, approved, by, reason)
     inventory = Path(out) / "inventory.json"
-    if inventory.exists() and any(a["id"] == subject_id for a in json.loads(inventory.read_text())):
-        return DecisionStore(out).add("finding", subject_id, approved, by, reason)
+    found = [a for a in json.loads(inventory.read_text()) if a["id"] == subject_id] if inventory.exists() else []
+    if found:
+        # A rejection covers the files the finding is seen in now, like an acceptance: if it is later seen
+        # anywhere else, the rejection lapses and the finding waits for a new ruling.
+        finding = CryptoAsset(**found[0])
+        return DecisionStore(out).add("finding", subject_id, approved, by, reason,
+                                      files=files(finding) if not approved else None)
     raise ValueError(f"no proposed target or finding with id {subject_id}")
 
 

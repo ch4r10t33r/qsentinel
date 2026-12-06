@@ -30,7 +30,8 @@ class Decision(BaseModel):
     # An acceptance is stored with approved=True, so a version that predates it reads a confirmed finding,
     # which still counts against readiness, rather than a cleared one.
     verdict: Verdict | None = None
-    # Accepted risks only: the (target, file) pairs the person saw. The acceptance covers those and nothing else.
+    # Accept and reject: the (target, file) pairs the person saw. The ruling covers those and nothing else.
+    # A reject recorded before rejections were scoped has none, and still covers every place (see ruling_on).
     files: list[tuple[str, str]] | None = None
 
     @property
@@ -44,16 +45,38 @@ def files(asset: CryptoAsset) -> list[tuple[str, str]]:
     return sorted({(target, re.sub(r":\d+(?: .*)?$", "", loc)) for target, loc in seen})
 
 
+def _lapsed(asset: CryptoAsset, d: Decision, what: str) -> str | None:
+    """Why a ruling scoped to files no longer covers the finding (it is now seen in a file beyond them), or None.
+
+    Each new place is named with its target: when a target is moved or renamed, the file is often one the
+    ruling did cover, under the old target, and naming the file alone would read as a contradiction.
+    """
+    if new := [f for f in files(asset) if f not in set(d.files or [])]:
+        where = ", ".join(f"{file} in {target or 'an unnamed target'}" for target, file in new)
+        return (f"{what} by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s) ({d.reason}), but now also seen "
+                f"in {where}, which that ruling does not cover; rule on it again.")
+    return None
+
+
 def ruling_on(asset: CryptoAsset, d: Decision) -> tuple[Review, str, str]:
     """(review, decided_by, note): what a person's ruling makes of the finding as it stands now.
 
     An acceptance is applied only if it is complete (a person, a reason, stored as approved, with the files they
-    saw) and only while the finding is seen in no file beyond those. Otherwise the finding waits for a new ruling
-    and counts as open: a place nobody looked at never inherits someone's acceptance.
+    saw) and only while the finding is seen in no file beyond those. A rejection (false positive) likewise covers
+    only the files it records. Otherwise the finding waits for a new ruling and counts as open: a place nobody
+    looked at never inherits someone's acceptance or rejection. A rejection recorded before rejections were
+    scoped records no files; it still covers every place, as it did, and its note says so.
     """
     note = f"{d.by}, {d.at[:10]}: {d.reason}".rstrip(": ")
-    if d.ruling != "accept":
-        return (Review.CONFIRMED if d.approved else Review.FALSE_POSITIVE), d.by, note
+    if d.ruling == "approve":
+        return Review.CONFIRMED, d.by, note
+    if d.ruling == "reject":
+        if d.files is None:
+            return Review.FALSE_POSITIVE, d.by, (f"{note} (recorded before a rejection named its files, so it "
+                                                 "covers every place this finding is seen; rule again to scope it)")
+        if why := _lapsed(asset, d, "Rejected as a false positive"):
+            return Review.NEEDS_HUMAN, "", why
+        return Review.FALSE_POSITIVE, d.by, note
     missing = [what for what, bad in (("no person", not d.by.strip()), ("no reason", not d.reason.strip()),
                                       ("not stored as approved", not d.approved), ("no files recorded", not d.files))
                if bad]
@@ -61,10 +84,8 @@ def ruling_on(asset: CryptoAsset, d: Decision) -> tuple[Review, str, str]:
         missing.append("TLS set up in code cannot be accepted, confirm it with approve")
     if missing:
         return Review.NEEDS_HUMAN, "", f"A stored acceptance was not applied ({', '.join(missing)}); rule on it again."
-    if new := [f for f in files(asset) if f not in set(d.files or [])]:
-        return Review.NEEDS_HUMAN, "", (
-            f"Accepted by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s) ({d.reason}), but now also seen in "
-            f"{', '.join(file for _, file in new)}, which that acceptance does not cover; rule on it again.")
+    if why := _lapsed(asset, d, "Accepted"):
+        return Review.NEEDS_HUMAN, "", why
     return Review.ACCEPTED, d.by, note
 
 
