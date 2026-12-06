@@ -56,6 +56,12 @@ Numbers are stable, because code and tests cite them.
    Out-of-scope targets are reported as not scanned.
 4. **Collectors are plugins behind a one-method contract.** `collect(target, options)` returns observations
    and limitations. Third parties register through the `qsentinel.collectors` entry-point group.
+   A collector that scans source files sets `reads_code = True`: when every collector reporting a
+   finding at one target and location reads code, the inventory counts it once, as the larger of their
+   counts with their evidence joined, because two readers at one `file:line` saw the same call. Without
+   the flag (the default, for collectors whose counts are connections, log lines or keys), counts at one
+   place are summed. A plugin that reports calls in source should set it, or running it beside
+   `source_code` or `semgrep` doubles every call both find.
 5. **Only metadata leaves the client network.** No key material, and no source text beyond marker reasons,
    which the code's authors write for this purpose. Rule evidence names the API matched, not its arguments;
    names read from client text are kept only if the knowledge base knows them. The model's replies quote

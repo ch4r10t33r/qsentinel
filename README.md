@@ -740,6 +740,18 @@ or user agents into the evidence. `tls_access_logs` understands nginx-style `ssl
 Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`. Of the common
 formats, only nginx's `$ssl_curve` records the key-exchange group.
 
+### Collector plugins
+
+A third-party collector subclasses `qsentinel.collectors.Collector`, implements
+`collect(target, options)` returning `(observations, limitations)`, and registers through the
+`qsentinel.collectors` entry-point group. Set `reads_code = True` on a collector that scans source
+files and reports each call at its `file:line`. When two or more collectors report a finding at the
+same target and location and all of them set it, the inventory treats them as seeing the same call:
+it keeps the larger of their counts and joins their evidence, so running a plugin beside
+`source_code` or `semgrep` does not double a call. Leave it `False` (the default) for collectors
+whose counts are connections, log lines or keys: their counts at one place add up, as do the counts
+of a code reader and a collector that does not set it.
+
 ### Code that describes cryptography
 
 `source_code` and `semgrep` report cryptography the code can use, not every place it is named.
