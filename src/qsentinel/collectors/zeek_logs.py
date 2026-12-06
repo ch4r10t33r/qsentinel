@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from ..models import Confidence, FixRoute, Observation, Usage
+from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import log_files, normalise_protocol, open_text, ssh_cipher, ssh_host_key, ssh_kex, suite_findings
 
@@ -45,6 +45,7 @@ class ZeekLogsCollector(Collector):
     name = "zeek_logs"
     kind = "path"
     fix_route = FixRoute.CONFIGURATION
+    location_kind = LocationKind.NETWORK
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         # key: (location, protocol, algorithm, usage, key_bits, confidence, evidence, fix route) -> connections
@@ -97,6 +98,8 @@ class ZeekLogsCollector(Collector):
             Observation(
                 collector=self.name, target=target, location=where, protocol=protocol, algorithm_raw=algorithm,
                 usage=usage, key_bits=bits, confidence=confidence, evidence=evidence, count=count, fix_route=route,
+                # An x509 row (no protocol) is placed by its certificate's subject, not by an endpoint.
+                location_kind=LocationKind.OTHER if protocol is None else None,
             )
             for (where, protocol, algorithm, usage, bits, confidence, evidence, route), count in seen.items()
         ]

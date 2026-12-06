@@ -17,7 +17,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 
-from ..models import Confidence, FixRoute, Observation, Usage
+from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import public_key_algorithm, ssh_cipher, ssh_host_key, ssh_kex
 
@@ -174,6 +174,7 @@ class SSHEndpointCollector(Collector):
     name = "ssh_endpoint"
     kind = "host"
     fix_route = FixRoute.CONFIGURATION
+    location_kind = LocationKind.NETWORK
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         host, _, port = target.partition(":")

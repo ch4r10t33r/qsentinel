@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from ..models import Confidence, FixRoute, Observation, Usage
+from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import log_files, open_text
 
@@ -41,6 +41,7 @@ class CloudTrailKMSCollector(Collector):
     name = "cloudtrail_kms"
     kind = "path"
     fix_route = FixRoute.KEY_REPLACEMENT
+    location_kind = LocationKind.OTHER
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         seen: Counter = Counter()  # (key, algorithm, usage, bits, evidence) -> calls

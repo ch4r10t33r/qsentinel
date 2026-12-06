@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections import Counter
 
-from ..collectors import REGISTRY
+from ..collectors import REGISTRY, location_kind
 from ..knowledge import Algorithm, KnowledgeBase
 from ..models import (
     Confidence,
@@ -84,6 +84,7 @@ def occurrences(obs: list[Observation]) -> list[Occurrence]:
     places: dict[tuple, list[Observation]] = {}
     for o in obs:
         places.setdefault((o.target, o.location), []).append(o)
+    kinds = {place: location_kind(here[0]) for place, here in places.items()}
     counts: Counter = Counter()
     for (target, location), here in places.items():
         per_collector: Counter[str] = Counter()
@@ -94,7 +95,7 @@ def occurrences(obs: list[Observation]) -> list[Occurrence]:
                 counts[(target, location, o.evidence)] += o.count
         else:
             counts[(target, location, "; ".join(sorted({o.evidence for o in here})))] = max(per_collector.values())
-    return [Occurrence(target=t, location=loc, evidence=e, count=n)
+    return [Occurrence(target=t, location=loc, evidence=e, count=n, location_kind=kinds[(t, loc)])
             for (t, loc, e), n in sorted(counts.items(), key=lambda kv: (kv[0][0], _place(kv[0][1]), kv[0][2]))]
 
 

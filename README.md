@@ -91,7 +91,7 @@ Follow [Assess a code repository](#assess-a-code-repository). Read
 |---|---|
 | `report.md` | The readiness report |
 | `inventory.json` | Every finding, with score, priority, recommendation and every place it was seen |
-| `cbom.json` | The inventory as a CycloneDX 1.6 CBOM |
+| `cbom.json` | The inventory as a CycloneDX 1.6 CBOM. Each occurrence is a file and line, a network endpoint as host and port with its protocol (`tls://api.example.com:443`, never a line), or a name such as a cloud key, as each collector records it |
 | `dependencies.json` | Cryptographic dependencies with their post-quantum status, and every supply-chain alert |
 | `observations.jsonl`, `coverage.json` | The raw evidence, and what each collector did and could not see |
 | `run.json` | Tool, knowledge-base and rubric versions, and hashes of the evidence and manifest, for audit |
