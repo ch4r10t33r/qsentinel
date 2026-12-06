@@ -693,7 +693,7 @@ and the collectors (the image has it).
 | Command | Where it runs | What it does |
 |---|---|---|
 | `run <manifest> -o <dir> [--intel <pack>] [--no-cache]` | Anywhere with access to the targets | `collect`, then `assess` |
-| `collect <manifest> -o <dir> [--ship]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
+| `collect <manifest> -o <dir> [--ship] [--no-cache]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
 | `assess <dir> [--intel <pack>] [--no-cache]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
@@ -704,12 +704,13 @@ and the collectors (the image has it).
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
 | `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
+| `--no-cache` | `run`, `collect`, `assess` | Ask the code analyst, triage and narrative agents afresh. Otherwise an answer is reused while every input to it is unchanged: agent, model, instructions, the whole prompt (for the code analyst the file and the context sent from other files) and, for triage and narrative, the knowledge-base version. Answers are kept in `<dir>/agent_cache/`, which never goes into a bundle; a failed call or an unusable reply is not kept |
 
 ### Review and sign-off
 
 | Command | What it does |
 |---|---|
-| `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
+| `review <dir> [--intel <pack>]` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas; with `--intel`, also the intel pack's open knowledge-base proposals, each marked as applied on acceptance or to apply by hand |
 | `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding. A finding rejected as a false positive is rejected for the files it is seen in now: if it later appears in another file, the rejection lapses and the finding waits for a new ruling, so a new real use is never dismissed unseen; `diff` shows it as re-opened. The reason is optional for approve and reject. A rejection recorded before this, a `decisions.jsonl` line with no `files` field, still covers every place, and its note says so; reject again to scope it. Removing `files` from a line by hand has the same effect, so `decisions.jsonl` needs the same protection as before |
 | `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling; the note names the file and its target. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted. Files are recorded under the target as the manifest names it, so moving or renaming a target lapses every acceptance and rejection on it, and a collector that scans a different temporary checkout path on each run lapses them on every run: give any target with rulings a stable name (a fixed checkout path) |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
@@ -736,10 +737,12 @@ and the collectors (the image has it).
 
 | Command | What it does |
 |---|---|
-| `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
+| `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). Each feed item is classified as guidance (about post-quantum and naming a standard, deadline or deprecation), research, administrative (meetings, charters, liaison statements: dropped for the IETF and IRTF feeds) or off-topic (another field's paper that borrows the words, such as zero knowledge or homomorphic encryption: always dropped), and ranked; each source keeps at most its `max_items` best per sync (default 25, set in `sources.yaml`). The pack records each item's category and score. `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
 | `intel proposals <pack>` | Lists the analyst's knowledge-base proposals and whether each is accepted, rejected or open |
 | `intel show <pack> <id>` | Prints one proposal in full, with the change it would make |
 | `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited |
+| `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding |
+| `intel release <pack> --version <v> --by <name> -o <dir>` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes |
 
 ### Environment variables
 
@@ -748,7 +751,7 @@ and the collectors (the image has it).
 | `QSENTINEL_BUNDLE_KEY` | `collect --ship`, `bundle`, `unpack` | Shared secret that signs and verifies bundles: at least 32 bytes, e.g. from `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
-| `QSENTINEL_NO_AGENT_CACHE` | `assess`, `run` | Set to `1` to ask the triage and narrative agents afresh, like `--no-cache` |
+| `QSENTINEL_NO_AGENT_CACHE` | `collect`, `assess`, `run` | Set to `1` to ask the agents afresh, like `--no-cache` |
 | `QSENTINEL_REVIEWER_PASSPHRASE` | `reviewer keygen`, `--key`, `queue` | Passphrase that encrypts a new reviewer key and decrypts it when used |
 
 ---
@@ -1097,7 +1100,7 @@ executables do not include the LLM client.
 
 | Agent | When | Sends to the model |
 |---|---|---|
-| `code_analyst` | `collect`, for a `code_analyst` target | **Source files** whole, plus definitions they import from the same repository (in those definitions, values that look like secrets are withheld). Its replies quote source lines. They are kept whole in the collect directory's `agent_log.jsonl`; the evidence bundle carries that log redacted to hashes, file and line references, known algorithm names and verdicts, unless the manifest sets `bundle.include_agent_transcripts: true`. Findings it reports carry only the knowledge base's name for the algorithm, never the model's words |
+| `code_analyst` | `collect`, for a `code_analyst` target | **Source files** whole, plus definitions they import from the same repository: constants and settings they use, and the functions they call whose bodies touch cryptography (wrappers, up to 15 body lines each), all within 8,000 characters per file (in that context, values that look like secrets are withheld). A file with no cryptographic word of its own is sent only when such context has one. Its replies quote source lines. They are kept whole in the collect directory's `agent_log.jsonl`; the evidence bundle carries that log redacted to hashes, file and line references, known algorithm names and verdicts, unless the manifest sets `bundle.include_agent_transcripts: true`. Findings it reports carry only the knowledge base's name for the algorithm, never the model's words |
 | Planner | `plan --docs` | The client documents you pass |
 | Triage, narrative | `assess` | Finding metadata: algorithm names, file paths, hostnames, counts |
 | Intel analyst | `intel sync --propose` | Public guidance items and the knowledge base |
@@ -1119,6 +1122,23 @@ uv run pytest -q
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
 chart, and builds the container image.
+
+**Agents against a live model.** The test suite runs every agent on a stand-in model. Two opt-in checks run them
+on Claude itself, and cost model calls:
+
+- `tests/test_live_agents.py` runs the planner, code analyst, triage, narrative and intel analyst on each provider
+  whose credentials are set, and skips the others with the reason (`uv run --extra llm pytest -rs
+  tests/test_live_agents.py`). Anthropic API: `ANTHROPIC_API_KEY`, or `QSENTINEL_LIVE_ANTHROPIC=1` after `ant auth
+  login`. Bedrock: `QSENTINEL_LIVE_BEDROCK_REGION` with AWS credentials (model `anthropic.claude-opus-5-5` unless
+  `QSENTINEL_LIVE_BEDROCK_MODEL` says otherwise). Vertex AI: `QSENTINEL_LIVE_VERTEX_PROJECT` and
+  `QSENTINEL_LIVE_VERTEX_REGION` (default `global`) with application-default credentials. `QSENTINEL_LIVE_MODEL`
+  and `QSENTINEL_LIVE_VERTEX_MODEL` override the default `claude-opus-5-5`.
+- [evals/](evals) is an evaluation set for the code analyst (source fixtures with the places, algorithms and usages
+  a reviewer expects, including a file with no cryptography) and triage (findings with the verdicts a reviewer
+  would accept). `uv run --extra llm python evals/score.py --provider anthropic -o eval.json` scores precision,
+  recall and algorithm accuracy for the code analyst, and accuracy and real findings dismissed for triage, and exits
+  1 below its thresholds. The scorer and fixtures are tested with stand-in models, so a perfect model scores full
+  marks and each kind of error costs what it should.
 
 **Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,
 then tag and push:

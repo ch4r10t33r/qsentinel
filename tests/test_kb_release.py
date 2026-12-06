@@ -1,0 +1,136 @@
+"""Knowledge-base proposals in the review/decide flow, and versioned knowledge-base releases (#17)."""
+
+import json
+import subprocess
+import sys
+
+import pytest
+from test_agent_gaps import pack
+
+from helpers import run, system
+from qsentinel import knowledge
+from qsentinel.intel import proposals
+from qsentinel.knowledge import kb_text, load_kb
+
+CLI = [sys.executable, "-m", "qsentinel.cli"]
+BREAK, HQC, SAFE, MILESTONE = ("Record a break of RSA up to 2048 bits", "Add HQC", "Mark RSA safe", "Move the 2030 milestone")
+
+
+def next_version() -> str:
+    *head, last = load_kb().version.split(".")
+    return ".".join([*head, str(int(last) + 1)])
+
+
+def cli(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run([*CLI, *args], capture_output=True, text=True, check=check, encoding="utf-8")
+
+
+def test_review_lists_open_proposals_and_decide_settles_them_beside_findings(tmp_path):
+    """A reviewer works through one queue: targets, findings and knowledge-base proposals are listed by `review`
+    and settled by `decide`, so a proposal is not left in a file nobody opens."""
+    _, _, out = run(tmp_path, [system()])
+    (tmp_path / "intel").mkdir()
+    directory, ids = pack(tmp_path / "intel")
+
+    listed = cli("review", str(out), "--intel", str(directory)).stdout
+    assert "Knowledge-base proposals awaiting a decision: 4" in listed
+    assert f"{ids[BREAK]}  algorithm_status: {BREAK} (applied on acceptance)" in listed
+    assert f"{ids[MILESTONE]}  milestone: {MILESTONE} (apply by hand once accepted)" in listed
+
+    approved = cli("decide", str(out), ids[BREAK], "approve", "--by", "Asha Rao", "--intel", str(directory)).stdout
+    assert "accepted by Asha Rao" in approved and "overlay" in approved
+    rejected = cli("decide", str(out), ids[HQC], "reject", "--by", "Asha Rao", "--reason", "draft", "--intel", str(directory))
+    assert "rejected by Asha Rao" in rejected.stdout
+    status = {p["id"]: p["status"] for p in proposals.load(directory)}
+    assert (status[ids[BREAK]], status[ids[HQC]]) == ("accepted", "rejected")
+    assert proposals.with_overlay(load_kb(), directory).lookup("RSA").is_broken(2048)
+    assert not (out / "decisions.jsonl").exists()  # the pack's record, not the engagement's, holds these
+
+    assert "awaiting a decision: 2" in cli("review", str(out), "--intel", str(directory)).stdout
+    # An id the pack does not hold is still an engagement's target or finding.
+    unknown = cli("decide", str(out), "0123456789ab", "approve", "--by", "Asha Rao", "--intel", str(directory), check=False)
+    assert unknown.returncode == 1 and "no proposed target or finding" in unknown.stderr
+
+
+def accepted_pack(tmp_path):
+    tmp_path.mkdir()
+    directory, ids = pack(tmp_path)
+    proposals.decide(directory, ids[BREAK], True, "Asha Rao", "CIRG verified")
+    proposals.decide(directory, ids[HQC], True, "Ben Ode", "FIPS 207 final")
+    return directory, ids
+
+
+def test_a_release_folds_accepted_changes_into_a_new_version_with_who_accepted_each(tmp_path):
+    """The overlay serves one intel pack; every client gets a change only through a release. The release must be
+    exactly the packaged knowledge base plus what people accepted, under a new version, and say who accepted what."""
+    directory, ids = accepted_pack(tmp_path / "pack")
+    version = next_version()
+    notes = proposals.release(directory, version, tmp_path / "rel", "Release Manager")
+
+    text = (tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8")
+    kb = load_kb(text)
+    assert kb.version == version and kb.released == [ids[BREAK], ids[HQC]]
+    assert kb.lookup("RSA").is_broken(2048) and not kb.lookup("RSA").is_broken(4096)
+    assert kb.lookup("HQC") is not None
+    assert [a.name for a in kb.algorithms] == [a.name for a in load_kb().algorithms] + ["HQC"]
+    assert load_kb().lookup("RSA").broken is None  # the packaged file is not touched
+
+    # A reviewable diff: the header, comments and every unchanged entry are kept as they were.
+    before, after = kb_text().splitlines(), text.splitlines()
+    assert after[0] == before[0] and "  # --- Public-key algorithms broken by Shor's algorithm ---" in after
+    assert len(set(after) - set(before)) <= 12
+
+    assert notes["base_version"] == load_kb().version and notes["released_by"] == "Release Manager"
+    assert [(c["id"], c["accepted_by"]) for c in notes["changes"]] == [(ids[BREAK], "Asha Rao"), (ids[HQC], "Ben Ode")]
+    assert notes["pending_not_included"] == 2  # "Mark RSA safe" and the milestone
+    assert json.loads((tmp_path / "rel" / proposals.RELEASE_NOTES).read_text(encoding="utf-8")) == notes
+
+
+def test_once_a_release_is_installed_the_overlay_skips_what_it_includes(tmp_path, monkeypatch):
+    """Without this, every pack that accepted a change would stop assessments with "no longer applies" the day
+    the release that contains it ships."""
+    directory, ids = accepted_pack(tmp_path / "pack")
+    version = next_version()
+    proposals.release(directory, version, tmp_path / "rel", "Release Manager")
+    installed = load_kb((tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8"))
+
+    assert proposals.with_overlay(installed, directory).version == version
+    with pytest.raises(ValueError, match="no longer applies"):  # without the release's list, the clash is reported
+        proposals.with_overlay(proposals.with_overlay(load_kb(), directory), directory)
+
+    # Installed as the packaged file, the same pack has nothing left to release.
+    text = (tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(knowledge, "kb_text", lambda: text)
+    monkeypatch.setattr(proposals, "kb_text", lambda: text)
+    with pytest.raises(ValueError, match="no accepted change"):
+        proposals.release(directory, next_version(), tmp_path / "rel2", "Release Manager")
+
+
+def test_a_release_is_refused_rather_than_written_wrong(tmp_path, monkeypatch):
+    """A knowledge base release changes every client's scores, so anything doubtful writes nothing."""
+    directory, _ = accepted_pack(tmp_path / "pack")
+    dest = tmp_path / "rel"
+    with pytest.raises(ValueError, match="must come after"):
+        proposals.release(directory, load_kb().version, dest, "Release Manager")
+    with pytest.raises(ValueError, match="dotted numbers"):
+        proposals.release(directory, "next", dest, "Release Manager")
+    with pytest.raises(ValueError, match="name of the person"):
+        proposals.release(directory, next_version(), dest, " ")
+    (tmp_path / "empty").mkdir()
+    empty, _ = pack(tmp_path / "empty")
+    with pytest.raises(ValueError, match="no accepted change"):
+        proposals.release(empty, next_version(), dest, "Release Manager")
+    # The rewritten file is read back and compared with the accepted changes before anything is written.
+    monkeypatch.setattr(proposals, "_entry", lambda algorithm: [f"  - name: {algorithm.name}", "    family: x",
+                                                                  "    exposure: unknown"])
+    with pytest.raises(ValueError, match="does not read back"):
+        proposals.release(directory, next_version(), dest, "Release Manager")
+    assert not dest.exists()
+
+
+def test_cli_makes_a_release(tmp_path):
+    directory, _ = accepted_pack(tmp_path / "pack")
+    shown = cli("intel", "release", str(directory), "--version", next_version(), "--by", "Release Manager",
+                "-o", str(tmp_path / "rel")).stdout
+    assert "with 2 accepted change(s)" in shown and "2 proposal(s) still pending" in shown
+    assert load_kb((tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8")).lookup("HQC") is not None

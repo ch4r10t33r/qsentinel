@@ -269,3 +269,5 @@ class IntelItem(BaseModel):
     url: str
     published: str = ""
     summary: str = ""
+    category: str = ""  # from intel.classify: guidance, research or administrative ("" for a page of statements)
+    relevance: float = 0.0  # its ranking score among the feed's items

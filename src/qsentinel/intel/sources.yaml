@@ -1,9 +1,12 @@
 # Publishers watched for post-quantum guidance and research. Add a source by adding a line.
-# kind: feed (RSS or Atom, filtered by keyword; the default) or html (links on a page that match
+# kind: feed (RSS or Atom, classified and ranked; the default) or html (links on a page that match
 # link_pattern, all kept: for publishers with no feed whose every item is relevant).
 # min_score (feeds): 2 keeps items naming a post-quantum term anywhere; 3 needs the title to name one,
 # or a supporting term (lattice, isogeny) that the summary confirms is post-quantum.
 # drop_administrative (feeds): drop meeting, agenda, minutes, chair and milestone notices.
+# max_items (feeds): keep at most this many items per sync, the highest ranked (default 25).
+# Every feed item is classified (guidance, research, administrative, off_topic) and ranked; items on other
+# fields that borrow post-quantum words (homomorphic encryption, zero knowledge, MPC) are never kept.
 sources:
   - {name: UK NCSC, url: "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml"}
   - {name: NSA, url: "https://www.nsa.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=1&Site=920&max=50"}

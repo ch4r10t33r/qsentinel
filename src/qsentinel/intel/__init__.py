@@ -38,18 +38,55 @@ SUPPORTING = re.compile(
 # Standards-body feeds mix guidance with group housekeeping; these titles are never guidance.
 ADMINISTRATIVE = re.compile(
     r"\b(?:interim|agenda|minutes|bluesheets?|proceedings|slides|session requests?|milestones?|chairs?|secretar(?:y|ies)"
-    r"|mailing list|charter|BOF|virtual meeting|meeting (?:materials|request|notes))\b|\bIETF \d+\b",
+    r"|mailing list|(?:re)?charter(?:ed|ing)?|BOF|virtual meeting|meeting (?:materials|request|notes)|cancell?ed"
+    r"|WG action|area directors?|liaison statement)\b|\bIETF \d+\b",
     re.IGNORECASE,
 )
+# Fields that borrow post-quantum words ("plausibly post-quantum", "from lattices") without being about the
+# algorithms a migration replaces or adopts. A title on one of these is another field's paper.
+OFF_TOPIC = re.compile(
+    r"\bhomomorphic|\bFHE\b|\bzero[- ]knowledge|\bzk-?\w*|\bS[NT]ARKs?\b|\bsuccinct (?:non-interactive )?arguments?"
+    r"|\bmulti-?party computation|\bMPC\b|\bblockchains?\b|\bsmart contracts?|\bvoting\b|\bprivate set intersection"
+    r"|\boblivious (?:transfer|RAM)|\bgarbled|\bfunctional encryption|\bdifferential privacy|\bring signatures?",
+    re.IGNORECASE,
+)
+# What changes a migration: a standard, a deadline, a deprecation. Counts only for an item already about post-quantum.
+GUIDANCE = re.compile(
+    r"\b(?:standards?|standardi[sz]ed|FIPS|RFC|draft|guidance|advisory|deadlines?|timelines?|roadmap|migrat\w*"
+    r"|transition\w*|deprecat\w*|disallow\w*|withdraw\w*|adopted|approved|final(?:i[sz]ed)?)\b",
+    re.IGNORECASE,
+)
+CATEGORIES = ("guidance", "research", "off_topic", "administrative", "unrelated")
+
+
+def classify(title: str, summary: str) -> tuple[str, float]:
+    """(category, score) for a feed item, from what its title and summary are about, not only which words occur.
+
+    The score ranks items: a post-quantum term in the title counts most, one in the summary less, supporting
+    terms (lattice, isogeny) only add to them. An item whose title is on another field that borrows the words
+    is ``off_topic``, whatever it scores; group housekeeping is ``administrative`` whatever it scores; an item about
+    post-quantum that names a standard, deadline or deprecation is ``guidance``, others ``research``.
+    """
+    strong_title, strong_summary = bool(STRONG.search(title)), bool(STRONG.search(summary))
+    score = 3 * strong_title + 2 * strong_summary + 1 * bool(SUPPORTING.search(title)) + 0.5 * bool(SUPPORTING.search(summary))
+    if strong_title or strong_summary:
+        score += 1 * bool(GUIDANCE.search(title))
+    if ADMINISTRATIVE.search(title):
+        return "administrative", score
+    if OFF_TOPIC.search(title):
+        return "off_topic", score
+    if score < 2:
+        return "unrelated", score
+    return ("guidance" if GUIDANCE.search(title) and (strong_title or strong_summary) else "research"), score
 
 
 def relevance(title: str, summary: str) -> float:
-    """Score an item: a post-quantum term in the title counts most, supporting terms only add to it."""
-    return (3 * bool(STRONG.search(title)) + 2 * bool(STRONG.search(summary))
-            + 1 * bool(SUPPORTING.search(title)) + 0.5 * bool(SUPPORTING.search(summary)))
+    """The ranking score alone (see ``classify``)."""
+    return classify(title, summary)[1]
 
 
 _TAG = re.compile(r"<[^>]+>")
+MAX_ITEMS = 25  # per feed and sync, the highest ranked
 
 
 def default_sources() -> list[dict]:
@@ -63,12 +100,15 @@ def _text(node, *names: str) -> str:
     return ""
 
 
-def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administrative: bool = False) -> list[IntelItem]:
-    """Parse RSS or Atom and keep only items relevant to post-quantum migration.
+def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administrative: bool = False,
+               max_items: int | None = None) -> list[IntelItem]:
+    """Parse RSS or Atom, classify each item and keep the relevant ones, best first.
 
     The default ``min_score`` keeps an item with a post-quantum term anywhere; supporting terms
     alone never pass. A research feed sets 3: the title must name a post-quantum term, or a
-    supporting term that the summary confirms is post-quantum.
+    supporting term that the summary confirms is post-quantum. Items on other fields that borrow
+    the words (``off_topic``) are never kept, nor housekeeping when ``drop_administrative`` is set.
+    ``max_items`` keeps only the highest ranked, so one noisy feed cannot flood the analyst.
     """
     items = []
     for node in ElementTree.fromstring(xml_text).iter():
@@ -78,14 +118,17 @@ def parse_feed(xml_text: str, source: str, min_score: float = 2, drop_administra
         summary = html.unescape(_TAG.sub(" ", html.unescape(_text(node, "description", "summary", "content"))))
         summary = " ".join(summary.split())[:500]
         url = _text(node, "link", "id")
-        if drop_administrative and ADMINISTRATIVE.search(title):
+        category, score = classify(title, summary)
+        if category == "off_topic" or (drop_administrative and category == "administrative"):
             continue
-        if url and relevance(title, summary) >= min_score:
+        if url and score >= min_score:
             items.append(IntelItem(
                 source=source, title=title, url=url,
                 published=_text(node, "pubDate", "updated", "published", "date"), summary=summary,
+                category=category, relevance=score,
             ))
-    return items
+    items.sort(key=lambda i: -i.relevance)  # stable: equal scores keep the feed's order
+    return items[:max_items] if max_items is not None else items
 
 
 class _LinkParser(HTMLParser):
@@ -137,7 +180,8 @@ def _fetch(src: dict) -> list[IntelItem]:
         text = response.read().decode("utf-8", errors="replace")
     if src.get("kind", "feed") == "html":
         return parse_links(text, src["name"], src["url"], src["link_pattern"])
-    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False))
+    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False),
+                      src.get("max_items", MAX_ITEMS))
 
 
 def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:

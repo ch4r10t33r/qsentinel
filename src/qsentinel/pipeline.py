@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import __version__, history, intel, review
-from .agents import LLM, AgentLog, AnthropicLLM, Logged
+from .agents import LLM, AgentLog, AnthropicLLM, Cached, parse_json_list
 from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
 from .agents.triage import triage
@@ -71,7 +71,10 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
     if any(getattr(REGISTRY.get(t.collector), "needs_llm", False) for ts in targets.values() for t in ts):
         llm = llm or make_llm(manifest)
         if llm is not None:
-            llm = Logged(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst")
+            # A reply is reused only while the file and its context are unchanged; "[]" (nothing found) is an
+            # answer worth keeping, a reply that is not a JSON list is not.
+            llm = Cached(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst",
+                         usable=lambda r: r.strip() == "[]" or bool(parse_json_list(r)))
 
     observations: list[Observation] = []
     coverage: list[Coverage] = []
@@ -191,7 +194,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
             for a in sorted((a for a in rated if not accepted(a)), key=lambda a: -a.risk_score)[:5]
         ],
     }
-    summary, ai_drafted = draft_summary(facts, llm, log)
+    summary, ai_drafted = draft_summary(facts, llm, log, kb.version)
 
     items = intel.load(intel_dir) if intel_dir else []
     run = {

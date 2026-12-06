@@ -93,7 +93,9 @@ Numbers are stable, because code and tests cite them.
       `vertex`, because some clients will not let source code leave their estate.
 11. **Guidance intelligence is central and reaches the knowledge base only through review.** Feed text is
     untrusted and the knowledge base moves every client's scores. So `intel sync` builds a pack, the analyst
-    agent drafts proposals, and only accepted changes apply, as a marked overlay.
+    agent drafts proposals, and only accepted changes apply, as a marked overlay. Proposals are decided in the
+    same review flow as findings (`review --intel`, `decide --intel`), and `intel release` folds accepted ones
+    into a new versioned knowledge base that records which proposals it includes.
 12. **Output is a CycloneDX 1.6 CBOM.** A standard format removes lock-in and feeds CMDB and GRC tools.
     A file:line location is made absolute against its target: a folder, or a file target's folder (a Socket
     export names lockfiles beside it). Whether a path target is a file is recorded in coverage when it is
@@ -199,7 +201,8 @@ Numbers are stable, because code and tests cite them.
   `https.Agent`, or Java's `SSLContext.getDefault()` or `setEnabledProtocols`. Comment splitting cannot track
   every string form (JSX text, for one).
 - Non-production code is recognised by path and dev-dependency flags only. `code_analyst` sees only
-  same-repository definitions.
+  same-repository definitions: constants it uses and wrapper functions it calls (Python, JavaScript/TypeScript,
+  Go, Rust; Java and C# methods are not recognised), one import away, within a budget.
 - Dependencies are matched by name and version, with no call graph. Of 52 libraries in the knowledge base,
   27 were researched and have no post-quantum version, and 4 are not yet researched. npm, pnpm and Yarn monorepos are not split per workspace.
 - The TLS probe tries only the groups it knows. The SSH collector lists what the server offers, not what each

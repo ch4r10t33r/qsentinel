@@ -76,7 +76,7 @@ def test_government_feeds_keep_post_quantum_guidance_and_drop_lookalikes():
         ("Cryptanalysis of a legacy password hash", "Why old hashes fail."),
         ("Phishing awareness week", "Spot the signs."),
     )
-    assert kept(feed) == ["Next steps in preparing for post-quantum cryptography", "NIST releases FIPS 206 draft"]
+    assert set(kept(feed)) == {"Next steps in preparing for post-quantum cryptography", "NIST releases FIPS 206 draft"}
 
 
 def test_research_feed_needs_the_title_to_be_about_post_quantum():
