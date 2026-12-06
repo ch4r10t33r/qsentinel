@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 
+from ..collectors import REGISTRY
 from ..decisions import Decision
 from ..knowledge import CoverageArea
 from ..manifest import Manifest
@@ -15,11 +16,14 @@ _HOP_NAME = {"external": "internet-facing", "internal": "internal"}
 def hop(record: Coverage, manifest: Manifest) -> str | None:
     """The hop a collector run examined: its target's declared exposure, else its system's, else what
     an IP-address target shows (private or loopback is internal, globally routable is external). A
-    hostname is not guessed: names resolve differently inside and outside a network."""
+    hostname is not guessed: names resolve differently inside and outside a network. Nor is the address of
+    a SIEM: it is where the telemetry was read, not where the connections were."""
     system = next(s for s in manifest.systems if s.name == record.system)
     target = next((t for t in system.targets if t.collector == record.collector and t.target == record.target), None)
     if declared := (target.exposure if target else None) or system.exposure:
         return declared
+    if (collector := REGISTRY.get(record.collector)) and not collector.target_is_endpoint:
+        return None
     host = record.target.rsplit(":", 1)[0].strip("[]") if record.target.count(":") <= 1 or "]" in record.target \
         else record.target
     try:

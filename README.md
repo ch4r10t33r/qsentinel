@@ -725,6 +725,8 @@ Each system:
 | `cloudtrail_kms` | Directory of AWS CloudTrail logs | Which KMS keys sign, encrypt or agree keys, with which algorithms | No |
 | `azure_activity_logs` | Directory of Azure Key Vault `AuditEvent` resource logs | The same for Key Vault keys: key type, size and curve, and how often each key signs or encrypts | No |
 | `gcp_audit_logs` | Directory of Google Cloud Audit Logs for Cloud KMS | The same for Cloud KMS keys, including post-quantum ones (ML-DSA, SLH-DSA, ML-KEM) | No |
+| `splunk_search` | Splunk management endpoint, `host[:port]` (8089 by default) | TLS and SSH connections from a search or saved search, read like `tls_access_logs` and Zeek `ssh` records; see [Searching a SIEM](#searching-a-siem) | Yes: reaches the SIEM's API, read-only |
+| `sentinel_query` | Log Analytics query API host, `api.loganalytics.azure.com` | The same from a KQL query against a Microsoft Sentinel workspace | Yes |
 
 ### Collector options
 
@@ -743,6 +745,53 @@ or user agents into the evidence. `tls_access_logs` understands nginx-style `ssl
 `ssl_cipher`, `ssl_curve`, `host`; Envoy-style `downstream_tls_version`, `downstream_tls_cipher`; and
 Cloudflare Logpush `ClientSSLProtocol`, `ClientSSLCipher`, `ClientRequestHost`. Of the common
 formats, only nginx's `$ssl_curve` records the key-exchange group.
+
+### Searching a SIEM
+
+`splunk_search` and `sentinel_query` run one search and read each result row as a TLS connection (the
+`tls_access_logs` field names, plus Zeek's `version`, `cipher`, `curve`) or an SSH connection (Zeek's `kex_alg`,
+`host_key_alg`, `cipher_alg`), placed by `host` or `id.resp_h` and, if present, `port` or `id.resp_p`. A `count`
+(SPL `stats count`) or `count_` (KQL `summarize count()`) column says how many connections a row stands for, so
+aggregate in the SIEM rather than return every event. Rename columns in the search, or map them with `fields`.
+
+```yaml
+scope:
+  hosts: [splunk.acme.internal, api.loganalytics.azure.com]
+systems:
+  - name: edge
+    exposure: external                 # say which hop the logged connections were on: the SIEM's address does not
+    targets:
+      - collector: splunk_search
+        target: splunk.acme.internal:8089
+        options:
+          query: index=web sourcetype=nginx:json | stats count by ssl_protocol ssl_cipher ssl_curve host
+          token_env: ACME_SPLUNK_TOKEN   # the variable holding the token, never the token itself
+          ca_file: /etc/qsentinel/acme-splunk-ca.pem
+      - collector: sentinel_query
+        target: api.loganalytics.azure.com
+        options:
+          workspace: 11111111-2222-3333-4444-555555555555
+          query: TlsHandshakes_CL | summarize count() by ssl_protocol=version, ssl_cipher=cipher, ssl_curve=curve, host=server_name
+          timespan: P30D
+```
+
+| Collector | Option | Meaning |
+|---|---|---|
+| `splunk_search` | `query: <SPL>` or `saved_search: <name>` | The search. A saved search's text is fetched and run as checked, over its own time range unless overridden; `owner` and `app` set its namespace (default `-`, `search`) |
+| `splunk_search` | `earliest_time`, `latest_time` | Time range (default `-7d`, `now`) |
+| `splunk_search` | `token_env` | Variable holding a Splunk authentication token (default `SPLUNK_TOKEN`) |
+| `sentinel_query` | `workspace`, `query` | Log Analytics workspace ID and the KQL query; call a saved function by name |
+| `sentinel_query` | `timespan` | ISO 8601 duration (default `P7D`) |
+| `sentinel_query` | `token_env` | Variable holding a bearer token for `https://api.loganalytics.io` (default `SENTINEL_TOKEN`). Unset, a token is requested for the service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` from `authority` (default `login.microsoftonline.com`) |
+| both | `fields: {protocol, cipher, host, group, port, kex_alg, host_key_alg, cipher_alg, count}` | Rename columns |
+| both | `ca_file`, `timeout` | Trust only this CA (for a SIEM with a private certificate; it replaces the system store), and the request timeout in seconds (default 300) |
+
+Credentials come only from environment variables: an option such as `token` or `password` is refused, because
+the manifest is copied into the evidence bundle. Requests are HTTPS only with the certificate verified, and no
+redirect is followed (it would carry the token to another host). Nothing is written: a Splunk search using
+`collect`, `outputlookup`, `outputcsv`, `delete`, `sendemail`, `sendalert`, `map`, `script` or similar, or a
+macro (whose text cannot be checked), is refused before it runs; still, give the token a role that can only
+search. Declare `exposure` on these targets: the SIEM's own address says nothing about which hop it logged.
 
 ### Collector plugins
 

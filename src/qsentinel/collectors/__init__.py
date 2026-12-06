@@ -24,6 +24,9 @@ class Collector(ABC):
     reads_code: ClassVar[bool] = False
     # What its locations name, for observations that do not set their own: host:443 is a port, not a line.
     location_kind: ClassVar[LocationKind] = LocationKind.FILE
+    # A host target is the endpoint examined. False for a service queried for others' telemetry (a SIEM):
+    # its address says nothing about which hop the connections it reports were on.
+    target_is_endpoint: ClassVar[bool] = True
 
     def __init__(self, llm=None):
         self.llm = llm  # only LLM-based collectors use it
@@ -62,6 +65,7 @@ from . import (  # noqa: E402,F401  (built-in collectors)
     dependencies,
     gcp_audit_logs,
     semgrep,
+    siem,
     socket_report,
     source_code,
     ssh_endpoint,

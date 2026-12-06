@@ -205,8 +205,9 @@ Numbers are stable, because code and tests cite them.
 - The TLS probe tries only the groups it knows. The SSH collector lists what the server offers, not what each
   client negotiates, and reads host keys only from servers that offer elliptic-curve key exchange.
 - A hostname target with no declared `exposure` counts for neither hop, and a target cannot see both.
-- Log collectors are tested on documented sample formats. Only `zeek_logs` has run on real output. No
-  collector queries a SIEM. The sensor has run beside live traffic, not on a mirror port.
+- Log collectors are tested on documented sample formats. Only `zeek_logs` has run on real output.
+  `splunk_search` and `sentinel_query` are tested against a local server answering in the documented API
+  shapes, not a real Splunk or Sentinel. The sensor has run beside live traffic, not on a mirror port.
 
 **Intake and transport**
 - Bundles are signed with a shared secret per client, kept in a YAML file rather than a secrets manager.
