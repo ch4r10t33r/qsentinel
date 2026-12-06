@@ -15,7 +15,7 @@ import warnings
 from pathlib import Path
 
 from .engine.scoring import dismissed
-from .models import Coverage, CryptoAsset
+from .models import Coverage, CryptoAsset, FindingKind
 
 HISTORY = "history"
 REQUIRED = ("inventory.json", "run.json")
@@ -125,8 +125,10 @@ def resolve(out: Path, name: str | None, offset: int) -> Path:
 
 
 def _live(assets: list[CryptoAsset]) -> dict[str, CryptoAsset]:
-    """Findings that count: shipped code, not dismissed by a person."""
-    return {a.id: a for a in assets if not a.non_production and not dismissed(a)}
+    """Findings that count: shipped code, not dismissed by a person, and rated (TLS set up in code is
+    listed to confirm at run time, not a finding that can be new, resolved or re-rated)."""
+    return {a.id: a for a in assets
+            if not a.non_production and not dismissed(a) and a.kind is not FindingKind.RUNTIME}
 
 
 def _identity(a: CryptoAsset) -> tuple:

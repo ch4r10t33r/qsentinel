@@ -151,6 +151,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     alerted = [x for x in declared if x.package.alerts]
     readiness = readiness_score(assets, manifest)
     shipped = [a for a in assets if not a.non_production]
+    # Rated findings only: TLS set up in code is counted on its own, below.
+    rated = [a for a in shipped if a.kind is not FindingKind.RUNTIME]
     decisions = DecisionStore(out)
     areas = area_statuses(load_coverage_areas(), coverage, manifest, decisions.latest("area"))
     rubric = load_rubric(profile)
@@ -159,7 +161,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     facts = {
         "client": manifest.client_id,
         "systems": len(manifest.systems),
-        "assets": sum(not dismissed(a) for a in shipped),
+        "assets": sum(not dismissed(a) for a in rated),
         "non_production_assets": len(assets) - len(shipped),
         "readiness_score": readiness,
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in shipped),
@@ -171,13 +173,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
                                 for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
         "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)
                                          for d in alerted),
-        "by_priority": dict(Counter(a.priority.value for a in shipped)),
+        "by_priority": dict(Counter(a.priority.value for a in rated)),
         "needs_review": waiting,
+        "tls_set_up_in_code_to_confirm": sum(a.kind is FindingKind.RUNTIME and not dismissed(a) for a in shipped),
         "coverage_gaps": sum(not c.ok for c in coverage),
         "areas_not_examined": [a.name for a in areas if not a.settled],
         "top_findings": [
             {"system": a.system, "algorithm": a.algorithm, "usage": a.usage.value, "priority": a.priority.value}
-            for a in sorted(shipped, key=lambda a: -a.risk_score)[:5]
+            for a in sorted(rated, key=lambda a: -a.risk_score)[:5]
         ],
     }
     summary, ai_drafted = draft_summary(facts, llm, log)

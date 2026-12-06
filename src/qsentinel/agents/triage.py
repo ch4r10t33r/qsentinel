@@ -11,7 +11,7 @@ import json
 
 from ..engine.inventory import classify
 from ..knowledge import KnowledgeBase
-from ..models import Confidence, CryptoAsset, Exposure, Review
+from ..models import Confidence, CryptoAsset, Exposure, FindingKind, Review
 from . import LLM, AgentLog, cached_complete, parse_json_list
 
 SYSTEM = """You triage findings from a cryptographic discovery scan.
@@ -24,7 +24,9 @@ allowed algorithm it denotes. If the evidence is insufficient, answer "needs_hum
 
 
 def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: AgentLog) -> None:
-    queue = [a for a in assets if a.exposure is Exposure.UNKNOWN or a.confidence is Confidence.LOW]
+    # A TLS context in code is confirmed at run time, by a scan or an SBOM, not by reading the code again.
+    queue = [a for a in assets if a.kind is not FindingKind.RUNTIME
+             and (a.exposure is Exposure.UNKNOWN or a.confidence is Confidence.LOW)]
     if not queue:
         return
 
@@ -58,5 +60,6 @@ def triage(assets: list[CryptoAsset], kb: KnowledgeBase, llm: LLM | None, log: A
         asset.review = Review(verdict["verdict"])
         asset.review_note = f"[AI] {verdict.get('note', '')}".strip()
         algo = kb.lookup(verdict.get("algorithm") or "")
-        if algo and asset.exposure is Exposure.UNKNOWN:
+        # Only an unrecognised name is mapped: a name the knowledge base knows keeps its classification.
+        if algo and asset.exposure is Exposure.UNKNOWN and kb.lookup(asset.algorithm) is None:
             classify(asset, algo, kb)  # exposure still comes from the knowledge base, not the model

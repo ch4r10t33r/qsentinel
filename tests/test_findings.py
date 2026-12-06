@@ -1,14 +1,23 @@
 """How findings are rated and reported: defects vs exposure, NSA status, ownership, coverage."""
 
+import hashlib
 import json
 from datetime import UTC
+from pathlib import Path
 
 import pytest
 import yaml
 
-from helpers import TODAY, inventory, run, system
-from qsentinel import intel, pipeline, review
-from qsentinel.knowledge import Break, load_kb
+from helpers import TODAY, FakeLLM, inventory, run, system, write_manifest
+from qsentinel import history, intel, knowledge, pipeline, review
+from qsentinel.agents import AgentLog
+from qsentinel.agents.triage import triage
+from qsentinel.knowledge import Algorithm, Break, KnowledgeBase, load_kb
+from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
+from qsentinel.report import markdown
+
+# sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.6.
+KB_DIGEST = "37924c62667d824f"
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -443,3 +452,342 @@ def test_source_in_languages_not_read_is_reported_not_silently_skipped(tmp_path)
 def test_a_fully_read_repository_reports_nothing_unread(tmp_path):
     _, _, out = code_run(tmp_path, {"app.py": "x = 1\n"})
     assert "NOT READ" not in (out / "report.md").read_text()
+
+
+# --- TLS set up in code: the code shows a TLS endpoint, the library decides its key exchange ---
+
+SERVER = ("import ssl\n"
+          "server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+          "server.minimum_version = ssl.TLSVersion.TLSv1_2\n"
+          "server.load_cert_chain(cert, key)\n"
+          "conn = server.wrap_socket(sock, server_side=True)\n")
+CLIENT = "import ssl\nclient = ssl.create_default_context()\nout = client.wrap_socket(sock, server_hostname=host)\n"
+RSA = "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"
+
+
+def tls_items(out):
+    """TLS contexts in the inventory, keyed by role."""
+    assets = json.loads((out / "inventory.json").read_text())
+    return {a["role"]: a for a in assets if a["protocol"] == "TLS"}
+
+
+def readiness(out):
+    return json.loads((out / "run.json").read_text())["readiness_score"]
+
+
+def test_tls_contexts_are_listed_by_role_to_confirm_and_never_scored(tmp_path):
+    """The code shows the endpoint, not what it negotiates: an item to confirm, not a risk to rate."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER, "cli.py": CLIENT})
+    items = tls_items(out)
+    assert set(items) == {"server", "client"}  # minimum_version and load_cert_chain belong to the file's server
+    assert items["server"]["locations"] == ["srv.py:2", "srv.py:3", "srv.py:4", "srv.py:5"]
+    assert items["client"]["locations"] == ["cli.py:2", "cli.py:3"]
+    for a in items.values():
+        assert (a["kind"], a["risk_score"], a["exposure"], a["algorithm"]) == ("runtime", 0, "unknown",
+                                                                              "TLS key exchange")
+        # Without an LLM, nothing to triage: the item is confirmed by a scan or an SBOM, not by a reviewer queue.
+        assert a["review"] == "none" and not a["awaiting_review"]
+
+
+def test_tls_in_code_neither_raises_nor_lowers_readiness(tmp_path):
+    """Averaged in, an unknown pulled a weak system up and a sound one down."""
+    _, _, rsa_only = code_run(tmp_path / "a", {"k.py": RSA})
+    _, _, with_tls = code_run(tmp_path / "b", {"k.py": RSA, "srv.py": SERVER, "cli.py": CLIENT})
+    assert readiness(with_tls) == readiness(rsa_only) is not None
+    report = (with_tls / "report.md").read_text()
+    risks = report[report.index("## Principal risks"):report.index("## Exposure overview")]
+    overview = report[report.index("## Exposure overview"):report.index("## Defects")]
+    rated = report[report.index("## Defects"):report.index("## TLS set up in code")]
+    assert "TLS key exchange" not in risks + rated and "| unknown |" not in overview
+
+
+def test_the_report_lists_each_tls_context_with_an_action_for_its_role_and_the_scan_gap(tmp_path):
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER, "cli.py": CLIENT})
+    report = (out / "report.md").read_text()
+    section = report[report.index("## TLS set up in code: confirm at run time"):report.index("## Remediation")]
+    server = next(line for line in section.splitlines() if "| server |" in line)
+    client = next(line for line in section.splitlines() if "| client |" in line)
+    assert "not by this code" in server and "Scan the endpoint with tls_endpoint" in server
+    assert "NO: no tls_endpoint scan" in server
+    assert "Confirm the library version with an SBOM" in client and "tls_endpoint scan" not in client
+    coverage = report[report.index("## Coverage and blind spots"):]
+    assert "NOT EXAMINED: TLS servers found in code that no scan is confirmed to have reached: payments " \
+        "(4 place(s))" in coverage
+    assert "TLS contexts whose role" not in coverage
+
+
+def test_a_client_only_system_has_no_tls_scan_gap(tmp_path):
+    _, _, out = code_run(tmp_path, {"cli.py": CLIENT})
+    report = (out / "report.md").read_text()
+    assert "TLS servers found in code" not in report and "TLS contexts whose role" not in report
+
+
+SERVES_AND_CALLS_OUT = ("import ssl\n"
+                        "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS)\n"
+                        "ctx.load_cert_chain('c.pem', 'k.pem')\n"
+                        "httpd.socket = ctx.wrap_socket(httpd.socket)\n"
+                        "up = ssl.create_default_context()\n")
+
+
+def test_a_server_that_also_calls_out_is_not_taken_for_a_client(tmp_path):
+    """One outbound call in a server's file must not relabel the server a client: a client needs no scan,
+    so the server would drop out of the coverage gap unexamined."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVES_AND_CALLS_OUT})
+    items = tls_items(out)
+    assert items["client"]["locations"] == ["srv.py:5"]
+    assert items[None]["locations"] == ["srv.py:2", "srv.py:3", "srv.py:4"]
+    coverage = (out / "report.md").read_text().split("## Coverage and blind spots")[1]
+    assert "NOT EXAMINED: TLS contexts whose role (server or client) the code does not show: payments " \
+           "(3 place(s))" in coverage
+
+
+def test_a_context_of_unknown_role_is_a_gap_but_not_called_a_server(tmp_path):
+    """The code may not show whether a context serves or connects: it is a gap, said as such."""
+    _, _, out = code_run(tmp_path, {"srv.py": "import ssl\nctx = ssl.SSLContext(ssl.PROTOCOL_TLS)\n"})
+    coverage = (out / "report.md").read_text().split("## Coverage and blind spots")[1]
+    assert "TLS servers found in code" not in coverage
+    assert "TLS contexts whose role (server or client) the code does not show: payments (1 place(s))" in coverage
+
+
+def test_an_outbound_call_added_to_a_server_file_changes_no_finding(tmp_path):
+    """Role is part of a TLS item's id: had the server been relabelled, the diff would show it resolved."""
+    root = repo(tmp_path, {"srv.py": SERVER})
+    manifest = write_manifest(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])],
+                              [root])
+    out = tmp_path / "out"
+    pipeline.collect(manifest, out)
+    pipeline.assess(out, today=TODAY)
+    before = tls_items(out)["server"]["id"]
+    (root / "srv.py").write_text(SERVER + "up = ssl.create_default_context()\n")
+    pipeline.collect(manifest, out)
+    pipeline.assess(out, today=TODAY)
+    after = tls_items(out)
+    assert after["server"]["id"] == before and after["client"]["locations"] == ["srv.py:6"]
+    _, _, changes = history.compare(out)
+    assert not any(changes.values())
+
+
+def _report_parts(out, coverage):
+    assets = [CryptoAsset(**a) for a in json.loads((out / "inventory.json").read_text())]
+    return markdown._runtime(assets, coverage), markdown._unexamined(assets)
+
+
+def test_a_tls_endpoint_scan_elsewhere_in_the_system_does_not_examine_a_server_in_code(tmp_path):
+    """qsentinel cannot tell which server a host and port reach: a scan of another host is no evidence."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER})
+    scan = Coverage(collector="tls_endpoint", system="payments", target="example.com:443", ok=True)
+    section, (servers, _) = _report_parts(out, [scan])
+    row = next(line for line in section[-1].splitlines() if "| server |" in line)
+    assert "not confirmed: this system's tls_endpoint scan (example.com:443)" in row and "| yes |" not in row
+    assert servers == {"payments": 4}
+
+
+def test_a_reviewer_ruling_on_a_tls_server_is_shown_and_closes_its_gap(tmp_path):
+    """The reviewer maps a scan or SBOM to the server; approve records it and the item stays in view."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER, "cli.py": "import ssl\nctx = ssl.SSLContext()\n"})
+    server = tls_items(out)["server"]
+    review.decide(out, server["id"], True, "alice", "scan showed X25519MLKEM768")
+    pipeline.assess(out, today=TODAY)
+    report = (out / "report.md").read_text()
+    section = report[report.index("## TLS set up in code"):report.index("## Remediation")]
+    row = next(line for line in section.splitlines() if server["id"] in line)
+    assert "alice" in row and "scan showed X25519MLKEM768" in row
+    coverage = report[report.index("## Coverage and blind spots"):]
+    assert "TLS servers found in code" not in coverage
+    assert "TLS contexts whose role (server or client) the code does not show: payments (1 place(s))" in coverage
+    assert tls_items(out)["server"]["risk_score"] == 0
+
+
+def test_the_summary_agent_is_given_rated_findings_only(tmp_path):
+    """TLS to confirm has no priority to report: as a low finding it would fill the top findings of a
+    system with few rated ones and inflate the asset counts the summary states."""
+    seen = []
+
+    def reply(system_prompt, prompt):
+        seen.append(prompt)
+        return "Summary."
+
+    root = repo(tmp_path, {"k.py": RSA, "srv.py": SERVER, "cli.py": CLIENT})
+    run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])], scope_paths=[root],
+        llm=FakeLLM(reply))
+    facts = next(json.loads(p) for p in seen if p.startswith("{") and '"top_findings"' in p)
+    assert facts["assets"] == 1 and sum(facts["by_priority"].values()) == 1
+    assert [f["algorithm"] for f in facts["top_findings"]] == ["RSA"]
+    assert facts["tls_set_up_in_code_to_confirm"] == 2
+
+
+def test_tls_in_code_is_kept_out_of_asset_counts_and_the_summary_facts(tmp_path):
+    """The summary and its counts are about rated findings; TLS to confirm is counted on its own."""
+    _, _, out = code_run(tmp_path, {"k.py": RSA, "srv.py": SERVER, "cli.py": CLIENT})
+    report = (out / "report.md").read_text()
+    assert "1 cryptographic assets were identified" in report
+    assert "2 TLS setup(s) found in code are listed to confirm at run time" in report
+    cbom = json.loads((out / "cbom.json").read_text())
+    props = [{p["name"]: p["value"] for p in c["properties"]} for c in cbom["components"]
+             if c["name"] == "TLS key exchange"]
+    assert sorted(p["qsentinel:role"] for p in props) == ["client", "server"]
+    for p in props:
+        assert p["qsentinel:kind"] == "runtime"
+        assert "qsentinel:fix_route" not in p and "qsentinel:priority" not in p
+
+
+def test_groups_set_anywhere_in_the_file_are_said_to_be_set_in_code(tmp_path):
+    """set_ecdh_curve is usually on its own line: the item must not claim the library decides."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER + 'server.set_ecdh_curve("secp384r1")\n'})
+    server = tls_items(out)["server"]
+    assert server["algorithm"] == "TLS key exchange set in code"
+    assert server["recommendation"].startswith("The code sets the key-exchange groups")
+    assert "decided by the TLS library" not in server["recommendation"]
+    assert by_name(out)[("ECDH", 384)]["risk_score"] > 0  # the named group is rated as itself
+
+
+@pytest.mark.parametrize("line", ['os.environ["OPENSSL_CONF"] = str(HERE / "openssl-pq.cnf")',
+                                  "os.environ.setdefault('OPENSSL_CONF', CONF)"])
+def test_groups_set_through_an_openssl_configuration_file_are_not_said_to_be_the_library_s(tmp_path, line):
+    """A server whose code points OpenSSL at a configuration file may pin its groups there: the item must
+    not claim the library's defaults decide them."""
+    _, _, out = code_run(tmp_path, {"srv.py": "import os\n" + line + "\n" + SERVER})
+    server = tls_items(out)["server"]
+    assert (server["algorithm"], server["confidence"]) == ("TLS key exchange set in code", "low")
+    assert "OPENSSL_CONF" in server["recommendation"] and "decided by the TLS library" not in server["recommendation"]
+
+
+@pytest.mark.parametrize("pin", ['# call server.set_ecdh_curve("secp384r1") to pin the group',
+                                 'server.set_ecdh_curve("secp384r1")  # qsentinel: describes-crypto example only'])
+def test_groups_named_only_in_a_comment_or_a_marked_line_are_not_set_in_code(tmp_path, pin):
+    """Only code that runs sets the groups: a comment or a line marked as describing cryptography
+    must not tell the reader the code decides them."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER + pin + "\n"})
+    assert tls_items(out)["server"]["algorithm"] == "TLS key exchange"
+
+
+def test_a_tls_context_in_a_docstring_is_a_mention_not_an_item(tmp_path):
+    _, _, out = code_run(tmp_path, {"doc.py": 'def serve():\n    """Wrap with ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)."""\n'
+                                              "    return None\n"})
+    assert not tls_items(out)
+    assert "TLS servers found in code" not in (out / "report.md").read_text()
+
+
+def test_a_modern_tls_floor_is_not_a_defect(tmp_path):
+    _, _, out = code_run(tmp_path, {"srv.py": "ctx.minimum_version = ssl.TLSVersion.TLSv1_2\n"})
+    assert ("Legacy TLS", None) not in by_name(out)
+    assert tls_items(out)[None]["kind"] == "runtime"
+
+
+@pytest.mark.parametrize("line", ["ctx.minimum_version = ssl.TLSVersion.TLSv1",
+                                  "ctx.maximum_version = TLSVersion.TLSv1_1",
+                                  "ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1_1)"])
+def test_a_legacy_tls_floor_in_python_is_a_defect_beside_the_tls_context(tmp_path, line):
+    _, _, out = code_run(tmp_path, {"srv.py": line + "\n"})
+    legacy = by_name(out)[("Legacy TLS", None)]
+    assert legacy["kind"] == "defect" and legacy["risk_score"] > 0
+    assert None in tls_items(out)
+
+
+def test_a_legacy_floor_on_a_server_s_line_keeps_its_own_id(tmp_path):
+    """Role tells TLS contexts apart; a defect on the same line is the same defect, whatever the role."""
+    _, _, out = code_run(tmp_path, {"srv.py": SERVER.replace("TLSv1_2", "TLSv1")})
+    legacy = by_name(out)[("Legacy TLS", None)]
+    assert legacy["role"] is None and legacy["locations"] == ["srv.py:3"]
+    _, _, alone = code_run(tmp_path / "b", {"srv.py": "\n\nserver.minimum_version = ssl.TLSVersion.TLSv1\n"})
+    assert by_name(alone)[("Legacy TLS", None)]["id"] == legacy["id"]
+
+
+def test_comparing_against_a_legacy_version_is_not_setting_it(tmp_path):
+    _, _, out = code_run(tmp_path, {"srv.py": "if a.minimum_version == ssl.TLSVersion.TLSv1:\n"
+                                              '    raise ValueError("refuse TLS 1.0")\n'})
+    assert ("Legacy TLS", None) not in by_name(out)
+
+
+def test_the_lowest_version_the_library_allows_is_a_possible_legacy_floor(tmp_path):
+    """MINIMUM_SUPPORTED is TLS 1.0 on some OpenSSL builds and security levels, not on others."""
+    _, _, out = code_run(tmp_path, {"srv.py": "ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED\n"})
+    legacy = by_name(out)[("Legacy TLS", None)]
+    assert legacy["kind"] == "defect" and legacy["confidence"] == "low"
+
+
+@pytest.mark.parametrize("line,key", [('ctx.set_ecdh_curve("prime256v1")', ("ECDH", 256)),
+                                      ("ctx.set_ecdh_curve('secp384r1')", ("ECDH", 384))])
+def test_a_curve_set_on_a_tls_context_is_reported_as_that_key_exchange(tmp_path, line, key):
+    """set_ecdh_curve names the group, so the finding is that curve, not a context to confirm."""
+    _, _, out = code_run(tmp_path, {"srv.py": line + "\n"})
+    assets = by_name(out)
+    assert assets[key]["usage"] == "key_exchange"
+    assert not tls_items(out) and ("ECC", key[1]) not in assets
+
+
+def test_a_curve_the_code_does_not_name_is_still_set_in_code(tmp_path):
+    _, _, out = code_run(tmp_path, {"srv.py": "ctx.set_ecdh_curve(settings.curve)\n"})
+    assert tls_items(out)[None]["algorithm"] == "TLS key exchange set in code"
+
+
+@pytest.mark.parametrize("line", [
+    "s = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)",
+    "uvicorn.run(app, host='0.0.0.0', ssl_keyfile='k.pem', ssl_certfile='c.pem')",
+    'app.run(ssl_context=("cert.pem", "key.pem"))',
+])
+def test_python_tls_servers_are_recognised_as_servers(tmp_path, line):
+    _, _, out = code_run(tmp_path, {"srv.py": line + "\n"})
+    assert set(tls_items(out)) == {"server"}
+
+
+def test_gunicorn_s_certificate_setting_is_a_server_only_in_its_configuration_file(tmp_path):
+    _, _, out = code_run(tmp_path, {"gunicorn.conf.py": 'bind = "0.0.0.0:443"\ncertfile = "/etc/ssl/server.pem"\n',
+                                    "client.py": 'certfile = "/etc/client/client.pem"\n'})
+    assert set(tls_items(out)) == {"server"} and tls_items(out)["server"]["locations"] == ["gunicorn.conf.py:2"]
+
+
+def test_a_mutual_tls_client_is_not_reported_as_an_unexamined_server(tmp_path):
+    _, _, out = code_run(tmp_path, {"app.py": 'import ssl\ncertfile = "/etc/client/client.pem"\n'
+                                              "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
+                                              "ctx.load_cert_chain(certfile)\n"
+                                              'conn = ctx.wrap_socket(sock, server_hostname="api")\n'})
+    assert "server" not in tls_items(out)
+    assert "TLS servers found in code" not in (out / "report.md").read_text()
+
+
+def test_a_purpose_on_the_next_line_does_not_make_a_server_a_client(tmp_path):
+    """A line reader cannot see a role written on the next line, so it must not guess one."""
+    _, _, out = code_run(tmp_path, {"srv.py": "s = ssl.create_default_context(\n"
+                                              "    purpose=ssl.Purpose.CLIENT_AUTH)\n"})
+    assert set(tls_items(out)) == {None}
+
+
+def test_the_knowledge_base_version_changes_with_its_content():
+    """Assessments record the knowledge-base version and the agent cache keys on it: a content change
+    without a new version would pass off different ratings as the same. Bump both together."""
+    text = (Path(knowledge.__file__).parent / "algorithms.yaml").read_text()
+    body = "\n".join(line for line in text.splitlines() if not line.startswith(("version:", "as_of:")))
+    assert (load_kb().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.6", KB_DIGEST)
+
+
+def test_triage_never_reclassifies_an_algorithm_the_knowledge_base_knows(tmp_path):
+    """A model may map an unrecognised name onto a known algorithm; it must not rewrite a recognised one,
+    least of all into a post-quantum algorithm that then scores 0."""
+    def answer_x25519mlkem768(system_prompt, prompt):
+        return json.dumps([{"id": f["id"], "verdict": "confirmed", "algorithm": "X25519MLKEM768",
+                            "note": "OpenSSL 3.5 negotiates the hybrid group by default."}
+                           for f in json.loads(prompt)["findings"]])
+    kb = load_kb()
+    known = Algorithm(name="Opaque scheme", family="test", exposure=Exposure.UNKNOWN)
+    kb = KnowledgeBase(kb.version, [*kb.algorithms, known])
+    recognised = CryptoAsset(id="a", system="s", algorithm="Opaque scheme", usage=Usage.KEY_EXCHANGE,
+                             confidence=Confidence.MEDIUM, discovery_methods=["x"], locations=["a.py:1"],
+                             evidence=[], observation_count=1)
+    unrecognised = recognised.model_copy(update={"id": "b", "algorithm": "kyberish-768"})
+    triage([recognised, unrecognised], kb, FakeLLM(answer_x25519mlkem768), AgentLog(tmp_path / "log.jsonl"))
+    assert (recognised.algorithm, recognised.exposure.value) == ("Opaque scheme", "unknown")
+    assert (unrecognised.algorithm, unrecognised.exposure.value) == ("X25519MLKEM768", "post_quantum")
+
+
+def test_a_model_answering_for_tls_in_code_changes_nothing(tmp_path):
+    def answer_x25519mlkem768(system_prompt, prompt):
+        if "triage" not in system_prompt:
+            return "Summary."
+        return json.dumps([{"id": f["id"], "verdict": "confirmed", "algorithm": "X25519MLKEM768", "note": "n"}
+                           for f in json.loads(prompt)["findings"]])
+    root = repo(tmp_path, {"srv.py": "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"})
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])],
+                    scope_paths=[root], llm=FakeLLM(answer_x25519mlkem768))
+    server = tls_items(out)["server"]
+    assert (server["algorithm"], server["exposure"], server["review"]) == ("TLS key exchange", "unknown", "none")

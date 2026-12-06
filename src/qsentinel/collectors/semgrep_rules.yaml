@@ -6,6 +6,13 @@
 #   usage       key_exchange, signature, encryption, hash or unknown
 #   bits        optional "$VAR" holding a key size or a curve name such as SECP384R1 or P256
 #   parse       optional: how to read the algorithm metavariable (java_signature, java_cipher, lower)
+#   protocol    optional: the protocol the algorithm is used in (TLS), as the source_code collector records it
+#   role        optional: server or client, for a TLS context whose role the code shows
+#   pins        optional: true when the match sets TLS groups in code; the file's TLS contexts are then
+#               reported as "TLS key exchange set in code". openssl_conf when it points OpenSSL at a
+#               configuration file: only before the file's first TLS context, and at low confidence
+#   marks_only  optional: true when the match only marks its file (with pins) and is no observation itself
+#   confidence  optional: low for a match that only may mean what the algorithm says (default medium)
 #   sizes       optional: key sizes to try for $BITS. The collector adds one copy of the rule per size
 #               with the number written in (id <rule>--bits-<n>, metadata variant_of: <rule>); Semgrep's
 #               constant propagation then matches a size held in a variable or constant, which a message
@@ -297,3 +304,262 @@ rules:
     message: value=$CURVE
     pattern: $C.createECDH($CURVE)
     metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+
+  # ---------------- TLS contexts set up in code ----------------
+  # The code shows that the system terminates (role: server) or originates (role: client) TLS, but not
+  # what it negotiates: that is left to the TLS library linked at run time. A context is "TLS key
+  # exchange", an item to confirm at run time that is never scored; the collector names it "TLS key
+  # exchange set in code" when a rule marked pins: true matched in the same file (set_ecdh_curve, Go
+  # CurvePreferences), and each curve the code names is its own finding. Rules match the same line as
+  # source_code, so what both collectors see counts once: legacy versions, curves and server settings
+  # are reported at the value, not the call or struct.
+  - id: py-tls-server
+    languages: [python]
+    severity: INFO
+    message: TLS server
+    pattern-either:
+      - pattern: ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER, ...)
+      - pattern: ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, ...)
+      - pattern: ssl.create_default_context(..., purpose=ssl.Purpose.CLIENT_AUTH, ...)
+      - pattern: $S.wrap_socket(..., server_side=True, ...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  - id: py-tls-server-certfile
+    languages: [python]
+    severity: INFO
+    message: TLS server
+    patterns:
+      - pattern: $F(..., ssl_certfile=$X, ...)
+      - focus-metavariable: $X
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  - id: py-tls-server-ssl-context
+    languages: [python]
+    severity: INFO
+    message: TLS server
+    patterns:
+      - pattern: $F(..., ssl_context=$X, ...)
+      - metavariable-regex: {metavariable: $X, regex: '^\(?\s*["'']'}
+      - focus-metavariable: $X
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  # gunicorn's certfile, in its configuration file only: elsewhere such a name is anyone's variable.
+  - id: py-tls-server-gunicorn
+    languages: [python]
+    severity: INFO
+    message: TLS server
+    paths: {include: ["*gunicorn*.py"]}
+    pattern: certfile = "..."
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  - id: py-tls-client
+    languages: [python]
+    severity: INFO
+    message: TLS client
+    patterns:
+      - pattern-either:
+          - pattern: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT, ...)
+          - pattern: ssl.create_default_context(...)
+          - pattern: $S.wrap_socket(..., server_hostname=$H, ...)
+      - pattern-not: ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, ...)
+      - pattern-not: ssl.create_default_context(..., purpose=ssl.Purpose.CLIENT_AUTH, ...)
+      - pattern-not: $S.wrap_socket(..., server_side=True, ...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: client}}
+  - id: py-tls-context
+    languages: [python]
+    severity: INFO
+    message: TLS context
+    patterns:
+      - pattern-either:
+          - pattern: ssl.SSLContext(...)
+          - pattern: $S.wrap_socket(...)
+          - pattern: $C.load_cert_chain(...)
+          - pattern: $C.minimum_version = ssl.TLSVersion.$V
+          - pattern: $C.maximum_version = ssl.TLSVersion.$V
+      - pattern-not: ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER, ...)
+      - pattern-not: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT, ...)
+      - pattern-not: $S.wrap_socket(..., server_side=True, ...)
+      - pattern-not: $S.wrap_socket(..., server_hostname=$H, ...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS}}
+  - id: py-tls-curve-nist
+    languages: [python]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: $C.set_ecdh_curve("$CURVE")
+      - metavariable-regex: {metavariable: $CURVE, regex: ^(prime256v1|secp(256|384|521)r1)$}
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE, pins: true}}
+  - id: py-tls-curve-x
+    languages: [python]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern: $C.set_ecdh_curve("$CURVE")
+      - metavariable-regex: {metavariable: $CURVE, regex: '(?i)^(x25519|x448)$'}
+    metadata: {qsentinel: {algorithm: $CURVE, usage: key_exchange, pins: true}}
+  # Pointing OpenSSL at a configuration file, which can set the groups: marks the file, reports nothing
+  # itself. "" applies no configuration. Counts only before the file's first TLS context (see semgrep.py).
+  - id: py-tls-openssl-conf
+    languages: [python]
+    severity: INFO
+    message: OpenSSL configuration
+    patterns:
+      - pattern-either:
+          - pattern: os.environ["OPENSSL_CONF"] = $X
+          - pattern: os.environ.setdefault("OPENSSL_CONF", $X)
+          - pattern: os.putenv("OPENSSL_CONF", $X)
+      - pattern-not: os.environ["OPENSSL_CONF"] = ""
+      - pattern-not: os.environ.setdefault("OPENSSL_CONF", "")
+      - pattern-not: os.putenv("OPENSSL_CONF", "")
+    metadata: {qsentinel: {pins: openssl_conf, marks_only: true}}
+  - id: py-tls-curve-unread
+    languages: [python]
+    severity: INFO
+    message: TLS context
+    patterns:
+      - pattern: $C.set_ecdh_curve($X)
+      - metavariable-regex:
+          metavariable: $X
+          regex: ^(?!["'](prime256v1|secp(256|384|521)r1|[xX](25519|448))["']$)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, pins: true}}
+  # A floor, ceiling or protocol that is set, not merely compared against.
+  - id: py-tls-legacy
+    languages: [python]
+    severity: INFO
+    message: Legacy TLS
+    patterns:
+      - pattern-either:
+          - pattern: $C.minimum_version = ssl.TLSVersion.$V
+          - pattern: $C.maximum_version = ssl.TLSVersion.$V
+          - pattern: ssl.SSLContext(ssl.$V, ...)
+          - pattern: $F(..., ssl_version=ssl.$V, ...)
+      - metavariable-regex: {metavariable: $V, regex: '^(PROTOCOL_)?(TLSv1|TLSv1_1|SSLv3)$'}
+      # The value's own line, as source_code reports it, so a setting split over lines is one place.
+      - focus-metavariable: $V
+    metadata: {qsentinel: {algorithm: Legacy TLS, usage: unknown}}
+  # The lowest version the linked library allows, which is TLS 1.0 on some builds and security levels.
+  - id: py-tls-lowest-floor
+    languages: [python]
+    severity: INFO
+    message: Legacy TLS
+    pattern: $C.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    metadata: {qsentinel: {algorithm: Legacy TLS, usage: unknown, confidence: low}}
+  - id: go-tls-server
+    languages: [go]
+    severity: INFO
+    message: TLS server
+    pattern-either:
+      - pattern: tls.Listen(...)
+      - pattern: tls.NewListener(...)
+      - pattern: tls.Server(...)
+      - pattern: http.ListenAndServeTLS(...)
+      - pattern: http.ServeTLS(...)
+      - pattern: $S.ListenAndServeTLS(...)
+      - pattern: $S.ServeTLS(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  - id: go-tls-client
+    languages: [go]
+    severity: INFO
+    message: TLS client
+    pattern-either:
+      - pattern: tls.Dial(...)
+      - pattern: tls.DialWithDialer(...)
+      - pattern: tls.Client(...)
+      # The config an HTTP client's transport offers servers.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: 'http.Transport{..., TLSClientConfig: $X, ...}'
+              - pattern-inside: $T.TLSClientConfig = $X
+          - pattern: 'tls.Config{...}'
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: client}}
+  - id: go-tls-config
+    languages: [go]
+    severity: INFO
+    message: TLS context
+    patterns:
+      - pattern: 'tls.Config{...}'
+      - pattern-not-inside: tls.$F(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS}}
+  - id: go-tls-curve-nist
+    languages: [go]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern-either:
+          - pattern-inside: 'tls.Config{..., CurvePreferences: $L, ...}'
+          - pattern-inside: $C.CurvePreferences = $L
+      - pattern: tls.$CURVE
+      - metavariable-regex: {metavariable: $CURVE, regex: ^CurveP(256|384|521)$}
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE, pins: true}}
+  - id: go-tls-curve-other
+    languages: [go]
+    severity: INFO
+    message: value=$CURVE
+    patterns:
+      - pattern-either:
+          - pattern-inside: 'tls.Config{..., CurvePreferences: $L, ...}'
+          - pattern-inside: $C.CurvePreferences = $L
+      - pattern: tls.$CURVE
+      - metavariable-regex: {metavariable: $CURVE, regex: ^(X25519|X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)$}
+    metadata: {qsentinel: {algorithm: $CURVE, usage: key_exchange, pins: true}}
+  - id: go-tls-legacy
+    languages: [go]
+    severity: INFO
+    message: Legacy TLS
+    patterns:
+      - pattern-either:
+          - pattern: 'tls.Config{..., MinVersion: $V, ...}'
+          - pattern: 'tls.Config{..., MaxVersion: $V, ...}'
+          - pattern: $C.MinVersion = $V
+          - pattern: $C.MaxVersion = $V
+      - focus-metavariable: $V
+      - metavariable-regex: {metavariable: $V, regex: '^(tls\.)?Version(TLS10|TLS11|SSL30)$'}
+    metadata: {qsentinel: {algorithm: Legacy TLS, usage: unknown}}
+  - id: js-tls-server
+    languages: [javascript, typescript]
+    severity: INFO
+    message: TLS server
+    pattern-either:
+      - pattern: tls.createServer(...)
+      - pattern: https.createServer(...)
+      - pattern: http2.createSecureServer(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: server}}
+  - id: js-tls-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: TLS client
+    pattern: tls.connect(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS, role: client}}
+  - id: js-tls-context
+    languages: [javascript, typescript]
+    severity: INFO
+    message: TLS context
+    pattern: tls.createSecureContext(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS}}
+  - id: js-tls-legacy
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Legacy TLS
+    patterns:
+      - pattern-either:
+          - pattern: '{..., minVersion: $V, ...}'
+          - pattern: '{..., maxVersion: $V, ...}'
+      - focus-metavariable: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^["'](TLSv1|TLSv1\.1|SSLv3)["']$
+    metadata: {qsentinel: {algorithm: Legacy TLS, usage: unknown}}
+  - id: java-tls-context
+    languages: [java]
+    severity: INFO
+    message: TLS context
+    pattern-either:
+      - pattern: SSLContext.getInstance(...)
+      - pattern: javax.net.ssl.SSLContext.getInstance(...)
+    metadata: {qsentinel: {algorithm: TLS key exchange, usage: key_exchange, protocol: TLS}}
+  - id: java-tls-legacy
+    languages: [java]
+    severity: INFO
+    message: Legacy TLS
+    patterns:
+      - pattern-either:
+          - pattern: SSLContext.getInstance("$P", ...)
+          - pattern: javax.net.ssl.SSLContext.getInstance("$P", ...)
+      - metavariable-regex: {metavariable: $P, regex: ^(TLSv1|TLSv1\.1|SSLv3)$}
+    metadata: {qsentinel: {algorithm: Legacy TLS, usage: unknown}}

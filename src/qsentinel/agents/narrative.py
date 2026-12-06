@@ -33,4 +33,6 @@ def draft_summary(facts: dict, llm: LLM | None, log: AgentLog) -> tuple[str, boo
         f"{p.get('critical', 0)} finding(s) are critical priority and {p.get('high', 0)} high. "
         f"{facts['needs_review']} finding(s) need manual review and {facts['coverage_gaps']} target(s) "
         f"could not be scanned; see coverage before relying on the readiness score."
+        + (f" {n} TLS setup(s) found in code are listed to confirm at run time; they are not scored."
+           if (n := facts.get("tls_set_up_in_code_to_confirm")) else "")
     ), False

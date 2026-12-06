@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePath
 
 from .. import __version__
-from ..models import CryptoAsset, Exposure, Occurrence, Usage
+from ..models import CryptoAsset, Exposure, FindingKind, Occurrence, Usage
 
 _PRIMITIVE = {
     Usage.KEY_EXCHANGE: "key-agree",
@@ -51,7 +51,7 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
             "evidence": {"occurrences": [_occurrence(o) for o in a.occurrences]
                          or [{"location": loc} for loc in a.locations]},
-            "properties": [
+            "properties": [p for p in [
                 {"name": "qsentinel:system", "value": a.system},
                 {"name": "qsentinel:exposure", "value": a.exposure.value},
                 {"name": "qsentinel:priority", "value": a.priority.value},
@@ -62,7 +62,9 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
                 {"name": "qsentinel:origin", "value": a.origin.value},
                 {"name": "qsentinel:fix_route", "value": a.fix_route.value},
                 {"name": "qsentinel:non_production", "value": str(a.non_production).lower()},
-            ],
+                *([{"name": "qsentinel:role", "value": a.role}] if a.role else []),
+            # TLS set up in code is confirmed by a scan or an SBOM: it has no priority and no fix to route.
+            ] if a.kind is not FindingKind.RUNTIME or p["name"] not in ("qsentinel:priority", "qsentinel:fix_route")],
         })
     return {
         "bomFormat": "CycloneDX",
