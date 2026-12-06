@@ -88,7 +88,7 @@ class AgentLog:
             entry["refs"] = refs  # the findings the call was about, by id
         if cached:
             entry["cached"] = True  # reused from an earlier run, not a new model call
-        with self.path.open("a") as f:
+        with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
 
 
@@ -221,14 +221,14 @@ def cached_complete(llm: LLM, log: AgentLog, agent: str, system: str, prompt: st
     key = hashlib.sha256(json.dumps([agent, llm.model, kb_version, system, prompt]).encode()).hexdigest()
     path = log.path.parent / "agent_cache" / f"{key}.json"
     if not os.environ.get(NO_CACHE_ENV) and path.exists():
-        output = json.loads(path.read_text())["output"]
+        output = json.loads(path.read_text(encoding="utf-8"))["output"]
         log.record(agent, llm.model, prompt, output, cached=True, refs=refs)
         return output
     output = llm.complete(system, prompt)
     log.record(agent, llm.model, prompt, output, refs=refs)
     if usable(output):
         path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"agent": agent, "model": llm.model, "kb_version": kb_version, "output": output}))
+        path.write_text(json.dumps({"agent": agent, "model": llm.model, "kb_version": kb_version, "output": output}), encoding="utf-8")
     return output
 
 

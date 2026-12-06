@@ -52,7 +52,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import PurePath
 
 FILE_MARKER_LINES = 10
 REASON_LIMIT = 160  # the reason is copied into the report; keep it a sentence, not a paragraph
@@ -127,7 +127,7 @@ _NAMED = {"sshd_config": _HASH, "ssh_config": _HASH, "Dockerfile": _SHELL, "Cadd
           "haproxy.cfg": _INI, "openssl.cnf": _INI}
 
 
-def syntax_for(path: Path) -> Syntax | None:
+def syntax_for(path: PurePath) -> Syntax | None:
     """The comment syntax of a file, or None where it has none this module knows (JSON, PEM)."""
     if path.name in _NAMED:
         return _NAMED[path.name]
@@ -374,7 +374,7 @@ class Markers:
         return self.reasons.get(line) or self.file_reason
 
 
-def read(path: Path, text: str) -> tuple[list[Line], Markers]:
+def read(path: PurePath, text: str) -> tuple[list[Line], Markers]:
     lines = split_lines(text, syntax_for(path))
     return lines, Markers.parse(lines)
 
@@ -387,7 +387,7 @@ class Tally:
     suppressed: int = 0
     problems: list[str] = field(default_factory=list)  # "file:line: why the marker is not honoured"
 
-    def add_problems(self, relative: Path, markers: Markers, at: Callable[[int], object] = str) -> None:
+    def add_problems(self, relative: PurePath, markers: Markers, at: Callable[[int], object] = str) -> None:
         """``at`` gives a line's location: a notebook's lines are numbered within its code cells."""
         self.problems += [f"{relative}:{at(n)}: {why}" for n, why in markers.problems]
 

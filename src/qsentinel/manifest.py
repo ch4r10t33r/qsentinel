@@ -85,4 +85,4 @@ class Manifest(BaseModel):
 
 
 def load_manifest(path: Path) -> Manifest:
-    return Manifest.model_validate(yaml.safe_load(Path(path).read_text()))
+    return Manifest.model_validate(yaml.safe_load(Path(path).read_text(encoding="utf-8")))

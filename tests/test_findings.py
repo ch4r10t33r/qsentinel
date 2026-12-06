@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from datetime import UTC
 from pathlib import Path
 
@@ -336,7 +337,7 @@ def test_cbom_occurrences_carry_file_and_line(tmp_path):
     _, _, out = code_run(tmp_path, {"jwt.py": 'x = 1\nalg = "ES256"\n'})
     component = next(c for c in json.loads((out / "cbom.json").read_text())["components"] if c["name"] == "ECDSA")
     occurrence = component["evidence"]["occurrences"][0]
-    assert occurrence["location"].endswith("/jwt.py") and occurrence["line"] == 2
+    assert occurrence["location"].endswith(f"{os.sep}jwt.py") and occurrence["line"] == 2
 
 
 # --- More ways code names its cryptography ---
@@ -610,7 +611,7 @@ def test_a_notebook_finding_keeps_a_real_file_and_line_in_the_cbom(tmp_path):
     _, _, out = code_run(tmp_path, {"analysis.ipynb": text})
     component = next(c for c in json.loads((out / "cbom.json").read_text())["components"] if c["name"] == "SHA-1")
     occurrence = component["evidence"]["occurrences"][0]
-    assert occurrence["location"].endswith("/analysis.ipynb")
+    assert occurrence["location"].endswith(f"{os.sep}analysis.ipynb")
     assert occurrence["line"] == file_line(text, "hashlib.sha1")
 
 

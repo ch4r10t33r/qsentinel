@@ -67,7 +67,7 @@ class CodeAnalystCollector(Collector):
         for path in files:
             # What source_code reads: a component's <script> blocks, a notebook's code cells (never its outputs).
             try:
-                text, places = readable(path, path.read_text(errors="ignore"))
+                text, places = readable(path, path.read_text(encoding="utf-8", errors="ignore"))
             except NotRead:
                 not_read += 1
                 continue
@@ -78,7 +78,7 @@ class CodeAnalystCollector(Collector):
                 too_big += 1
                 continue
             lines = text.splitlines()
-            rel = path.relative_to(root)
+            rel = path.relative_to(root).as_posix()
             numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines, 1))
             prompt = f"File: {rel}\n{numbered}"
             if context := cross_file_context(path, text, files, root):
@@ -145,7 +145,7 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
         if not (other.name in text if config else other.stem in imported):
             continue
         try:
-            lines = readable(other, other.read_text(errors="ignore"))[0].splitlines()
+            lines = readable(other, other.read_text(encoding="utf-8", errors="ignore"))[0].splitlines()
         except NotRead:
             continue
         if config:
@@ -155,7 +155,7 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
                       if (m := DEFINITION.match(line)) and m.group(1) in used and len(m.group(1)) > 2]
         if not picked:
             continue
-        block = f"--- {other.relative_to(root)}\n" + "\n".join(f"{n}: {_withhold(line)}" for n, line in picked)
+        block = f"--- {other.relative_to(root).as_posix()}\n" + "\n".join(f"{n}: {_withhold(line)}" for n, line in picked)
         parts.append(block[:budget])
         budget -= len(parts[-1])
     return "\n".join(parts)

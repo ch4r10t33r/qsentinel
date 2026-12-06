@@ -141,13 +141,13 @@ EXPOSURES = ("external", "internal")
 
 
 def load_coverage_areas() -> list[CoverageArea]:
-    text = resources.files(__package__).joinpath("coverage_areas.yaml").read_text()
+    text = resources.files(__package__).joinpath("coverage_areas.yaml").read_text(encoding="utf-8")
     return [CoverageArea(**a) for a in yaml.safe_load(text)["areas"]]
 
 
 def load_rubric(profile: Profile | None = None) -> Rubric:
     """The rubric, with any thresholds or level wording the profile overrides."""
-    rubric = Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text()))
+    rubric = Rubric.model_validate(yaml.safe_load(resources.files(__package__).joinpath("rubric.yaml").read_text(encoding="utf-8")))
     if profile is None:
         return rubric
     dimensions = {d.id: d for d in rubric.dimensions}
@@ -217,7 +217,7 @@ def _package_key(ecosystem: str, name: str) -> str:
 
 
 def load_libraries() -> Libraries:
-    data = yaml.safe_load(resources.files(__package__).joinpath("libraries.yaml").read_text())
+    data = yaml.safe_load(resources.files(__package__).joinpath("libraries.yaml").read_text(encoding="utf-8"))
     return Libraries(data["version"], [Library.model_validate(lib) for lib in data["libraries"]])
 
 
@@ -238,7 +238,7 @@ def known_name(raw: object) -> str | None:
 
 
 def load_kb() -> KnowledgeBase:
-    data = yaml.safe_load(resources.files(__package__).joinpath("algorithms.yaml").read_text())
+    data = yaml.safe_load(resources.files(__package__).joinpath("algorithms.yaml").read_text(encoding="utf-8"))
     return KnowledgeBase(
         data["version"], [Algorithm(**a) for a in data["algorithms"]], as_of=data.get("as_of", ""),
         nsa_basis=data.get("nsa_basis", ""), containment=data.get("containment", []),
@@ -248,7 +248,7 @@ def load_kb() -> KnowledgeBase:
 def load_profile(name: str) -> Profile:
     """Load a built-in profile by name, or a client-specific one by YAML path."""
     if name.endswith((".yaml", ".yml")):
-        text = Path(name).read_text()
+        text = Path(name).read_text(encoding="utf-8")
     else:
-        text = resources.files(__package__).joinpath("profiles", f"{name}.yaml").read_text()
+        text = resources.files(__package__).joinpath("profiles", f"{name}.yaml").read_text(encoding="utf-8")
     return Profile.model_validate(yaml.safe_load(text))

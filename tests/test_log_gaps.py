@@ -131,7 +131,7 @@ def test_sensor_rotates_and_expires_its_logs(tmp_path):
     (tmp_path / "ssl.2026-12-01-00-00-00.log").write_text("{}\n")  # rotated, but inside retention
     subprocess.run(["sh", str(SENSOR / "expire-logs.sh"), str(tmp_path)], check=True,
                    env={**os.environ, "RETENTION_DAYS": "30"}, capture_output=True)
-    left = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
+    left = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file())
     assert left == [".state/seen.log", "ssl.2026-12-01-00-00-00.log", "ssl.log"]
 
 

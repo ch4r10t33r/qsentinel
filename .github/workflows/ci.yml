@@ -35,6 +35,24 @@ jobs:
           uv run qsentinel run examples/engagement.yaml -o runs/ci
           head -1 runs/ci/report.md | grep -q DRAFT
 
+  python-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - name: Install Semgrep for the semgrep collector tests
+        run: uv tool install semgrep==1.188.0  # Windows support is Semgrep's newest; the step fails if it will not install
+      - name: Test
+        run: uv run pytest -q -rs  # -rs lists every skipped test and why
+      - name: Example engagement runs end to end
+        shell: bash
+        run: |
+          uv run qsentinel run examples/engagement.yaml -o runs/ci
+          head -1 runs/ci/report.md | grep -q DRAFT
+
   helm:
     runs-on: ubuntu-latest
     steps:

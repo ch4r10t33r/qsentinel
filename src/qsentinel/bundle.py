@@ -171,7 +171,7 @@ def unpack(src: Path, out: Path, key: str | None = None) -> list[str]:
     out.mkdir(parents=True, exist_ok=True)
     for name, data in contents.items():
         (out / name).write_bytes(data)
-    (out / INDEX).write_text(json.dumps(envelope, indent=2))
+    (out / INDEX).write_text(json.dumps(envelope, indent=2), encoding="utf-8")
     return sorted([*contents, INDEX])
 
 
@@ -184,7 +184,7 @@ def transcripts(out: Path) -> str | None:
     """
     out = Path(out)
     if (out / INDEX).exists():
-        index = json.loads((out / INDEX).read_text())["index"]
+        index = json.loads((out / INDEX).read_text(encoding="utf-8"))["index"]
         return index.get("agent_log") or ("full" if AGENT_LOG in index["files"] else None)
     if not (out / AGENT_LOG).exists():
         return None

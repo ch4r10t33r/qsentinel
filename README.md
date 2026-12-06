@@ -1023,7 +1023,7 @@ uv run mypy
 uv run pytest -q
 ```
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, lints and renders the Helm
+CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
 chart, and builds the container image.
 
 **Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,

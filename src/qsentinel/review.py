@@ -15,7 +15,7 @@ DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
 
 def load_proposals(out: Path) -> list[dict]:
     path = Path(out) / "proposals.json"
-    return json.loads(path.read_text()) if path.exists() else []
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
 
 
 def approved_proposals(out: Path) -> list[dict]:
@@ -29,7 +29,7 @@ def pending(out: Path) -> tuple[list[dict], list[dict]]:
     decided = DecisionStore(out).latest("target")
     targets = [p for p in load_proposals(out) if p["id"] not in decided]
     inventory = Path(out) / "inventory.json"
-    findings = [a for a in json.loads(inventory.read_text()) if a.get("awaiting_review")] if inventory.exists() else []
+    findings = [a for a in json.loads(inventory.read_text(encoding="utf-8")) if a.get("awaiting_review")] if inventory.exists() else []
     return targets, findings
 
 
@@ -43,7 +43,7 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
             )
         return DecisionStore(out).add("target", subject_id, approved, by, reason)
     inventory = Path(out) / "inventory.json"
-    found = [a for a in json.loads(inventory.read_text()) if a["id"] == subject_id] if inventory.exists() else []
+    found = [a for a in json.loads(inventory.read_text(encoding="utf-8")) if a["id"] == subject_id] if inventory.exists() else []
     if found:
         # A rejection covers the files the finding is seen in now, like an acceptance: if it is later seen
         # anywhere else, the rejection lapses and the finding waits for a new ruling.
@@ -65,7 +65,7 @@ def accept(out: Path, finding_id: str, by: str, reason: str) -> Decision:
     if not reason.strip():
         raise ValueError("accepting a risk needs a reason: say why it is acceptable")
     inventory = Path(out) / "inventory.json"
-    found = [a for a in json.loads(inventory.read_text()) if a["id"] == finding_id] if inventory.exists() else []
+    found = [a for a in json.loads(inventory.read_text(encoding="utf-8")) if a["id"] == finding_id] if inventory.exists() else []
     if not found:
         raise ValueError(f"no finding with id {finding_id}; only a finding can be accepted")
     finding = CryptoAsset(**found[0])
@@ -102,7 +102,7 @@ def uncovered(out: Path) -> list[str]:
     run = Path(out) / "run.json"
     if not run.exists():
         return []
-    return [a["id"] for a in json.loads(run.read_text()).get("areas", []) if a["status"] == "not_covered"]
+    return [a["id"] for a in json.loads(run.read_text(encoding="utf-8")).get("areas", []) if a["status"] == "not_covered"]
 
 
 def cover(out: Path, area_id: str, by: str, reason: str) -> Decision:
@@ -125,7 +125,7 @@ def signoff(out: Path, by: str) -> None:
     the issued report must be the one that shows it.
     """
     out = Path(out)
-    run = json.loads((out / "run.json").read_text())
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     if waiting := run["pending_reviews"]:
         raise ValueError(f"{waiting} finding(s) still await review; resolve them and re-run assess first")
     unscored = [f"{r['id']} ({r['name']})" for r in run["rubric"] if r["scored_by"] == "reviewer" and r["level"] is None]
@@ -133,6 +133,6 @@ def signoff(out: Path, by: str) -> None:
         raise ValueError(f"rubric activities not rated: {', '.join(unscored)}. Rate each with `qsentinel rate` "
                          "and re-run assess first")
     report = out / "report.md"
-    _, body = report.read_text().split("\n", 1)
+    _, body = report.read_text(encoding="utf-8").split("\n", 1)
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by)
-    report.write_text(f"{ISSUED} Signed off by {by} on {decision.at[:10]}.\n{body}")
+    report.write_text(f"{ISSUED} Signed off by {by} on {decision.at[:10]}.\n{body}", encoding="utf-8")

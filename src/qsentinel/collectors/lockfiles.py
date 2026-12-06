@@ -56,7 +56,7 @@ def _package_json_direct(path: Path) -> tuple[set[str], set[str]]:
     if not manifest.is_file():
         return set(), set()
     try:
-        data = json.loads(manifest.read_text())
+        data = json.loads(manifest.read_text(encoding="utf-8"))
     except ValueError:
         return set(), set()
     runtime = set(data.get("dependencies") or {}) | set(data.get("optionalDependencies") or {}) \
@@ -225,7 +225,7 @@ def bun_lockb(path: Path, text: str) -> list[Package]:
                          "`bun install --save-text-lockfile --lockfile-only` in the repository to write bun.lock")
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(path, Path(tmp) / "bun.lockb")
-        done = subprocess.run([bun, "./bun.lockb"], cwd=tmp, capture_output=True, text=True, timeout=120,
+        done = subprocess.run([bun, "./bun.lockb"], cwd=tmp, capture_output=True, text=True, encoding="utf-8", timeout=120,
                               env={"PATH": os.environ.get("PATH", ""), "HOME": tmp, "NO_COLOR": "1"})
     if done.returncode != 0 or "yarn lockfile" not in done.stdout:
         raise Unreadable(f"`bun ./bun.lockb` failed: {(done.stderr or done.stdout).strip()[:200]}")
@@ -274,7 +274,7 @@ def _pyproject_direct(path: Path) -> set[str]:
     manifest = path.parent / "pyproject.toml"
     if not manifest.is_file():
         return set()
-    data = tomllib.loads(manifest.read_text())
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     specs = list((data.get("project") or {}).get("dependencies") or [])
     for extra in ((data.get("project") or {}).get("optional-dependencies") or {}).values():
         specs += extra
@@ -355,7 +355,7 @@ def cargo_lock(path: Path, text: str) -> list[Package]:
     direct: set[str] = set()
     manifest = path.parent / "Cargo.toml"
     if manifest.is_file():
-        data = tomllib.loads(manifest.read_text())
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         for section in ("dependencies", "dev-dependencies", "build-dependencies"):
             direct |= set(data.get(section) or {})
         direct |= set(((data.get("workspace") or {}).get("dependencies")) or {})

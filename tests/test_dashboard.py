@@ -131,13 +131,15 @@ def test_client_supplied_text_is_escaped(tmp_path):
     manifest = out / "manifest.yaml"
     manifest.write_text(yaml.safe_dump(yaml.safe_load(manifest.read_text()) | {"client_id": HOSTILE}))
     _rerun(out)
-    (repo / "x<b>.py").write_text("import hashlib\n\ndef h(p):\n    return hashlib.sha1(p)\n")
+    # A file name is client text too; Windows allows no < or > in one, so there it carries & and ' instead.
+    name = "x&b'.py" if os.name == "nt" else "x<b>.py"
+    (repo / name).write_text("import hashlib\n\ndef h(p):\n    return hashlib.sha1(p)\n")
     _rerun(out)
     assert json.loads((out / "run.json").read_text())["client_id"] == HOSTILE
 
     html = dashboard.render(out)
-    assert HOSTILE not in html and "<img" not in html and "x<b>.py" not in html
-    assert escape(HOSTILE) in html and "x&lt;b&gt;.py" in _change_section(html)
+    assert HOSTILE not in html and "<img" not in html and name not in html
+    assert escape(HOSTILE) in html and escape(name) in _change_section(html)
 
 
 def test_an_unsigned_report_is_marked_draft_and_a_signed_one_issued(tmp_path):

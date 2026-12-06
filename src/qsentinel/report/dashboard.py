@@ -178,7 +178,7 @@ def _issued(out: Path, latest_generated: str) -> str | None:
     if not first.startswith(ISSUED):  # an assessment in the signed-off one's second rewrites it as a DRAFT
         return None
     decision = DecisionStore(out).latest("report").get(hashlib.sha256(body.encode()).hexdigest())
-    generated = json.loads(run_file.read_text())["generated"]
+    generated = json.loads(run_file.read_text(encoding="utf-8"))["generated"]
     if decision is None or not decision.approved or f"Generated {generated} " not in body \
             or generated < latest_generated:
         return None

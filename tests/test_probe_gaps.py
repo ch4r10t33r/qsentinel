@@ -1,6 +1,7 @@
 """Probes that look past the server's first answer: every TLS group it accepts, and SSH host-key sizes."""
 
 import base64
+import contextlib
 import shutil
 import socket
 import struct
@@ -29,8 +30,14 @@ def serve(handle, connections: int) -> int:
         with listener:
             for _ in range(connections):
                 conn, _ = listener.accept()
-                with conn:
+                with conn, contextlib.suppress(OSError):
                     handle(conn)
+                    # Then read what the client sent until it closes: closing with it unread is a reset, and
+                    # on Windows a reset discards what the client has not read yet.
+                    conn.shutdown(socket.SHUT_WR)
+                    conn.settimeout(2)
+                    while conn.recv(4096):
+                        pass
 
     threading.Thread(target=loop, daemon=True).start()
     return listener.getsockname()[1]

@@ -68,7 +68,7 @@ def runs(out: Path) -> list[Path]:
 
 def _read(snapshot_dir: Path, name: str):
     try:
-        return json.loads((snapshot_dir / name).read_text())
+        return json.loads((snapshot_dir / name).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read {snapshot_dir / name} ({exc}); repair or remove {snapshot_dir}") from exc
 
@@ -95,9 +95,9 @@ def baseline(out: Path, run: dict, inventory: str, coverage: str) -> Path | None
 def snapshot(out: Path) -> Path | None:
     """Copy the current assessment into history. Returns None when it matches the latest snapshot."""
     out = Path(out)
-    run = json.loads((out / "run.json").read_text())
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     found = runs(out)
-    if found and _same(found[-1], run, (out / "inventory.json").read_text(), (out / "coverage.json").read_text()):
+    if found and _same(found[-1], run, (out / "inventory.json").read_text(encoding="utf-8"), (out / "coverage.json").read_text(encoding="utf-8")):
         return None
     base = _run_id(run["generated"])
     dest, n = out / HISTORY / base, 1

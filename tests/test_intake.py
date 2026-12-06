@@ -211,6 +211,26 @@ def test_connections_beyond_the_cap_are_turned_away_while_the_server_stays_up(tm
         httpd.shutdown()
 
 
+def test_a_sender_turned_away_sees_the_503_even_if_its_request_arrives_after_it(tmp_path):
+    """`ship` retries only on a 503. Closed with the request still to arrive, the connection is reset, and
+    a reset can discard the 503 before the sender reads it (always, on Windows): the sender would give up."""
+    httpd, _, base = _start(tmp_path, timeout=2, max_connections=1)
+    port = int(base.rsplit(":", 1)[1])
+    try:
+        with socket.create_connection(("127.0.0.1", port)), \
+                socket.create_connection(("127.0.0.1", port), timeout=5) as late:
+            time.sleep(0.3)  # the 503 is sent before any of the request arrives
+            with contextlib.suppress(OSError):
+                late.sendall(b"PUT /test/b.tar.gz HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
+            time.sleep(0.3)  # the request reaches the server before the sender reads
+            reply = b""
+            while chunk := late.recv(4096):
+                reply += chunk
+            assert reply.split()[1] == b"503"
+    finally:
+        httpd.shutdown()
+
+
 def test_a_sender_reconnecting_from_one_address_cannot_starve_another(tmp_path):
     """No authentication is needed to open a connection, so without a per-address share 20 senders
     reconnecting as fast as they are cut held all 16 slots and no collector could deliver."""
@@ -374,6 +394,8 @@ def test_a_failure_halfway_through_leaves_the_previous_delivery_whole(tmp_path, 
     assert len(list((engagement / "inbox").iterdir())) == 1 and not list(engagement.glob(".incoming-*"))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fault is made with chmod, which cannot make a directory "
+                                            "read-only on Windows")
 def test_the_intakes_own_faults_are_not_reported_as_the_clients(tmp_path, collected, server):
     root, base, _ = server
     root.mkdir()

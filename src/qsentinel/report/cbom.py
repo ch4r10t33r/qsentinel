@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from pathlib import PurePath
+from pathlib import PurePosixPath, PureWindowsPath
 
 from .. import __version__
 from ..collectors import guess_location_kind
@@ -27,9 +27,12 @@ def location_root(target: str, is_file: bool | None = None) -> str:
     """The folder a target's file:line locations are relative to: a file target's (a Socket export's locations
     sit beside it), or the target itself. ``is_file`` is recorded at collect time (``Coverage.target_is_file``),
     since the assessment may run where the target does not exist; a run from before that guesses by suffix."""
+    # In the target's own form, whatever platform assesses it: a Windows path keeps its backslashes, and a
+    # POSIX path does not gain any.
+    path = PureWindowsPath(target) if "\\" in target else PurePosixPath(target)
     if is_file is None:
-        is_file = PurePath(target).suffix in EXPORTS
-    return str(PurePath(target).parent) if is_file else target.rstrip("/")
+        is_file = path.suffix in EXPORTS
+    return str(path.parent) if is_file else target.rstrip("/\\")
 
 
 def _host(text: str) -> str | None:
@@ -65,7 +68,9 @@ def _occurrence(o: Occurrence, protocol: str | None, files: dict[str, bool]) -> 
     if kind is LocationKind.FILE:
         path, _, line = o.location.partition(" ")[0].rpartition(":")
         if path and line.isdigit():
-            return {"location": f"{location_root(o.target, files.get(o.target))}/{path}", "line": int(line),
+            root = location_root(o.target, files.get(o.target))
+            sep = "\\" if "\\" in root else "/"  # locations are recorded with /; joined as the target is written
+            return {"location": f"{root}{sep}{path.replace('/', sep)}", "line": int(line),
                     "additionalContext": o.evidence}
     elif kind is LocationKind.NETWORK and (endpoint := _endpoint(o.location, protocol)):
         where, what = endpoint

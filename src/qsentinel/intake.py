@@ -116,7 +116,7 @@ class CorruptState(Exception):
 
 def load_keys(path: Path) -> dict[str, str]:
     """YAML mapping of client_id to that client's bundle key. Keep the file readable by the intake only."""
-    keys = yaml.safe_load(Path(path).read_text()) or {}
+    keys = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     if not isinstance(keys, dict) or not all(isinstance(v, str) and v for v in keys.values()):
         raise ValueError(f"{path} must map each client_id to a non-empty key")
     bad = [k for k in keys if not re.fullmatch(_CLIENT, str(k))]
@@ -145,7 +145,7 @@ def _last_accepted(state: Path) -> tuple[datetime, str] | None:
     if not state.exists():
         return None
     try:
-        record = json.loads(state.read_text())
+        record = json.loads(state.read_text(encoding="utf-8"))
         return datetime.fromisoformat(record["created"]), str(record.get("sha256", ""))
     except (ValueError, KeyError, TypeError) as exc:
         raise CorruptState(f"{state} cannot be read ({exc}): fix or delete it") from None
@@ -195,13 +195,13 @@ def receive(root: Path, keys: dict[str, str], client: str, name: str, upload: Bi
         try:
             for member, data in contents.items():
                 (staging / _STORED_AS[member]).write_bytes(data)
-            (staging / bundle.INDEX).write_text(json.dumps(envelope, indent=2))
+            (staging / bundle.INDEX).write_text(json.dumps(envelope, indent=2), encoding="utf-8")
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
             kept = f"{stamp}-{uuid.uuid4().hex[:8]}-{name}"
             upload.seek(0)
             with open(staging / kept, "wb") as copy:
                 shutil.copyfileobj(upload, copy)
-            (staging / STATE).write_text(json.dumps({"created": created.isoformat(), "sha256": digest}))
+            (staging / STATE).write_text(json.dumps({"created": created.isoformat(), "sha256": digest}), encoding="utf-8")
             (engagement / "inbox").mkdir(exist_ok=True)
             for stored in _STORED_AS.values():
                 if (staging / stored).exists():
@@ -327,6 +327,7 @@ class Server(ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         self.context, self.handshake_timeout, self.deadline = context, timeout, deadline
         self.slots = threading.BoundedSemaphore(max_connections)
+        self.refusing = threading.BoundedSemaphore(max_connections)  # 503s being sent, each for up to DRAIN
         self.max_per_address, self.per_address, self.per_address_lock = max_per_address, Counter[str](), threading.Lock()
         super().__init__(address, handler)
 
@@ -349,21 +350,34 @@ class Server(ThreadingHTTPServer):
 
     def process_request(self, request, client_address) -> None:
         if not self._take(client_address[0]):
-            with contextlib.suppress(OSError):
-                if self.context is None:  # TLS cannot be answered without a handshake here
-                    request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nRetry-After: 5\r\n"
-                                    b"Content-Length: 0\r\n\r\n")
-                    request.shutdown(socket.SHUT_WR)
-                    request.setblocking(False)
-                    while request.recv(64 * 1024):  # only what has already arrived: never wait here
-                        pass
-            self.shutdown_request(request)
+            # TLS cannot be answered without a handshake here. The 503 is sent from a thread of its own,
+            # never this accept loop, and if too many are being sent already the connection is just closed.
+            if self.context is None and self.refusing.acquire(blocking=False):
+                threading.Thread(target=self._turn_away, args=(request,), daemon=True).start()
+            else:
+                self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except Exception:
             self._give_back(client_address[0])
             raise
+
+    def _turn_away(self, request) -> None:
+        """Answer 503, then discard the request for up to DRAIN seconds. Closing with it unread resets the
+        connection, and on Windows a reset discards the 503 before the client has read it."""
+        try:
+            with contextlib.suppress(OSError):
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\n\r\n")
+                request.shutdown(socket.SHUT_WR)
+                stop = time.monotonic() + DRAIN
+                while (left := stop - time.monotonic()) > 0:
+                    request.settimeout(left)
+                    if not request.recv(64 * 1024):
+                        break
+        finally:
+            self.shutdown_request(request)
+            self.refusing.release()
 
     def process_request_thread(self, request, client_address) -> None:
         try:

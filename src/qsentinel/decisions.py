@@ -103,7 +103,7 @@ class DecisionStore:
             at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
         )
         unset = {name for name in ("verdict", "files") if getattr(decision, name) is None}  # older lines' shape
-        with self.path.open("a") as f:
+        with self.path.open("a", encoding="utf-8") as f:
             f.write(decision.model_dump_json(exclude=unset) + "\n")
         return decision
 
@@ -112,7 +112,7 @@ class DecisionStore:
         if not self.path.exists():
             return {}
         decisions = []
-        for n, line in enumerate(self.path.read_text().splitlines(), 1):
+        for n, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
             if not line:
                 continue
             try:

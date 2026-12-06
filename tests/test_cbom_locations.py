@@ -78,7 +78,7 @@ def test_a_real_file_position_at_line_443_stays_a_file_and_line(tmp_path):
     (root / "app.py").write_text("x = 1\n" * 442 + 'alg = "ES256"\n')
     _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])], scope_paths=[root])
     [o] = occurrences(out, "ECDSA")
-    assert o["location"] == f"{root}/app.py" and o["line"] == 443
+    assert o["location"] == str(root / "app.py") and o["line"] == 443
 
 
 def forget_kinds(out):
@@ -106,7 +106,7 @@ def test_an_old_run_still_renders_endpoints_without_a_line_and_files_with_one(tm
     assert [o["location"] for o in occurrences(out, "ECDH")] == ["tls://api.example.com:443"]
     assert "line" not in occurrences(out, "ECDH")[0]
     [o] = occurrences(code, "ECDSA")
-    assert o["location"] == f"{root}/app.py" and o["line"] == 443
+    assert o["location"] == str(root / "app.py") and o["line"] == 443
 
 
 def test_with_no_kind_and_no_collector_to_ask_only_the_target_is_read_never_the_location():

@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -122,7 +122,7 @@ def _substitute(node, old: str, new: str):
 
 def expanded_rules() -> dict:
     """The rules, plus one copy per listed key size of each rule that has `sizes` (see the rules file)."""
-    rules = yaml.safe_load(RULES.read_text())["rules"]
+    rules = yaml.safe_load(RULES.read_text(encoding="utf-8"))["rules"]
     out = []
     for rule in rules:
         sizes = rule["metadata"]["qsentinel"].pop("sizes", [])
@@ -168,14 +168,14 @@ class SemgrepCode(Collector):
         os.close(handle)
         rules = Path(name)
         try:
-            rules.write_text(yaml.safe_dump(expanded_rules()))
+            rules.write_text(yaml.safe_dump(expanded_rules()), encoding="utf-8")
             # source_code's size limit, stated so the files over it can be counted below.
             command = [binary, "scan", "--config", str(rules), "--json", "--metrics=off", "--disable-version-check",
                        "--quiet", "--no-git-ignore", "--x-ignore-semgrepignore-files",
                        "--max-target-bytes", str(MAX_BYTES)]
             for name in sorted(SKIP_DIRS) + list(options.get("exclude", [])):
                 command += ["--exclude", str(name)]
-            done = subprocess.run([*command, str(root)], capture_output=True, text=True,
+            done = subprocess.run([*command, str(root)], capture_output=True, text=True, encoding="utf-8",
                                   timeout=options.get("timeout", 1800))
         finally:
             rules.unlink()
@@ -202,13 +202,13 @@ class SemgrepCode(Collector):
         sized = {(r["path"], r["start"]["offset"], r["end"]["offset"], _meta(r)["variant_of"])
                  for r in results if "variant_of" in _meta(r)}
         out, not_for_security = [], 0
-        marked: dict[Path, markers.Markers] = {}
+        marked: dict[PurePosixPath, markers.Markers] = {}
         tally = markers.Tally()
 
-        def marks(r: dict) -> tuple[Path, markers.Markers]:
-            relative = Path(r["path"]).resolve().relative_to(root.resolve())
+        def marks(r: dict) -> tuple[PurePosixPath, markers.Markers]:
+            relative = PurePosixPath(Path(r["path"]).resolve().relative_to(root.resolve()).as_posix())
             if relative not in marked:
-                _, marked[relative] = markers.read(relative, (root / relative).read_text(errors="ignore"))
+                _, marked[relative] = markers.read(relative, (root / relative).read_text(encoding="utf-8", errors="ignore"))
                 tally.add_problems(relative, marked[relative])
             return relative, marked[relative]
 

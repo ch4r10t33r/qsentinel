@@ -238,7 +238,7 @@ def _dispatch(args) -> None:
             raise ValueError(f"{args.file} already exists: pass --force to overwrite it")
         if not args.file.parent.is_dir():
             raise ValueError(f"no directory {args.file.parent} to write {args.file.name} into")
-        assets = [CryptoAsset(**a) for a in json.loads(inventory.read_text())]
+        assets = [CryptoAsset(**a) for a in json.loads(inventory.read_text(encoding="utf-8"))]
         if stale := backlog.unapplied(assets, DecisionStore(args.out).latest("finding")):
             raise ValueError(f"{len(stale)} finding ruling(s) are newer than the assessment ({', '.join(stale)}): "
                              f"run `qsentinel assess {args.out}` first so the backlog reflects them")
@@ -328,9 +328,49 @@ def _restart_under(config: Path) -> None:
     argv = [sys.executable, *sys.argv[1:]] if getattr(sys, "frozen", False) else \
         [sys.executable, "-P", "-m", "qsentinel", *sys.argv[1:]]
     sys.stdout.flush()
-    if os.name == "nt":  # Windows has no exec: the new process would outlive a parent that already returned
-        sys.exit(subprocess.call(argv, env=env))
+    if sys.platform == "win32":  # Windows has no exec: the new process would outlive a parent that already returned
+        sys.exit(_call_tied(argv, env))
     os.execve(sys.executable, argv, env)
+
+
+def _call_tied(argv: list[str], env: dict[str, str]) -> int:
+    """Run ``argv`` and wait for it, inside a Windows job object that kills it when this process ends,
+    however it ends. Stopping the parent (as a service manager or `terminate()` does) otherwise leaves
+    the restarted intake serving, with nothing left to stop it."""
+    if sys.platform != "win32":
+        raise OSError("job objects are Windows-only")
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = kernel32.CreateJobObjectW(None, None)
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    # 9: JobObjectExtendedLimitInformation. The job's only handle is this process's, closed when it ends.
+    if not job or not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    child = subprocess.Popen(argv, env=env)
+    handle = kernel32.OpenProcess(0x0101, False, child.pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    if not handle or not kernel32.AssignProcessToJobObject(job, handle):
+        child.kill()
+        raise ctypes.WinError(ctypes.get_last_error())
+    return child.wait()
 
 
 if __name__ == "__main__":
