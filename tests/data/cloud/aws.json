@@ -1,0 +1,370 @@
+[
+ {
+  "service": "kms",
+  "operation": "list_keys",
+  "params": {},
+  "response": {
+   "Keys": [
+    {
+     "KeyId": "k1",
+     "KeyArn": "arn:aws:kms:eu-west-1:111122223333:key/k1"
+    }
+   ],
+   "Truncated": true,
+   "NextMarker": "m1"
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "list_keys",
+  "params": {
+   "Marker": "m1"
+  },
+  "response": {
+   "Keys": [
+    {
+     "KeyId": "k2",
+     "KeyArn": "arn:aws:kms:eu-west-1:111122223333:key/k2"
+    },
+    {
+     "KeyId": "k3",
+     "KeyArn": "arn:aws:kms:eu-west-1:111122223333:key/k3"
+    },
+    {
+     "KeyId": "k4",
+     "KeyArn": "arn:aws:kms:eu-west-1:111122223333:key/k4"
+    },
+    {
+     "KeyId": "k5",
+     "KeyArn": "arn:aws:kms:eu-west-1:111122223333:key/k5"
+    }
+   ],
+   "Truncated": false
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "describe_key",
+  "params": {
+   "KeyId": "k1"
+  },
+  "response": {
+   "KeyMetadata": {
+    "AWSAccountId": "111122223333",
+    "KeyId": "k1",
+    "Arn": "arn:aws:kms:eu-west-1:111122223333:key/k1",
+    "Enabled": true,
+    "KeyUsage": "SIGN_VERIFY",
+    "KeyState": "Enabled",
+    "Origin": "AWS_KMS",
+    "KeyManager": "CUSTOMER",
+    "KeySpec": "RSA_2048",
+    "CustomerMasterKeySpec": "RSA_2048",
+    "MultiRegion": false
+   }
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "describe_key",
+  "params": {
+   "KeyId": "k2"
+  },
+  "response": {
+   "KeyMetadata": {
+    "AWSAccountId": "111122223333",
+    "KeyId": "k2",
+    "Arn": "arn:aws:kms:eu-west-1:111122223333:key/k2",
+    "Enabled": true,
+    "KeyUsage": "ENCRYPT_DECRYPT",
+    "KeyState": "Enabled",
+    "Origin": "AWS_KMS",
+    "KeyManager": "AWS",
+    "KeySpec": "SYMMETRIC_DEFAULT",
+    "CustomerMasterKeySpec": "SYMMETRIC_DEFAULT",
+    "MultiRegion": false
+   }
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "describe_key",
+  "params": {
+   "KeyId": "k3"
+  },
+  "response": {
+   "KeyMetadata": {
+    "AWSAccountId": "111122223333",
+    "KeyId": "k3",
+    "Arn": "arn:aws:kms:eu-west-1:111122223333:key/k3",
+    "Enabled": true,
+    "KeyUsage": "SIGN_VERIFY",
+    "KeyState": "Enabled",
+    "Origin": "AWS_KMS",
+    "KeyManager": "CUSTOMER",
+    "KeySpec": "ECC_NIST_P384",
+    "CustomerMasterKeySpec": "ECC_NIST_P384",
+    "MultiRegion": false
+   }
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "describe_key",
+  "params": {
+   "KeyId": "k4"
+  },
+  "response": {
+   "KeyMetadata": {
+    "AWSAccountId": "111122223333",
+    "KeyId": "k4",
+    "Arn": "arn:aws:kms:eu-west-1:111122223333:key/k4",
+    "Enabled": true,
+    "KeyUsage": "GENERATE_VERIFY_MAC",
+    "KeyState": "Enabled",
+    "Origin": "AWS_KMS",
+    "KeyManager": "CUSTOMER",
+    "KeySpec": "HMAC_256",
+    "CustomerMasterKeySpec": "HMAC_256",
+    "MultiRegion": false
+   }
+  }
+ },
+ {
+  "service": "kms",
+  "operation": "describe_key",
+  "params": {
+   "KeyId": "k5"
+  },
+  "response": {
+   "KeyMetadata": {
+    "AWSAccountId": "111122223333",
+    "KeyId": "k5",
+    "Arn": "arn:aws:kms:eu-west-1:111122223333:key/k5",
+    "Enabled": true,
+    "KeyUsage": "SIGN_VERIFY",
+    "KeyState": "Enabled",
+    "Origin": "AWS_KMS",
+    "KeyManager": "CUSTOMER",
+    "KeySpec": "ML_DSA_65",
+    "CustomerMasterKeySpec": "ML_DSA_65",
+    "MultiRegion": false
+   }
+  }
+ },
+ {
+  "service": "acm",
+  "operation": "list_certificates",
+  "params": {
+   "Includes": {
+    "keyTypes": [
+     "RSA_1024",
+     "RSA_2048",
+     "RSA_3072",
+     "RSA_4096",
+     "EC_prime256v1",
+     "EC_secp384r1",
+     "EC_secp521r1"
+    ]
+   }
+  },
+  "response": {
+   "CertificateSummaryList": [
+    {
+     "CertificateArn": "arn:aws:acm:eu-west-1:111122223333:certificate/c1",
+     "DomainName": "shop.example.com",
+     "KeyAlgorithm": "EC-prime256v1",
+     "Type": "AMAZON_ISSUED",
+     "Status": "ISSUED"
+    }
+   ]
+  }
+ },
+ {
+  "service": "acm",
+  "operation": "describe_certificate",
+  "params": {
+   "CertificateArn": "arn:aws:acm:eu-west-1:111122223333:certificate/c1"
+  },
+  "response": {
+   "Certificate": {
+    "CertificateArn": "arn:aws:acm:eu-west-1:111122223333:certificate/c1",
+    "DomainName": "shop.example.com",
+    "Status": "ISSUED",
+    "Type": "AMAZON_ISSUED",
+    "KeyAlgorithm": "EC_prime256v1",
+    "SignatureAlgorithm": "SHA256WITHRSA",
+    "InUseBy": []
+   }
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_load_balancers",
+  "params": {},
+  "response": {
+   "LoadBalancers": [
+    {
+     "LoadBalancerArn": "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/shop/1",
+     "LoadBalancerName": "shop",
+     "Type": "application"
+    }
+   ],
+   "NextMarker": "n1"
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_load_balancers",
+  "params": {
+   "Marker": "n1"
+  },
+  "response": {
+   "LoadBalancers": [
+    {
+     "LoadBalancerArn": "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/net/api/2",
+     "LoadBalancerName": "api",
+     "Type": "network"
+    }
+   ]
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_listeners",
+  "params": {
+   "LoadBalancerArn": "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/shop/1"
+  },
+  "response": {
+   "Listeners": [
+    {
+     "ListenerArn": "l1",
+     "Port": 443,
+     "Protocol": "HTTPS",
+     "SslPolicy": "ELBSecurityPolicy-2016-08",
+     "Certificates": [
+      {
+       "CertificateArn": "arn:aws:acm:eu-west-1:111122223333:certificate/c1"
+      }
+     ]
+    },
+    {
+     "ListenerArn": "l2",
+     "Port": 80,
+     "Protocol": "HTTP"
+    }
+   ]
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_listeners",
+  "params": {
+   "LoadBalancerArn": "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/net/api/2"
+  },
+  "response": {
+   "Listeners": [
+    {
+     "ListenerArn": "l3",
+     "Port": 443,
+     "Protocol": "TLS",
+     "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09",
+     "Certificates": [
+      {
+       "CertificateArn": "arn:aws:acm:eu-west-1:111122223333:certificate/c1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_ssl_policies",
+  "params": {
+   "Names": [
+    "ELBSecurityPolicy-2016-08"
+   ]
+  },
+  "response": {
+   "SslPolicies": [
+    {
+     "Name": "ELBSecurityPolicy-2016-08",
+     "SslProtocols": [
+      "TLSv1",
+      "TLSv1.1",
+      "TLSv1.2"
+     ],
+     "Ciphers": [
+      {
+       "Name": "ECDHE-ECDSA-AES128-GCM-SHA256",
+       "Priority": 1
+      },
+      {
+       "Name": "ECDHE-RSA-AES128-GCM-SHA256",
+       "Priority": 2
+      },
+      {
+       "Name": "ECDHE-RSA-AES256-SHA",
+       "Priority": 3
+      },
+      {
+       "Name": "AES128-GCM-SHA256",
+       "Priority": 4
+      },
+      {
+       "Name": "AES256-SHA",
+       "Priority": 5
+      }
+     ],
+     "SupportedLoadBalancerTypes": [
+      "application",
+      "network"
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "service": "elbv2",
+  "operation": "describe_ssl_policies",
+  "params": {
+   "Names": [
+    "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+   ]
+  },
+  "response": {
+   "SslPolicies": [
+    {
+     "Name": "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09",
+     "SslProtocols": [
+      "TLSv1.3",
+      "TLSv1.2"
+     ],
+     "Ciphers": [
+      {
+       "Name": "TLS_AES_128_GCM_SHA256",
+       "Priority": 1
+      },
+      {
+       "Name": "TLS_AES_256_GCM_SHA384",
+       "Priority": 2
+      },
+      {
+       "Name": "TLS_CHACHA20_POLY1305_SHA256",
+       "Priority": 3
+      },
+      {
+       "Name": "ECDHE-ECDSA-AES256-GCM-SHA384",
+       "Priority": 4
+      }
+     ],
+     "SupportedLoadBalancerTypes": [
+      "application",
+      "network"
+     ]
+    }
+   ]
+  }
+ }
+]

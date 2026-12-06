@@ -728,6 +728,9 @@ Each system:
 | `cloudtrail_kms` | Directory of AWS CloudTrail logs | Which KMS keys sign, encrypt or agree keys, with which algorithms | No |
 | `azure_activity_logs` | Directory of Azure Key Vault `AuditEvent` resource logs | The same for Key Vault keys: key type, size and curve, and how often each key signs or encrypts | No |
 | `gcp_audit_logs` | Directory of Google Cloud Audit Logs for Cloud KMS | The same for Cloud KMS keys, including post-quantum ones (ML-DSA, SLH-DSA, ML-KEM) | No |
+| `aws_inventory` | `aws:<region>`, listed under `scope.cloud` | Every KMS key (spec, size), ACM certificate, and ELBv2 HTTPS/TLS listener policy; read-only, boto3's default credentials (`pip install 'qsentinel[aws]'`) | Yes: AWS API calls |
+| `azure_inventory` | `azure:<subscription id>`, under `scope.cloud` | Key Vault keys and certificates, Application Gateway SSL policies; DefaultAzureCredential (`[azure]`) | Yes: Azure API calls |
+| `gcp_inventory` | `gcp:<project id>`, under `scope.cloud` | Cloud KMS key versions, Certificate Manager and Compute certificates, SSL policies and proxies left on the default policy; application default credentials (`[gcp]`) | Yes: Google API calls |
 
 ### Collector options
 

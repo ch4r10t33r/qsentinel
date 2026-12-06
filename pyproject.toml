@@ -19,6 +19,9 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["anthropic"]
+aws = ["boto3"]  # aws_inventory
+azure = ["azure-identity"]  # azure_inventory
+gcp = ["google-auth[requests]"]  # gcp_inventory
 
 [project.scripts]
 qsentinel = "qsentinel.cli:main"
