@@ -119,17 +119,56 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
     return coverage
 
 
+class _Replayed:
+    """Stands in for the model when a report is re-rendered: answers come only from the agent cache, as the
+    assessment stored them, and any question not asked then fails (so the re-rendered report differs)."""
+
+    def __init__(self, model: str):
+        self.model = model
+
+    def complete(self, system: str, prompt: str) -> str:
+        raise RuntimeError("not answered when the report was assessed")
+
+
+class _Unrecorded(AgentLog):
+    """The agent log, read for its cache but not added to: re-rendering asks nothing new."""
+
+    def record(self, *args: object, **kwargs: object) -> None:
+        pass
+
+
 def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, today: date | None = None,
            allow_llm: bool = True) -> Path:
     """``allow_llm=False`` ignores the manifest's ``llm`` block: the intake assesses manifests that
     arrived from the client network, and those must not decide how the operator's credentials are spent."""
+    _assess(Path(out), intel_dir, llm, today or date.today(), allow_llm, None)
+    return Path(out) / "report.md"
+
+
+def rerender(out: Path) -> str:
+    """The report the last assessment would write, computed again from the engagement's inputs as they are now:
+    the manifest, the observations, the verified decision log and the intel pack it used, at the same time and
+    date, with the model's answers reused from the agent cache. ``signoff`` compares it with ``report.md``."""
+    out = Path(out)
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    if "assessed_on" not in run:
+        raise ValueError("run.json does not say when the assessment was made (it predates re-rendering); re-run assess")
+    llm = _Replayed(run["llm_model"]) if run.get("llm_model") else None
+    intel_dir = Path(run["intel_dir"]) if run.get("intel_dir") else None
+    return _assess(out, intel_dir, llm, date.fromisoformat(run["assessed_on"]), False, run)
+
+
+def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, allow_llm: bool,
+            replay: dict | None) -> str:
+    """Assess ``out`` and write its outputs; or, given the ``replay`` of an earlier run.json, only return the report
+    that run would have written, writing nothing."""
     manifest = load_manifest(out / "manifest.yaml")
     bundle = (out / "observations.jsonl").read_text(encoding="utf-8")
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
     coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text(encoding="utf-8"))]
     kb, profile = with_overlay(load_kb(), intel_dir), load_profile(manifest.profile)
     llm = llm or (make_llm(manifest) if allow_llm else None)
-    log = AgentLog(out / "agent_log.jsonl")
+    log = AgentLog(out / "agent_log.jsonl") if replay is None else _Unrecorded(out / "agent_log.jsonl")
 
     libraries = load_libraries()
     observations, dependencies, declared = expand(observations, libraries)
@@ -154,7 +193,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         )
     waiting = sum(a.awaiting_review for a in assets)
 
-    score(assets, manifest, profile, today or date.today())
+    score(assets, manifest, profile, today)
     for d in dependencies:
         mine = [a for a in assets if a.package and a.system == d.system and a.package.name == d.package.name
                 and a.package.version == d.package.version and a.package.ecosystem == d.package.ecosystem]
@@ -205,7 +244,9 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     run = {
         "client_id": manifest.client_id,
         "authorized_by": manifest.authorized_by,
-        "generated": datetime.now(UTC).isoformat(timespec="seconds"),
+        "generated": replay["generated"] if replay else datetime.now(UTC).isoformat(timespec="seconds"),
+        "assessed_on": today.isoformat(),  # the date findings were scored on, so the report can be re-rendered
+        "intel_dir": str(intel_dir) if intel_dir else None,
         "tool_version": __version__,
         "kb_version": kb.version,
         "libraries_version": libraries.version,
@@ -229,6 +270,11 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         run["reviewers_anchor"] = anchor
     if registry := reviewers.load(out):  # what a client checks the issued report's root against
         run["reviewers_root"] = {"engagement": registry.engagement, "fingerprint": registry.root}
+    if replay is not None:  # as they stood when assessed: they record the run, not its inputs
+        for key in ("reviewers_anchor", "agent_transcripts"):
+            run.pop(key, None)
+            if key in replay:
+                run[key] = replay[key]
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None
@@ -238,6 +284,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         before_run, before, before_coverage = history.load(previous)
         changes = {"since": before_run["generated"], "snapshot": previous.name,
                    **history.changes(before, assets, coverage, before_coverage)}
+    text = render(
+        run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
+        assets=assets, coverage=coverage, profile=profile, intel=items,
+        proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
+        dependencies=dependencies, alerted=alerted, changes=changes, migration=migration,
+    )
+    if replay is not None:
+        return text
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     (out / "inventory.json").write_text(inventory, encoding="utf-8")
     (out / "dependencies.json").write_text(json.dumps({
@@ -247,15 +301,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
                    for d in alerted],
     }, indent=2), encoding="utf-8")
     (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2), encoding="utf-8")
-    report = out / "report.md"
-    text = render(
-        run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
-        assets=assets, coverage=coverage, profile=profile, intel=items,
-        proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
-        dependencies=dependencies, alerted=alerted, changes=changes, migration=migration,
-    )
-    report.write_text(text, encoding="utf-8")
+    (out / "report.md").write_text(text, encoding="utf-8")
     run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     history.snapshot(out)
-    return report
+    return text

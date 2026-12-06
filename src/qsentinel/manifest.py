@@ -165,6 +165,10 @@ class ReviewersConfig(BaseModel):
     # The registry's own id, printed with the root: one lead key can root several engagements, so the root alone
     # does not say which log belongs here. Required with root once reviewers are enrolled.
     engagement: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # A file outside the engagement directory, somewhere only the operator can write, kept in step with the decision
+    # log's head on every write and checked on every read: cutting the newest lines off is then noticed even when
+    # every file in the directory is rewritten to match. Relative paths are from the engagement directory.
+    head: str | None = None
 
 
 class Manifest(BaseModel):

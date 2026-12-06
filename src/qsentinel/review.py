@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
-import re
+import zlib
 from pathlib import Path
 
 from . import reviewers
@@ -164,24 +165,35 @@ def _signoff(out: Path, by: str, signer: Signer | None) -> None:
     if run.get("report_sha256") != report_digest(text):
         raise ValueError(f"{report} is not the report the last assessment wrote (it was changed since, or the "
                          "assessment recorded no digest of it); re-run assess and sign off the report it writes")
+    from .pipeline import rerender  # the pipeline imports this module
+    if rerender(out) != text:
+        raise ValueError(f"{report} is not the report the engagement's inputs produce: re-rendered from the manifest, "
+                         "observations, decision log and intel pack as they are now, it differs (they or the report "
+                         "changed since the last assessment, or a model answer it used is no longer in agent_cache/); "
+                         "re-run assess and sign off the report it writes")
     registry = reviewers.load(out)
-    if registry is not None and (stray := set(re.findall(r"ed25519:[0-9a-f]{64}", body)) - {registry.root}):
-        raise ValueError(f"{report} names root of trust {', '.join(sorted(stray))}, but this engagement's reviewers "
-                         f"are rooted in {registry.root}; re-run assess")
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by, signer=signer,
                                       anchor=reviewers.read_anchor(out) if signer else None)
     if registry is None or decision.reviewer is None:
         report.write_text(f"{ISSUED} Signed off by {decision.by} on {decision.at[:10]}.\n{body}", encoding="utf-8")
         return
-    line = json.loads(reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)[-1])
+    lines = reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)
+    log = "".join(f"{x}\n" for x in lines).encode("utf-8")  # as read and hashed, whatever line endings the OS wrote
+    line = json.loads(lines[-1])
     signer_key = registry.get(decision.reviewer).public_key  # type: ignore[union-attr]  # enrolled: it just signed
+    head = reviewers.head(lines)
     block = {"line": line, "public_key": signer_key, "fingerprint": reviewers.fingerprint(signer_key),
-             "root": registry.root, "engagement": registry.engagement}
+             "root": registry.root, "engagement": registry.engagement, "head": head,
+             "log": base64.b64encode(zlib.compress(log, 9)).decode("ascii")}
     who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {registry.root})"
     report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}{SIGNATURE}\n"
-                      "The sign-off line as recorded in the engagement's `decisions.jsonl`, with the signer's public key "
-                      "and the registry's root of trust. It signs the SHA-256 of this report above this section "
-                      "(less the first line), as `subject_id`.\n\n"
+                      "The sign-off line as recorded in the engagement's `decisions.jsonl`, with the signer's public key, "
+                      "the registry's root of trust and the whole decision log up to it (`log`, compressed), so that "
+                      "`qsentinel verify-report report.md --root <fingerprint>` can check, from this report alone, that "
+                      "the signer was enrolled with `signoff` under that root and not revoked. It signs the SHA-256 of "
+                      "this report above this section (less the first line), as `subject_id`.\n\n"
+                      f"Decision log head at sign-off: {head['log_lines']} lines, SHA-256 `{head['log_sha256']}`. The log "
+                      "in any later issued report must start with these lines (`verify-report --previous`).\n\n"
                       f"```json\n{json.dumps(block, indent=2)}\n```\n", encoding="utf-8")
 
 
