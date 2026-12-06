@@ -110,7 +110,7 @@ by an append-only `decisions.jsonl` recording who decided, when and why:
 | Gate | Rule |
 |---|---|
 | Target approval | An agent-proposed target is scanned only after a person approves it. Approval is refused if the target is outside the manifest scope, because scope is a contractual matter. |
-| Finding review | LLM-only findings and weak or unrecognised findings wait for a ruling. Only a person's rejection removes a finding from the score; an LLM cannot vouch for an LLM. |
+| Finding review | LLM-only findings and weak or unrecognised findings wait for a ruling. Only a person's rejection removes a finding from the score; an LLM cannot vouch for an LLM. A person may instead accept a real finding's risk (13m). |
 | Sign-off | Every report is a draft. Sign-off is refused while anything awaits review, is recorded against a hash of the report, and any re-assessment returns the report to draft. |
 
 Rulings are keyed on stable finding ids, so they survive re-scans and the same question is not
@@ -317,6 +317,40 @@ the common ones. A server holding only such a certificate refuses a ClientHello 
 the negotiated group before 3.15. Bundle keys
 must be 256 bits, so that HMAC-SHA256 keeps 128-bit security against Grover's search. Older bundles
 with shorter keys still verify, with a warning, so that earlier evidence stays readable.
+
+**13m. An accepted risk is a third ruling, neither a fix nor a false positive.**
+Some findings are real and deliberately tolerated, such as the SSH probe's own one-off key exchange.
+Approving keeps them counting against readiness; rejecting misreports them as false positives. `decide
+... accept` records a third ruling, under the rules of 10a: only a person can make it (the triage agent
+may not even propose it), and it needs a person and a reason. These are checked where rulings are
+applied, not only where they are written: a stored acceptance with no person, no reason, `approved`
+false or no files is not applied, and the finding waits for a new ruling.
+
+A finding id stands for every place in a system with the same algorithm and usage, so an acceptance
+records the target and file of each place the person saw (lines are left out, since they move). It
+holds only while the finding is seen in no other file. If it appears anywhere new, the acceptance
+lapses: the finding counts again, waits for review with a note naming the new files, and `diff`
+shows it as re-opened. A place nobody looked at never inherits an acceptance. (`reject` still covers the
+whole id; issue #51.) A TLS context set up in code (#42's runtime kind) has no score and cannot be
+accepted; confirm it with approve.
+
+An accepted finding keeps its score and stays in the inventory and CBOM with its review state. The
+report lists it under "Accepted risks" with every location and who, when and why. `diff` shows it as
+accepted, never as resolved; a withdrawn acceptance shows as re-opened, not new; and a finding fixed
+while accepted shows as resolved. It is left out of readiness, principal risks, the findings tables, the
+backlog and the dashboard's open counts, because accepting a risk is a decision about it, not progress.
+The report and the dashboard say how many accepted risks the readiness figure excludes, and the
+executive summary's figures (vulnerable, HNDL, priorities, top findings) all leave them out and say
+how many there are. The algorithm is still in use, so they still count in the exposure overview and
+in the rubric's public-key migration and priority-system protection measures, and an accepted finding
+with a public break stays in the confirmed-break list, marked as accepted.
+
+The decision store stays as it was: `approved` is kept, and optional `verdict` and `files` fields are
+written only for an acceptance, with `approved` true, so older stores load unchanged and a version that
+predates `accept` reads it as a confirmed finding, which still counts, rather than as a cleared one.
+That holds for the store only. A version that predates `accept` cannot read a run directory whose
+inventory or history snapshots hold an accepted finding: `assess`, `diff` and `dashboard` stop on the
+unknown review state there.
 
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants

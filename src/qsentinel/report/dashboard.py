@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import history
 from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
-from ..engine.scoring import dismissed
+from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, Priority
 
 _PRIORITY = list(Priority)
@@ -141,8 +141,8 @@ def _priority_chart(labels: list[str], counts: list[Counter], carried: list[Coun
 
 
 def _needs_work(a: CryptoAsset) -> bool:
-    """The report's principal risks: shipped code, not dismissed, with some quantum risk."""
-    return not a.non_production and not dismissed(a) and a.risk_score > 0
+    """The report's principal risks: shipped code, not dismissed or accepted as a risk, with some quantum risk."""
+    return not a.non_production and not dismissed(a) and not accepted(a) and a.risk_score > 0
 
 
 def _live(assets: list[CryptoAsset]) -> Counter:
@@ -200,17 +200,22 @@ def _changes(before: list[CryptoAsset], after: list[CryptoAsset], coverage, sinc
     now = {a.id for a in after if _needs_work(a)}
     new = [c for c in found["new"] if c["id"] in now]
     resolved = [c for c in found["resolved"] if c["id"] in was]
+    risks = [c for c in found["accepted"] if c["id"] in was]
+    reopened = [c for c in found["reopened"] if c["id"] in now]
     marked = [c for c in found["marked"] if c["id"] in was]
     unexamined = [c for c in found["unexamined"] if c["id"] in was]
     changed = [c for c in found["changed"] if c["id"] in was | now]
     rows = ([["new", c["priority"], c["system"], c["algorithm"], c["location"]] for c in new]
             + [["resolved", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in resolved]
+            + [["accepted", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in risks]
+            + [["re-opened", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in reopened]
             + [["marked", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in marked]
             + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in unexamined]
             + [["re-rated", c["priority"], c["system"], c["algorithm"], c["change"]] for c in changed])
     return (f"<p>Among findings that need work: {len(new)} new, {len(resolved)} resolved, {len(unexamined)} not "
             f"re-examined because their target was not scanned (not counted as resolved), "
-            f"{history.marked_counts([c['reason'] for c in marked])} (not counted as resolved), {len(changed)} re-rated "
+            f"{history.marked_counts([c['reason'] for c in marked])} (not counted as resolved), {len(risks)} accepted "
+            f"as a risk (not counted as resolved), {len(reopened)} re-opened (accepted before), {len(changed)} re-rated "
             f"since {escape(since)}. Findings with no quantum risk are left out; the report lists every change.</p>"
             + (_table(["Change", "Priority", "System", "Algorithm", "Detail"], rows) if rows else ""))
 
@@ -241,16 +246,19 @@ def render(out: Path) -> str:
     gaps = [a["name"] for a in run.get("areas", []) if a["status"] == "not_covered"]
     latest, gone = counts[-1], unseen[-1]
     score = readiness[-1]
+    risks = sum(accepted(a) and not a.non_production for a in assets)
     severe_gone = gone[Priority.CRITICAL] + gone[Priority.HIGH]
     marks = [o.suppressed for c in coverage or [] for o in c.suppressed]
     declared = marks.count(NOT_FOR_SECURITY)
     tiles = "".join(f'<div class="tile"><span class="muted">{escape(k)}</span><b>{escape(str(v))}</b>'
                     f'{f"<small>{escape(note)}</small>" if note else ""}</div>' for k, v, note in [
         ("Readiness", "n/a" if score is None else f"{score}/100",
-         "may be overstated: coverage gaps" if gone else ""),
+         "; ".join(note for note in ("may be overstated: coverage gaps" if gone else "",
+                                     f"excludes {risks} accepted risk(s)" if risks else "") if note)),
         ("Critical + high", latest[Priority.CRITICAL] + latest[Priority.HIGH] + severe_gone,
          f"incl. {severe_gone} {UNEXAMINED}" if severe_gone else ""),
         ("Awaiting review", run.get("pending_reviews", 0), ""),
+        ("Accepted risks", risks, "not counted as open; listed in the report"),
         ("Areas not examined", len(gaps), ""),
         ("Marked as describing crypto", len(marks) - declared,
          (f"{declared} more declared not used for security; " if declared else "")
@@ -270,7 +278,7 @@ knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned;
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen])}
 <h2>Findings that need work, by priority</h2>
-<p class="muted">Shipped code only; findings a reviewer dismissed are left out. Findings whose target was not
+<p class="muted">Shipped code only; findings a reviewer dismissed, or whose risk a person accepted, are left out. Findings whose target was not
 scanned are shown apart, at their last known priority, until a scan settles them.</p>
 {_priority_chart(labels, counts, unseen)}<details><summary>Table</summary>{trend}</details>
 <h2>Change since the previous assessment</h2>{changes}

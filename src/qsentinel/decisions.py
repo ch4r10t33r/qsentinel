@@ -5,13 +5,17 @@ Append-only: a changed mind is a new line, and the full history stays for audit.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+from .models import CryptoAsset, FindingKind, Review
 
 SubjectType = Literal["target", "finding", "report", "rubric", "area"]
+Verdict = Literal["approve", "reject", "accept"]
 
 
 class Decision(BaseModel):
@@ -22,6 +26,46 @@ class Decision(BaseModel):
     by: str
     reason: str = ""
     at: str
+    # Written only for an accepted risk; older stores, and approve and reject, leave it out and `approved` says which.
+    # An acceptance is stored with approved=True, so a version that predates it reads a confirmed finding,
+    # which still counts against readiness, rather than a cleared one.
+    verdict: Verdict | None = None
+    # Accepted risks only: the (target, file) pairs the person saw. The acceptance covers those and nothing else.
+    files: list[tuple[str, str]] | None = None
+
+    @property
+    def ruling(self) -> Verdict:
+        return self.verdict or ("approve" if self.approved else "reject")
+
+
+def files(asset: CryptoAsset) -> list[tuple[str, str]]:
+    """Where a finding was seen, by target and file. Lines are left out: they move when code above them changes."""
+    seen = [(o.target, o.location) for o in asset.occurrences] or [("", loc) for loc in asset.locations]
+    return sorted({(target, re.sub(r":\d+(?: .*)?$", "", loc)) for target, loc in seen})
+
+
+def ruling_on(asset: CryptoAsset, d: Decision) -> tuple[Review, str, str]:
+    """(review, decided_by, note): what a person's ruling makes of the finding as it stands now.
+
+    An acceptance is applied only if it is complete (a person, a reason, stored as approved, with the files they
+    saw) and only while the finding is seen in no file beyond those. Otherwise the finding waits for a new ruling
+    and counts as open: a place nobody looked at never inherits someone's acceptance.
+    """
+    note = f"{d.by}, {d.at[:10]}: {d.reason}".rstrip(": ")
+    if d.ruling != "accept":
+        return (Review.CONFIRMED if d.approved else Review.FALSE_POSITIVE), d.by, note
+    missing = [what for what, bad in (("no person", not d.by.strip()), ("no reason", not d.reason.strip()),
+                                      ("not stored as approved", not d.approved), ("no files recorded", not d.files))
+               if bad]
+    if asset.kind is FindingKind.RUNTIME:  # no score to accept; a person confirms what a scan or SBOM showed
+        missing.append("TLS set up in code cannot be accepted, confirm it with approve")
+    if missing:
+        return Review.NEEDS_HUMAN, "", f"A stored acceptance was not applied ({', '.join(missing)}); rule on it again."
+    if new := [f for f in files(asset) if f not in set(d.files or [])]:
+        return Review.NEEDS_HUMAN, "", (
+            f"Accepted by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s) ({d.reason}), but now also seen in "
+            f"{', '.join(file for _, file in new)}, which that acceptance does not cover; rule on it again.")
+    return Review.ACCEPTED, d.by, note
 
 
 class DecisionStore:
@@ -30,18 +74,29 @@ class DecisionStore:
 
     def add(
         self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
+        verdict: Verdict | None = None, files: list[tuple[str, str]] | None = None,
     ) -> Decision:
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
-            at=datetime.now(UTC).isoformat(timespec="seconds"),
+            at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
         )
+        unset = {name for name in ("verdict", "files") if getattr(decision, name) is None}  # older lines' shape
         with self.path.open("a") as f:
-            f.write(decision.model_dump_json() + "\n")
+            f.write(decision.model_dump_json(exclude=unset) + "\n")
         return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
         """The most recent decision per subject."""
         if not self.path.exists():
             return {}
-        decisions = (Decision.model_validate_json(line) for line in self.path.read_text().splitlines() if line)
+        decisions = []
+        for n, line in enumerate(self.path.read_text().splitlines(), 1):
+            if not line:
+                continue
+            try:
+                decisions.append(Decision.model_validate_json(line))
+            except ValidationError as exc:
+                problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'line'}: {e['msg']}" for e in exc.errors())
+                raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
+                                 "correct or remove that line") from None
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

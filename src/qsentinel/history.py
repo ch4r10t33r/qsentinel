@@ -15,7 +15,7 @@ import warnings
 from pathlib import Path
 
 from .collectors.source_code import NOT_FOR_SECURITY
-from .engine.scoring import dismissed
+from .engine.scoring import accepted, dismissed
 from .models import Coverage, CryptoAsset, FindingKind
 
 HISTORY = "history"
@@ -139,10 +139,10 @@ def resolve(out: Path, name: str | None, offset: int) -> Path:
 
 
 def _live(assets: list[CryptoAsset]) -> dict[str, CryptoAsset]:
-    """Findings that count: shipped code, not dismissed by a person, and rated (TLS set up in code is
-    listed to confirm at run time, not a finding that can be new, resolved or re-rated)."""
-    return {a.id: a for a in assets
-            if not a.non_production and not dismissed(a) and a.kind is not FindingKind.RUNTIME}
+    """Findings that count: shipped code, not dismissed by a person, not accepted as a risk, and rated (TLS set
+    up in code is listed to confirm at run time, not a finding that can be new, resolved or re-rated)."""
+    return {a.id: a for a in assets if not a.non_production and not dismissed(a) and not accepted(a)
+            and a.kind is not FindingKind.RUNTIME}
 
 
 def _identity(a: CryptoAsset) -> tuple:
@@ -185,16 +185,22 @@ def _file(location: str) -> str:
 
 def changes(before: list[CryptoAsset], after: list[CryptoAsset],
             coverage: list[Coverage] | None) -> dict[str, list[dict]]:
-    """New, resolved, marked, not re-examined and re-rated findings between two assessments.
+    """New, resolved, accepted, marked, not re-examined and re-rated findings between two assessments.
 
     ``coverage`` is the later assessment's. A finding that is gone counts as resolved only if the
     later assessment scanned every target it was seen on: a failed scan is not a fix. With no
     coverage recorded, nothing that is gone can be called resolved. A finding that is gone because a
     ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not resolved:
-    someone asserted it describes cryptography, and the change says so with their reason.
+    someone asserted it describes cryptography, and the change says so with their reason. One a person
+    accepted as a risk is "accepted": it is still there, so it is never called resolved. One whose acceptance
+    was withdrawn or lapsed is "re-opened", not new: it was there all along. One that was accepted and is
+    now gone is judged like any other gone finding, so a fix made while it was accepted shows as resolved.
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
+    accepted_now = {a.id: a for a in after if accepted(a)}
+    accepted_before = {a.id: a for a in before if accepted(a) and not a.non_production}
+    present = {a.id for a in after}
     tests_before, tests_after = _test_files(before), _test_files(after)
 
     def moved(a: CryptoAsset) -> bool:
@@ -217,11 +223,14 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         return next((r for o in a.occurrences for evidence in o.evidence.split("; ")
                      if (r := marks.get((a.system, o.target, _file(o.location), evidence)))), None)
 
-    resolved, unexamined, marked = [], [], []
-    for fid in sorted(old.keys() - new.keys()):
-        a = old[fid]
+    resolved, unexamined, marked, accepted_ = [], [], [], []
+    gone = (old.keys() - new.keys()) | (accepted_before.keys() - present)
+    for fid in sorted(gone | (accepted_before.keys() & dismissed_now)):
+        a = old.get(fid) or accepted_before[fid]
         if fid in dismissed_now:
             resolved.append(row(a, reason="dismissed by a reviewer"))
+        elif fid in accepted_now:
+            accepted_.append(row(accepted_now[fid], reason=f"risk accepted ({accepted_now[fid].review_note})"))
         # Coverage first: a finding whose targets were not scanned is resolved by no route.
         elif coverage is None:
             unexamined.append(row(a, reason="not re-examined (coverage of the later assessment not recorded)"))
@@ -243,8 +252,12 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         if shifts:
             changed.append(row(b, change="; ".join(shifts)))
     return {
-        "new": [row(new[i]) for i in sorted(new.keys() - old.keys())],
+        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys())],
         "resolved": resolved,
+        "accepted": accepted_,
+        "reopened": [row(new[i], reason=f"accepted before; now {new[i].review.value.replace('_', ' ')}"
+                         + (f" ({new[i].review_note})" if new[i].review_note else ""))
+                     for i in sorted(new.keys() & accepted_before.keys())],
         "marked": marked,
         "unexamined": unexamined,
         "changed": changed,

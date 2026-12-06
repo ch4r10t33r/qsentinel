@@ -63,6 +63,8 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
                 {"name": "qsentinel:fix_route", "value": a.fix_route.value},
                 {"name": "qsentinel:non_production", "value": str(a.non_production).lower()},
                 *([{"name": "qsentinel:role", "value": a.role}] if a.role else []),
+                {"name": "qsentinel:review", "value": a.review.value},
+                *([{"name": "qsentinel:review_note", "value": a.review_note}] if a.decided_by else []),
             # TLS set up in code is confirmed by a scan or an SBOM: it has no priority and no fix to route.
             ] if a.kind is not FindingKind.RUNTIME or p["name"] not in ("qsentinel:priority", "qsentinel:fix_route")],
         })

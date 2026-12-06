@@ -118,6 +118,12 @@ def dismissed(asset: CryptoAsset) -> bool:
     return asset.review is Review.FALSE_POSITIVE and bool(asset.decided_by)
 
 
+def accepted(asset: CryptoAsset) -> bool:
+    """A person accepted the risk. The finding is real and keeps its score, and the report lists it apart,
+    but it is not open work: it does not move readiness. Like dismissal, only a person can do this."""
+    return asset.review is Review.ACCEPTED and bool(asset.decided_by)
+
+
 def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 
@@ -125,10 +131,12 @@ def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None
     in a core system moves readiness five times as much as one in a peripheral system.
     Non-production findings are left out: a test fixture neither lowers nor raises readiness. So is
     what is decided at run time (a TLS context in code): averaged in, it would move the score either way.
+    So are accepted risks: accepting one is a decision about it, not progress, and must neither lower nor
+    raise it.
     """
     criticality = {s.name: s.criticality for s in manifest.systems}
-    assets = [a for a in assets
-              if not dismissed(a) and not a.non_production and a.kind is not FindingKind.RUNTIME]
+    assets = [a for a in assets if not dismissed(a) and not accepted(a) and not a.non_production
+              and a.kind is not FindingKind.RUNTIME]
     if not assets:
         return None
     weights = [criticality[a.system] for a in assets]

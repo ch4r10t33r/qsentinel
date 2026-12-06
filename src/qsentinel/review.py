@@ -6,8 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from .decisions import Decision, DecisionStore
+from .decisions import Decision, DecisionStore, files
 from .knowledge import load_coverage_areas, load_rubric
+from .models import CryptoAsset, FindingKind
 
 DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
 
@@ -45,6 +46,29 @@ def decide(out: Path, subject_id: str, approved: bool, by: str, reason: str = ""
     if inventory.exists() and any(a["id"] == subject_id for a in json.loads(inventory.read_text())):
         return DecisionStore(out).add("finding", subject_id, approved, by, reason)
     raise ValueError(f"no proposed target or finding with id {subject_id}")
+
+
+def accept(out: Path, finding_id: str, by: str, reason: str) -> Decision:
+    """Record that a person accepts a real finding's risk. It stays listed in the report and the CBOM, apart from
+    open work. Only a finding can be accepted: a target is in scope or it is not.
+
+    The acceptance covers the files the finding is seen in now, as the last assessment recorded them. If it is
+    later seen anywhere else, the acceptance lapses and the finding waits for a new ruling.
+    """
+    if not by.strip():
+        raise ValueError("accepting a risk needs the name of the person accepting it")
+    if not reason.strip():
+        raise ValueError("accepting a risk needs a reason: say why it is acceptable")
+    inventory = Path(out) / "inventory.json"
+    found = [a for a in json.loads(inventory.read_text()) if a["id"] == finding_id] if inventory.exists() else []
+    if not found:
+        raise ValueError(f"no finding with id {finding_id}; only a finding can be accepted")
+    finding = CryptoAsset(**found[0])
+    if finding.kind is FindingKind.RUNTIME:
+        raise ValueError(f"{finding_id} records where TLS is set up, not a risk with a score to accept; "
+                         "confirm it with approve")
+    return DecisionStore(out).add("finding", finding_id, True, by, reason, verdict="accept",
+                                  files=files(finding))
 
 
 def unrated(out: Path) -> list[str]:
