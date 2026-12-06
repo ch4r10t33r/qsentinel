@@ -342,8 +342,9 @@ length and hash in `reviewers_anchor.json`, and `assess` keeps a copy in `run.js
 starts with the pinned lines is refused. Lines are written in ASCII (a Unicode line separator pasted into
 a reason is escaped) and split on newlines only.
 
-**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting decisions dated after
-that moment. Past decisions are checked against the roles held now, so to take a role away, revoke the
+**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting their decisions from
+that point in the log: the registry records how many lines the log had, and any line of theirs below that
+is refused whatever time it claims. Signed lines must also be dated no earlier than the signed line above. Past decisions are checked against the roles held now, so to take a role away, revoke the
 identity and enrol a new id.
 
 **Knowledge-base decisions.** An intel pack enrols reviewers of its own, with the same commands pointed
@@ -370,8 +371,6 @@ A pack without `reviewers.yaml` works as before.
 
 - `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
   directory writable only by the lead.
-- A revoked reviewer who still holds the key could backdate a line, because the time is taken from the
-  line itself.
 
 ### Move evidence out of the client network
 

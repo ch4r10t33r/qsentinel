@@ -71,6 +71,9 @@ class Reviewer(BaseModel):
     # Decisions after this time are not accepted from this reviewer. To take a role away, revoke the identity
     # and enrol a new one: past decisions are checked against the roles held now.
     revoked: str | None = None
+    # How many lines the log had when the reviewer was revoked: any line of theirs below that is refused, whatever
+    # time it claims, since a key kept after revocation can write any time it likes. Older registries have none.
+    revoked_after_line: int | None = None
 
     @field_validator("public_key")
     @classmethod
@@ -220,6 +223,7 @@ def revoke(out: Path, reviewer_id: str) -> Reviewer:
         raise ValueError(f"no enrolled reviewer {reviewer_id}")
     if reviewer.revoked is None:
         reviewer.revoked = datetime.now(UTC).isoformat(timespec="seconds")
+        reviewer.revoked_after_line = len(_log_lines(out, registry.log))
         _save(out, registry)
     return reviewer
 
@@ -317,8 +321,15 @@ def check_log(out: Path, registry: Registry, lines: list[str], decisions: list[d
                                          or _digest(lines[:anchor["log_lines"]]) != anchor["log_sha256"]):
         raise ValueError(f"{path}: the first {anchor['log_lines']} decision line(s), pinned in {ANCHOR}, have been "
                          "removed or changed since (the log was truncated or rewritten); restore them")
+    latest = ""
     for d in decisions:
-        if d["_line"] > legacy.lines and (problem := _problem(registry, d, lines)):
+        if d["_line"] <= legacy.lines:
+            continue
+        problem = _problem(registry, d, lines)
+        if problem is None and str(d.get("at", "")) < latest:
+            problem = f"dated {d.get('at')}, before the signed line above it ({latest}); times only move forward"
+        latest = max(latest, str(d.get("at", "")))
+        if problem:
             raise ValueError(f"{path}, line {d['_line']}: {problem}. Every decision after reviewers were enrolled "
                              "must be recorded by an enrolled reviewer with their key; remove that line")
 
@@ -341,6 +352,8 @@ def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
         return f"{reviewer.id} does not hold the {role} role this decision needs"
     if d.get("by") != reviewer.name:
         return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
+    if reviewer.revoked_after_line is not None and d["_line"] > reviewer.revoked_after_line:
+        return f"recorded after {reviewer.id} was revoked (the log had {reviewer.revoked_after_line} line(s) then)"
     if reviewer.revoked and d.get("at", "") > reviewer.revoked:
         return f"recorded after {reviewer.id} was revoked"
     n = d["_line"]
