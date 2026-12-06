@@ -142,7 +142,7 @@ def _authorise(directory: Path, signer: reviewers.Signer | None, action: str) ->
     if signer is not None:
         if registry is None or registry.engagement != signer.engagement:
             raise ValueError("the signing key was loaded for another intel pack's or engagement's reviewers")
-        signer.require(action)
+        reviewers.refresh(registry, signer).require(action)
     return registry
 
 

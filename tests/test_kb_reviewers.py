@@ -354,3 +354,12 @@ def test_a_line_pushed_down_by_an_inserted_blank_line_is_out_of_sequence(kb_pack
     (directory / reviewers.ANCHOR).unlink()
     with pytest.raises(ValueError, match="line 2: out of sequence"):
         proposals.load(directory)
+
+
+def test_a_pack_signer_loaded_before_revocation_records_nothing_after_it(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    reviewers.revoke(directory, "arao")
+    with pytest.raises(ValueError, match="arao was revoked on .*; nothing was recorded"):
+        proposals.decide(directory, ids[BREAK], True, "", signer=me)
+    assert not (directory / proposals.DECISIONS).exists() and not (directory / proposals.OVERLAY).exists()

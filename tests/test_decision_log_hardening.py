@@ -186,3 +186,16 @@ def test_enrolling_or_revoking_does_not_re_pin_a_log_that_was_cut_short(two_ruli
     reviewers.revoke(out, "carol")
     with pytest.raises(ValueError, match=r"first 3 decision line\(s\), pinned in reviewers_anchor.json"):
         DecisionStore(out).latest("finding")
+
+
+def test_a_signer_loaded_before_revocation_records_nothing_after_it(two_rulings, tmp_path):
+    """A running queue loads its reviewer once. Revoked meanwhile, it must be refused before writing: a line
+    written anyway would be refused on every later read, stopping assess for everyone until removed by hand."""
+    out, finding = two_rulings
+    alice = reviewers.signer(out, "alice", tmp_path / "alice.key")
+    reviewers.revoke(out, "alice")
+    before = lines(out)
+    with pytest.raises(ValueError, match="alice was revoked on .*; nothing was recorded"):
+        review.decide(out, finding, False, "", "after revocation", signer=alice)
+    assert lines(out) == before
+    DecisionStore(out).latest("finding")

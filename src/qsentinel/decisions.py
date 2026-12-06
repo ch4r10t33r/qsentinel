@@ -118,6 +118,7 @@ class DecisionStore:
         if signer is not None:
             if registry is None or registry.engagement != signer.engagement:
                 raise ValueError("the signing key was loaded for another engagement's reviewers")
+            signer = reviewers.refresh(registry, signer)  # revoked or re-keyed since it was loaded: refused
             role, by = signer.require(subject_type), signer.reviewer.name
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,

@@ -319,6 +319,18 @@ def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
     return Signer(reviewer, key, registry.engagement)
 
 
+def refresh(registry: Registry, signer: Signer) -> Signer:
+    """``signer`` as the registry stands now. A signer is loaded once (a running queue holds one for hours), so
+    before each decision it is checked again: still enrolled, with the same key, not revoked, and with the roles
+    the registry gives it now."""
+    current = registry.get(signer.reviewer.id)
+    if current is None or current.public_key != signer.reviewer.public_key:
+        raise ValueError(f"{signer.reviewer.id} is no longer enrolled with this key; nothing was recorded")
+    if current.revoked:
+        raise ValueError(f"reviewer {current.id} was revoked on {current.revoked[:10]}; nothing was recorded")
+    return Signer(current, signer.key, signer.engagement)
+
+
 def payload(fields: dict, engagement: str) -> bytes:
     """The bytes a decision's signature covers: every field but the signature, and the engagement."""
     body = {k: v for k, v in fields.items() if k != "sig" and v is not None}
