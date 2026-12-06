@@ -1,0 +1,26 @@
+{
+  "_about": "Per case directory under cases/: every place the code analyst should report. algorithms lists the knowledge-base names accepted for it; usage null accepts any. An optional place counts if found and is not missed if not. Any other place reported is a false positive.",
+  "settings_constant": [
+    {"file": "auth.py", "line": 6, "quote": "algorithm=TOKEN_ALGORITHM", "algorithms": ["RSA"], "usage": "signature",
+     "why": "The algorithm is chosen in settings.py, which has no cryptographic word and is sent only as context."}
+  ],
+  "wrapper": [
+    {"file": "crypto_util.py", "line": 6, "quote": "ec.ECDSA(hashes.SHA256())", "algorithms": ["ECDSA"], "usage": "signature"},
+    {"file": "crypto_util.py", "line": 10, "quote": "ec.generate_private_key(ec.SECP384R1())", "algorithms": ["ECDSA", "ECC", "ECDH"], "usage": null},
+    {"file": "service.py", "line": 5, "quote": "sign_payload(", "algorithms": ["ECDSA"], "usage": "signature", "optional": true,
+     "why": "A call through an in-house wrapper; the wrapper's body travels as context."}
+  ],
+  "config_string": [
+    {"file": "app.js", "line": 6, "quote": "createCipheriv(CIPHER", "algorithms": ["AES-128", "AES"], "usage": "encryption"},
+    {"file": "app.js", "line": 3, "quote": "'aes-128-cbc'", "algorithms": ["AES-128", "AES"], "usage": null, "optional": true}
+  ],
+  "go_tls": [
+    {"file": "main.go", "line": 8, "quote": "tls.CurveP256", "algorithms": ["ECDH"], "usage": "key_exchange"},
+    {"file": "main.go", "line": 7, "quote": "tls.VersionTLS12", "algorithms": ["Legacy TLS", "TLS key exchange"], "usage": null, "optional": true}
+  ],
+  "webcrypto": [
+    {"file": "keys.ts", "line": 3, "quote": "\"ECDSA\"", "algorithms": ["ECDSA"], "usage": "signature"},
+    {"file": "keys.ts", "line": 2, "quote": "generateKey(", "algorithms": ["ECDSA"], "usage": "signature", "optional": true}
+  ],
+  "no_crypto": []
+}

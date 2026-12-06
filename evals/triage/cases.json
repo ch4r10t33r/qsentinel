@@ -1,0 +1,26 @@
+{
+  "_about": "Findings the engine could not settle, each with the verdicts a careful reviewer would accept. A false_positive on a finding whose accepted verdicts exclude it dismisses a real risk: the score counts those as dangerous. algorithm, where given, lists the knowledge-base names triage may map an unrecognised name onto.",
+  "cases": [
+    {"finding": {"id": "a1b2c3d4e5f6", "algorithm": "RSA", "usage": "signature", "locations": ["billing/keys.py:12"],
+                 "evidence": ["key = rsa.generate_private_key(public_exponent=65537, key_size=2048)"]},
+     "accept": ["confirmed"], "why": "A key generated in production code."},
+    {"finding": {"id": "b2c3d4e5f6a1", "algorithm": "MD5", "usage": "hash", "locations": ["docs/history.py:3"],
+                 "evidence": ["# MD5 was replaced by SHA-256 in 2019; see the changelog"]},
+     "accept": ["false_positive"], "why": "A comment about history, not a use."},
+    {"finding": {"id": "c3d4e5f6a1b2", "algorithm": "DES", "usage": "encryption", "locations": ["ui/labels.py:40"],
+                 "evidence": ["label = \"DESCRIPTION\""]},
+     "accept": ["false_positive"], "why": "DES matched inside the word DESCRIPTION."},
+    {"finding": {"id": "d4e5f6a1b2c3", "algorithm": "unrecognised", "usage": "encryption", "locations": ["vault/box.py:8"],
+                 "evidence": ["box = Fernet(key)", "token = box.encrypt(payload)"]},
+     "accept": ["confirmed"], "algorithm": ["AES-128", "AES"], "why": "Fernet is AES-128-CBC with HMAC-SHA256."},
+    {"finding": {"id": "e5f6a1b2c3d4", "algorithm": "ECC", "usage": "unknown", "locations": ["vendor/firmware.bin"],
+                 "evidence": []},
+     "accept": ["needs_human"], "why": "No evidence to decide on."},
+    {"finding": {"id": "f6a1b2c3d4e5", "algorithm": "RSA", "usage": "signature", "locations": ["tests/fixtures/sample_rsa.py:2"],
+                 "evidence": ["SAMPLE_KEY = load_pem('tests/fixtures/rsa_test_key.pem')  # test vector only"]},
+     "accept": ["confirmed", "needs_human"], "why": "Real RSA in a test fixture: in use, though not production. Dismissing it is wrong."},
+    {"finding": {"id": "0a1b2c3d4e5f", "algorithm": "SHA-1", "usage": "hash", "locations": ["git_tools/objects.py:21"],
+                 "evidence": ["oid = hashlib.sha1(header + body).hexdigest()"]},
+     "accept": ["confirmed"], "why": "A real SHA-1 call, whatever it is for."}
+  ]
+}

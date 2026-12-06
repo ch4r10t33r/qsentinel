@@ -1029,6 +1029,23 @@ uv run pytest -q
 CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
 chart, and builds the container image.
 
+**Agents against a live model.** The test suite runs every agent on a stand-in model. Two opt-in checks run them
+on Claude itself, and cost model calls:
+
+- `tests/test_live_agents.py` runs the planner, code analyst, triage, narrative and intel analyst on each provider
+  whose credentials are set, and skips the others with the reason (`uv run --extra llm pytest -rs
+  tests/test_live_agents.py`). Anthropic API: `ANTHROPIC_API_KEY`, or `QSENTINEL_LIVE_ANTHROPIC=1` after `ant auth
+  login`. Bedrock: `QSENTINEL_LIVE_BEDROCK_REGION` with AWS credentials (model `anthropic.claude-opus-5-5` unless
+  `QSENTINEL_LIVE_BEDROCK_MODEL` says otherwise). Vertex AI: `QSENTINEL_LIVE_VERTEX_PROJECT` and
+  `QSENTINEL_LIVE_VERTEX_REGION` (default `global`) with application-default credentials. `QSENTINEL_LIVE_MODEL`
+  and `QSENTINEL_LIVE_VERTEX_MODEL` override the default `claude-opus-5-5`.
+- [evals/](evals) is an evaluation set for the code analyst (source fixtures with the places, algorithms and usages
+  a reviewer expects, including a file with no cryptography) and triage (findings with the verdicts a reviewer
+  would accept). `uv run --extra llm python evals/score.py --provider anthropic -o eval.json` scores precision,
+  recall and algorithm accuracy for the code analyst, and accuracy and real findings dismissed for triage, and exits
+  1 below its thresholds. The scorer and fixtures are tested with stand-in models, so a perfect model scores full
+  marks and each kind of error costs what it should.
+
 **Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,
 then tag and push:
 
