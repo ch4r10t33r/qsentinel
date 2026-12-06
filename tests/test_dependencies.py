@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from helpers import REPO, run, system
+from helpers import REPO, TODAY, run, system
+from qsentinel import pipeline
 from qsentinel.collectors import lockfiles
 from qsentinel.engine.scoring import credits
 from qsentinel.knowledge import load_libraries
-from qsentinel.models import Confidence, CryptoAsset, FixRoute, Package, Usage
+from qsentinel.models import Confidence, Coverage, CryptoAsset, FixRoute, Package, Usage
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -324,11 +325,17 @@ SOCKET = "\n".join(json.dumps(a) for a in [
 ])
 
 
-def socket_run(tmp_path):
-    root = repo(tmp_path, {"socket.ndjson": SOCKET})
-    target = [{"collector": "socket_report", "target": str(root / "socket.ndjson")}]
+def socket_run(tmp_path, name="socket.ndjson"):
+    root = repo(tmp_path, {name: SOCKET})
+    target = [{"collector": "socket_report", "target": str(root / name)}]
     _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
     return out
+
+
+def cbom_places(out) -> set[tuple[str, int]]:
+    """(file, line) of every CBOM occurrence that came from the Socket export."""
+    return {(o["location"], o["line"]) for c in json.loads((out / "cbom.json").read_text())["components"]
+            for o in c["evidence"]["occurrences"] if "npm jsonwebtoken" in o["additionalContext"]}
 
 
 def test_socket_alerts_are_highlighted_with_ids_and_the_declaring_line(tmp_path):
@@ -351,6 +358,46 @@ def test_a_socket_package_is_also_assessed_as_a_cryptographic_dependency(tmp_pat
               for o in c["evidence"]["occurrences"] if "npm jsonwebtoken" in o["additionalContext"]]
     assert places and {(o["location"], o["line"]) for o in places} == {
         (str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+
+@pytest.mark.parametrize("name", ["socket-scan.txt", "socket-export", "scan.json"])
+def test_a_socket_export_points_the_cbom_beside_it_whatever_it_is_named(tmp_path, name):
+    """Issue #30: the CBOM used to tell a file target from a folder by a .json/.jsonl/.ndjson suffix, so an export
+    saved as socket-scan.txt had its lockfile located inside the export ("socket-scan.txt/package-lock.json").
+    Whether the target is a file is now recorded when it is collected, so every name gives the right place."""
+    assert cbom_places(socket_run(tmp_path, name)) == {(str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+
+def test_a_run_from_before_the_file_flag_was_recorded_still_places_a_json_export_and_a_folder(tmp_path):
+    """coverage.json written before #30 has no target_is_file: the CBOM falls back to the old guess by suffix,
+    which was right for an export ending in .ndjson and for a folder target."""
+    out = socket_run(tmp_path)
+    (out / "coverage.json").write_text(json.dumps([{k: v for k, v in c.items() if k != "target_is_file"}
+                                                   for c in json.loads((out / "coverage.json").read_text())]))
+    pipeline.assess(out, today=TODAY)
+    assert cbom_places(out) == {(str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+    from test_findings import code_run
+
+    _, _, code_out = code_run(tmp_path / "code", {"jwt.py": 'x = 1\nalg = "ES256"\n'})
+    coverage = json.loads((code_out / "coverage.json").read_text())
+    assert [c["target_is_file"] for c in coverage] == [False]  # recorded for a folder too
+    (code_out / "coverage.json").write_text(json.dumps([{k: v for k, v in c.items() if k != "target_is_file"}
+                                                        for c in coverage]))
+    pipeline.assess(code_out, today=TODAY)
+    occurrence = next(c for c in json.loads((code_out / "cbom.json").read_text())["components"]
+                      if c["name"] == "ECDSA")["evidence"]["occurrences"][0]
+    assert occurrence["location"] == str(tmp_path / "code" / "repo" / "jwt.py") and occurrence["line"] == 2
+
+
+def test_the_recorded_flag_is_used_over_the_name(tmp_path):
+    """A folder named like an export (exports.json/) is a folder: its locations are inside it."""
+    from qsentinel.report.cbom import location_root
+
+    assert location_root("/r/exports.json", is_file=False) == "/r/exports.json"
+    assert location_root("/r/socket-scan.txt", is_file=True) == "/r"
+    assert location_root("/r/socket-scan.txt") == "/r/socket-scan.txt"  # no record: the old guess
+    assert Coverage(collector="c", system="s", target="t", ok=True).target_is_file is None
 
 
 # --- Readers: each format, with the line that declares each package ---

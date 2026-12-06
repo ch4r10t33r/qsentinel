@@ -84,6 +84,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
             elif not manifest.scope.allows(collector.kind, t.target):
                 record.error = "outside the authorised scope"
             else:
+                if collector.kind == "path":  # the assessment may run where the target does not exist
+                    record.target_is_file = Path(t.target).is_file()
                 try:
                     found, record.limitations = collector(llm).collect(t.target, t.options)
                 except Exception as exc:  # unreachable hosts are expected; record and move on
@@ -227,7 +229,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "alerts": [{"system": d.system, "package": d.package.model_dump(mode="json"), "locations": d.locations}
                    for d in alerted],
     }, indent=2))
-    (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id), indent=2))
+    (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2))
     report = out / "report.md"
     report.write_text(render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
