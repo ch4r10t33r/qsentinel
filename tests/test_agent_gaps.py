@@ -25,9 +25,18 @@ SCHEMAS = Path(__file__).parent / "data" / "cyclonedx"
 
 # --- CBOM against the official CycloneDX 1.6 schema ---
 
+# Vendored unchanged from https://github.com/CycloneDX/specification/tree/1.6/schema (tag 1.6), each file at
+# https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema/<name>. Git blob ids at that tag:
+UPSTREAM_BLOBS = {
+    "bom-1.6.schema.json": "d52d4631b42c3c6370bc545e369611327ff6e1c8",
+    "spdx.schema.json": "d081ef979232166476cb25eb4e33edb1f6ba83da",
+    "jsf-0.82.schema.json": "f46bfb1e52731ad1280123ff3e2bd29bd18d4bc2",
+}
+
+
 def cyclonedx_validator() -> Draft7Validator:
-    """bom-1.6, spdx and jsf-0.82 schemas, vendored unchanged from github.com/CycloneDX/specification (tag 1.6)."""
-    schemas = {p.name: json.loads(p.read_text()) for p in SCHEMAS.glob("*.schema.json")}
+    """bom-1.6, with the spdx and jsf-0.82 schemas it references (see UPSTREAM_BLOBS)."""
+    schemas = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in SCHEMAS.glob("*.schema.json")}
     registry = Registry().with_resources(
         [(name, Resource.from_contents(s)) for name, s in schemas.items()]
         + [(s["$id"], Resource.from_contents(s)) for s in schemas.values() if "$id" in s]
@@ -52,6 +61,17 @@ def test_example_cbom_is_valid_cyclonedx_so_other_tools_can_import_it(tmp_path, 
     assert len(refs) == len(set(refs))  # the specification requires bom-refs to be unique
     bom["components"][0]["cryptoProperties"]["algorithmProperties"]["primitive"] = "quantum-magic"
     assert not validator.is_valid(bom)  # the schema is really applied, references included
+
+
+def test_the_vendored_schemas_are_the_official_ones_byte_for_byte():
+    """Validation proves portability only against the real schema: a copy edited to make a test pass would
+    hide the very deviation the test exists to catch. Compared as git stores them, line endings normalised,
+    so a Windows checkout reads the same."""
+    import hashlib
+    for name, blob in UPSTREAM_BLOBS.items():
+        data = (SCHEMAS / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == blob, name
+    assert {p.name for p in SCHEMAS.glob("*.schema.json")} == set(UPSTREAM_BLOBS)
 
 
 # --- Feed relevance ---
