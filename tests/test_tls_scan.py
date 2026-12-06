@@ -83,20 +83,24 @@ def tls_server(chain_files, *, ciphers=None, curve=None, minimum=None, maximum=N
         ctx.maximum_version = maximum
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
-    listener.listen(16)
+    listener.listen(64)
     listener.settimeout(0.2)
     stop = threading.Event()
 
+    def handle(conn):
+        with conn, contextlib.suppress(OSError):
+            conn.settimeout(2)
+            with ctx.wrap_socket(conn, server_side=True):
+                pass
+
     def loop():
+        # One thread per connection, so a slow handshake never fills the backlog (a refused connect is a reset).
         while not stop.is_set():
             try:
                 conn, _ = listener.accept()
             except OSError:
                 continue
-            with conn, contextlib.suppress(OSError):
-                conn.settimeout(2)
-                with ctx.wrap_socket(conn, server_side=True):
-                    pass
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
