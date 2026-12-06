@@ -1291,15 +1291,12 @@ on Claude itself, and cost model calls:
   1 below its thresholds. The scorer and fixtures are tested with stand-in models, so a perfect model scores full
   marks and each kind of error costs what it should.
 
-**Releasing.** Set `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py), commit,
-then tag and push:
+**Releasing.** Change `__version__` in [src/qsentinel/\_\_init\_\_.py](src/qsentinel/__init__.py)
+in a pull request. When it merges, the release workflow sees a version with no tag yet and releases
+it, creating the tag `vX.Y.Z`. Merges that leave the version alone release nothing. Pushing a tag
+that matches `__version__` by hand still releases that version.
 
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-The release workflow ([release.yml](.github/workflows/release.yml)) checks that the tag matches the
-version, runs the tests, and builds the wheel and sdist, the standalone executables (each one runs
+The release workflow ([release.yml](.github/workflows/release.yml)) runs the tests, and builds the wheel and sdist, the standalone executables (each one runs
 the example engagement before it is published) and the container image. It then publishes a GitHub
 release with `SHA256SUMS` and pushes the image to `ghcr.io/ch4r10t33r/qsentinel`. Publishing to PyPI
 runs only when the repository variable `PUBLISH_PYPI` is `true` and PyPI trusted publishing is set up

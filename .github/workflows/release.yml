@@ -1,12 +1,19 @@
 name: Release
 
-# Push a tag vX.Y.Z matching __version__ in src/qsentinel/__init__.py. The workflow tests, builds the
-# Python package, standalone executables and a container image, and publishes a GitHub release.
+# Runs on every push to main. When __version__ in src/qsentinel/__init__.py names a version that has
+# no tag vX.Y.Z yet, it tests, builds the Python package, standalone executables and a container
+# image, and publishes a GitHub release, which creates the tag. Other pushes stop after the check.
+# Pushing a tag vX.Y.Z by hand still releases that version, if it matches __version__.
 # PyPI publishing runs only when the repository variable PUBLISH_PYPI is "true" and PyPI trusted
 # publishing is set up for this workflow (environment "pypi").
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -16,24 +23,44 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
       - id: version
-        name: Tag matches the package version
+        name: Decide whether this push releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/qsentinel/__init__.py)
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
+          test -n "$version" || { echo "no __version__ found"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - run: uv sync
-      - run: uv run ruff check src tests
-      - run: uv run mypy
-      - run: uv run pytest -q
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
+            gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+              && { echo "release v$version already exists"; exit 1; }
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "v$version is already tagged: nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "v$version has no tag: releasing"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.release == 'true'
+        run: uv sync
+      - if: steps.version.outputs.release == 'true'
+        run: uv run ruff check src tests
+      - if: steps.version.outputs.release == 'true'
+        run: uv run mypy
+      - if: steps.version.outputs.release == 'true'
+        run: uv run pytest -q
 
   python:
     needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +78,7 @@ jobs:
 
   executables:
     needs: check
+    if: needs.check.outputs.release == 'true'
     strategy:
       matrix:
         include:
@@ -90,6 +118,7 @@ jobs:
 
   image:
     needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -112,6 +141,7 @@ jobs:
 
   release:
     needs: [check, python, executables, image]
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -125,13 +155,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd artifacts && sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "qsentinel ${{ needs.check.outputs.version }}" \
+          gh release create "v${{ needs.check.outputs.version }}" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --title "qsentinel ${{ needs.check.outputs.version }}" \
             --notes "Executables for Linux, macOS and Windows, the Python package, and the image ghcr.io/${GITHUB_REPOSITORY,,}:${{ needs.check.outputs.version }}. Verify downloads against SHA256SUMS." \
             ./*
 
   pypi:
     needs: [check, python]
-    if: vars.PUBLISH_PYPI == 'true'
+    if: needs.check.outputs.release == 'true' && vars.PUBLISH_PYPI == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
