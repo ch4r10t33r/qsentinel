@@ -1,8 +1,10 @@
 # Zeek policy for the qsentinel passive sensor: handshake metadata only.
-# Writes ssl.log, ssh.log and x509.log as JSON. Every other log stream is switched off,
-# so no payload, URLs, DNS names or connection records are kept, and client addresses
-# are left out of the logs that remain. (Zeek also writes packet_filter.log at start-up;
-# it holds only the capture filter expression.)
+# Writes ssl.log, ssh.log and x509.log as JSON. Every other log stream is switched off, so no
+# payloads, HTTP, DNS or conn.log records are kept, and the client's address and port are left
+# out of ssl.log and ssh.log. What remains is still per connection: each ssl.log and ssh.log row
+# has a timestamp, the server's address and port, and, in ssl.log, the SNI host name. x509.log
+# holds every certificate seen, including client certificates under mutual TLS, which can name
+# people. (Zeek also writes packet_filter.log at start-up; it holds only the capture filter.)
 
 @load base/protocols/ssl
 @load base/protocols/ssh
