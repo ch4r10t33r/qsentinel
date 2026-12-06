@@ -1,4 +1,6 @@
-"""Active discovery: one TLS handshake per endpoint, plus key-exchange probes for TLS 1.3."""
+"""Active discovery: one TLS handshake per endpoint, then (see ``tls_scan``) every protocol version, cipher
+suite and group the server accepts and the certificate chain it sends, plus key-exchange probes for TLS 1.3.
+``options.enumerate: false`` records only the negotiated suite."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import certificate_findings, suite_findings
 from .tls_probe import CLASSICAL, GROUPS, POST_QUANTUM, ProbeError, accepted_groups, probe
+from .tls_scan import SUITES, TLS13_SUITES, scan
 
 
 @register
@@ -30,41 +33,74 @@ class TLSEndpointCollector(Collector):
         with socket.create_connection((host, port), timeout=timeout) as sock, \
                 ctx.wrap_socket(sock, server_hostname=host) as tls:
             negotiated, der = tls.cipher(), tls.getpeercert(binary_form=True)
+            # Python 3.13+: the chain as sent, whatever the version. Used when no TLS 1.2 handshake shows it.
+            sent = tls.get_unverified_chain() if hasattr(tls, "get_unverified_chain") else []
         if negotiated is None or der is None:
             raise ConnectionError("handshake completed without a cipher or certificate")
         cipher, version, _ = negotiated
-        cert = x509.load_der_x509_certificate(der)
+        tls13 = version == "TLSv1.3"
 
         def obs(algorithm: str, usage: Usage, where: str, **kw) -> Observation:
             return Observation(
                 collector=self.name, target=target, location=f"{target} ({where})",
-                algorithm_raw=algorithm, usage=usage, protocol=version,
+                algorithm_raw=algorithm, usage=usage, protocol=kw.pop("protocol", version),
                 confidence=kw.pop("confidence", Confidence.HIGH), evidence=kw.pop("evidence", cipher), **kw,
             )
 
-        out, limitations = [], [
-            "Only the suite this client negotiated is recorded; other suites the server accepts are not enumerated.",
-            "Only the leaf certificate is inspected, not the full chain.",
-        ]
-        for algorithm, bits, what in certificate_findings(cert):
-            out.append(obs(
-                algorithm, Usage.SIGNATURE, what, key_bits=bits, fix_route=FixRoute.CERTIFICATE_REISSUE,
-                evidence=cert.signature_algorithm_oid._name if what == "issuer signature" else cipher,
-            ))
+        out: list[Observation] = []
+        limitations: list[str] = []
+        scanned = None
+        if options.get("enumerate", True):
+            try:
+                scanned = scan(host, port, timeout, tls13)
+            except (OSError, ProbeError) as exc:
+                limitations.append(f"Suite enumeration failed ({exc}); only the negotiated suite is recorded.")
+        full_chain = scanned.chain if scanned and scanned.chain else sent
+        for depth, cert_der in enumerate(full_chain or [der]):
+            cert = x509.load_der_x509_certificate(cert_der)
+            place = "" if depth == 0 else f"chain certificate {depth} ({cert.subject.rfc4514_string()}) "
+            for algorithm, bits, what in certificate_findings(cert):
+                out.append(obs(
+                    algorithm, Usage.SIGNATURE, place + what, key_bits=bits, fix_route=FixRoute.CERTIFICATE_REISSUE,
+                    evidence=cert.signature_algorithm_oid._name if what == "issuer signature" else cipher,
+                ))
+        limitations.append("The chain is inspected as the server sent it; a root it leaves out is not seen."
+                           if full_chain else "Only the leaf certificate is inspected, not the full chain.")
 
-        tls13 = version == "TLSv1.3"
         if tls13 and options.get("probe_groups", True):
             found, note = self._key_exchange(host, port, timeout, obs)
             out += found
             limitations += note
-        # Server authentication is already covered, with key size, by the certificate above.
-        for algorithm, usage, confidence in suite_findings(cipher, version):
-            if usage is Usage.ENCRYPTION:
-                out.append(obs(algorithm, usage, "bulk cipher"))
-            elif usage is Usage.KEY_EXCHANGE and not (tls13 and any(o.usage is usage for o in out)):
-                out.append(obs(algorithm, usage, "key exchange", confidence=confidence))
-                if confidence is Confidence.LOW:
-                    limitations.append("TLS 1.3 key-exchange group could not be probed; use network sensor logs.")
+        groups12 = scanned.tls12_groups if scanned else []
+        for code in groups12:
+            out.append(obs(GROUPS[code], Usage.KEY_EXCHANGE, "TLSv1.2 key exchange group", protocol="TLSv1.2",
+                           evidence=f"scan: accepted {GROUPS[code]} with ECDHE suites when offered alone"))
+        suites = scanned.suites if scanned else {version: [cipher]}
+        if scanned:
+            limitations.append(f"Every accepted suite is listed from the {len(SUITES) + len(TLS13_SUITES)} the scan "
+                               "offers; suites it does not know are not tried. A DHE suite's group size is not read.")
+        else:
+            limitations.append("Only the suite this client negotiated is recorded; "
+                               "other suites the server accepts are not enumerated.")
+        for protocol, names in suites.items():
+            for suite in names:
+                label = f"{protocol} {suite}, " if scanned else ""
+                # Server authentication is already covered, with key size, by the certificate above.
+                for algorithm, usage, confidence in suite_findings(suite, protocol):
+                    if usage is Usage.ENCRYPTION:
+                        out.append(obs(algorithm, usage, label + "bulk cipher", protocol=protocol, evidence=suite))
+                    elif usage is not Usage.KEY_EXCHANGE:
+                        continue
+                    elif protocol == "TLSv1.3" and any(o.usage is usage and o.protocol == protocol for o in out):
+                        continue  # the probed groups say more than the suite
+                    elif algorithm == "ECDH" and groups12 and protocol == "TLSv1.2":
+                        continue  # the TLS 1.2 groups above name the curves
+                    else:
+                        out.append(obs(algorithm, usage, label + "key exchange", protocol=protocol,
+                                       confidence=confidence, evidence=suite))
+                        if confidence is Confidence.LOW and not any("could not be probed" in n for n in limitations):
+                            limitations.append(
+                                "TLS 1.3 key-exchange group could not be probed; use network sensor logs.")
         return out, limitations
 
     @staticmethod

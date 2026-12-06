@@ -68,6 +68,8 @@ def suite_findings(suite: str, protocol: str, group: str | None = None) -> list[
         bulk = "ChaCha20"
     elif "3DES" in name:
         bulk = "3DES"
+    elif "RC4" in name:
+        bulk = "RC4"
     else:
         bulk = suite
     out.append((bulk, Usage.ENCRYPTION, Confidence.HIGH))

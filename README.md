@@ -434,9 +434,12 @@ appears in the target.
 2. **What the probes send.** `tls_endpoint` makes one normal handshake to read the certificate and the
    negotiated suite. It accepts any certificate, because the goal is an inventory, not a trust decision.
    On TLS 1.3 it then sends its own ClientHellos, with no key shares, to learn which groups the server
-   picks and accepts. `ssh_endpoint` reads the server's algorithm list. For each host-key type, one more
-   connection sends a throwaway key to read the host key before authentication. It never logs in.
-   `options: {probe_groups: false}` skips the TLS 1.3 probes.
+   picks and accepts. It also enumerates, with hand-built ClientHellos, every suite the server accepts at
+   TLS 1.0, 1.1, 1.2 and 1.3, the TLS 1.2 ECDHE groups, and the certificate chain the server sends (one
+   handshake per accepted suite or group). `ssh_endpoint` reads the server's algorithm list. For each
+   host-key type, one more connection sends a throwaway key to read the host key before authentication.
+   It never logs in. `options: {probe_groups: false}` skips the TLS 1.3 group probes, and
+   `options: {enumerate: false}` the suite enumeration.
 
 3. **Read the key-exchange results**, shown as locations in the report's appendix:
 
@@ -717,7 +720,7 @@ Each system:
 | `socket_report` | A Socket full-scan export file | The same packages, with Socket's supply-chain alerts (vulnerabilities with CVE/GHSA ids, malware, deprecation). The file may have any name: the CBOM places the lockfiles it names beside it, since whether a target is a file is recorded when it is collected (a run from before that guesses by a `.json`, `.jsonl` or `.ndjson` suffix) | No: reads a file the client exports |
 | `semgrep` | Directory | Cryptographic calls in Python, Java, Go and JavaScript/TypeScript, parsed rather than pattern-matched, and TLS set up in code: Python `ssl` contexts and server settings, Go `tls.Config` (`MinVersion`, `CurvePreferences`), `tls.Listen`, `tls.Dial` and an HTTP transport's `TLSClientConfig`, Node `tls.createServer`, `https.createServer`, `tls.connect` and `minVersion`, and Java `SSLContext.getInstance`, each with a TLS 1.0/1.1 floor reported as a defect and named curves as that key exchange: comments do not match, and key sizes held in variables or constants are read; a size the code does not state as a number or curve name is reported as unknown. Needs Semgrep installed (`pipx install semgrep`, or `options.semgrep: <path>`; tested with 1.188.0, which CI pins); without it the target is reported as not scanned. Files over 1 MB, and files Semgrep does not read (it skips `.mts` and `.cts`, and a suffix in upper case such as `App.PY`), are counted in the limitations as not scanned. Run beside `source_code`, which reads configuration, certificates and JWT settings, and alone reads `.vue` and `.svelte` components, notebooks, Cython and Groovy; a call both report at the same place counts once | No |
 | `code_analyst` | Directory | Cryptography that patterns miss, found by the LLM and held for review | No |
-| `tls_endpoint` | `host:port` | Certificate and suite from one handshake; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
+| `tls_endpoint` | `host:port` | Every suite accepted at TLS 1.0 to 1.3, the TLS 1.2 ECDHE groups, and the certificate chain as sent; for TLS 1.3, which key-exchange group the server picks for clients with and without post-quantum support | Yes: needs network reach |
 | `ssh_endpoint` | `host:port` | Key-exchange, host-key and cipher algorithms the SSH server offers, and its version; never authenticates | Yes |
 | `zeek_logs` | Directory of Zeek `ssl`, `ssh`, `x509` logs | What was negotiated on the wire, weighted by connections | No: reads existing sensor logs |
 | `alb_logs` | Directory of AWS load balancer access logs | Protocol versions and suites real clients used | No |

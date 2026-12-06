@@ -1,0 +1,233 @@
+"""Issue #11: the TLS collector lists every protocol version, suite and group a server accepts, and the chain it
+sends, not only what one client happened to negotiate. Tested against local Python ssl servers."""
+
+import contextlib
+import datetime
+import json
+import socket
+import ssl
+import threading
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
+from test_agent_gaps import cyclonedx_validator
+from test_probes import serve_once
+
+from helpers import run, system
+from qsentinel.collectors.common import suite_findings
+from qsentinel.collectors.tls_endpoint import TLSEndpointCollector
+from qsentinel.collectors.tls_probe import ProbeError
+from qsentinel.collectors.tls_scan import legacy_handshake, legacy_hello, legacy_suites, scan
+from qsentinel.models import Usage
+
+
+def _cert(subject, key, issuer, issuer_key, ca):
+    now = datetime.datetime.now(datetime.UTC)
+    name = lambda cn: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])  # noqa: E731
+    return (x509.CertificateBuilder().subject_name(name(subject)).issuer_name(name(issuer))
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+            .sign(issuer_key, hashes.SHA256()))
+
+
+@pytest.fixture(scope="module")
+def chain_files(tmp_path_factory):
+    """A leaf (RSA 2048) issued by an intermediate (ECDSA P-384) issued by a root (ECDSA P-521). The server
+    sends the leaf and the intermediate, as servers do; the root it leaves out."""
+    root_key, mid_key = ec.generate_private_key(ec.SECP521R1()), ec.generate_private_key(ec.SECP384R1())
+    leaf_key = rsa.generate_private_key(65537, 2048)
+    mid = _cert("Test Intermediate", mid_key, "Test Root", root_key, ca=True)
+    leaf = _cert("localhost", leaf_key, "Test Intermediate", mid_key, ca=False)
+    folder = tmp_path_factory.mktemp("pki")
+    chain, key = folder / "chain.pem", folder / "key.pem"
+    chain.write_bytes(b"".join(c.public_bytes(serialization.Encoding.PEM) for c in (leaf, mid)))
+    key.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return chain, key
+
+
+@contextlib.contextmanager
+def tls_server(chain_files, *, ciphers=None, curve=None, minimum=None, maximum=None):
+    """A local TLS server that completes or refuses as many handshakes as it is sent, until the test ends."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*chain_files)
+    if ciphers:
+        ctx.set_ciphers(ciphers)
+    if curve:
+        ctx.set_ecdh_curve(curve)
+    if minimum:
+        ctx.minimum_version = minimum
+    if maximum:
+        ctx.maximum_version = maximum
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)
+    listener.settimeout(0.2)
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                continue
+            with conn, contextlib.suppress(OSError):
+                conn.settimeout(2)
+                with ctx.wrap_socket(conn, server_side=True):
+                    pass
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join()
+        listener.close()
+
+
+def where(found, algorithm, usage=None):
+    return sorted(o.location for o in found if o.algorithm_raw == algorithm and (usage is None or o.usage is usage))
+
+
+def test_every_accepted_tls12_suite_and_group_is_listed_not_only_the_negotiated_one(chain_files):
+    """A client that negotiates ECDHE says nothing of the static-RSA suite the same server still accepts: that
+    suite has no forward secrecy, so recorded traffic is decrypted by whoever later breaks the one RSA key."""
+    ciphers = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-CHACHA20-POLY1305:AES256-SHA"
+    with tls_server(chain_files, ciphers=ciphers, curve="secp384r1", maximum=ssl.TLSVersion.TLSv1_2) as port:
+        found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    suites = {o.evidence for o in found if o.usage is Usage.ENCRYPTION}
+    assert suites == {"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+                      "TLS_RSA_WITH_AES_256_CBC_SHA"}
+    assert {o.algorithm_raw for o in found if o.usage is Usage.ENCRYPTION} == {"AES-128", "ChaCha20", "AES-256"}
+    assert [o.evidence for o in found if o.algorithm_raw == "RSA" and o.usage is Usage.KEY_EXCHANGE] == [
+        "TLS_RSA_WITH_AES_256_CBC_SHA"]
+    # The ECDHE curve is named (P-384, sized by the knowledge base), not left as a bare ECDH.
+    kex = [o for o in found if o.usage is Usage.KEY_EXCHANGE and o.algorithm_raw != "RSA"]
+    assert [(o.algorithm_raw, o.protocol) for o in kex] == [("secp384r1", "TLSv1.2")]
+    assert all(o.protocol == "TLSv1.2" for o in found)  # the server refuses TLS 1.0 and 1.1
+    assert not any("Only the suite" in n for n in limitations)
+
+
+def test_the_chain_is_read_past_the_leaf_and_the_unsent_root_is_not_invented(chain_files):
+    """An intermediate CA key signs every leaf under it: replacing the leaves while it stays classical leaves
+    the chain forgeable. A root the server does not send cannot be seen, and is said not to be."""
+    with tls_server(chain_files, maximum=ssl.TLSVersion.TLSv1_2) as port:
+        found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    ecdsa = [o for o in found if o.algorithm_raw == "ECDSA" and o.key_bits]
+    assert [(o.key_bits, o.location.split("(", 1)[1]) for o in ecdsa] == [
+        (384, "chain certificate 1 (CN=Test Intermediate) certificate key)")]
+    assert [o.key_bits for o in found if o.location.endswith("(certificate key)")] == [2048]
+    assert not any(o.key_bits == 521 for o in found)
+    assert "a root it leaves out is not seen" in " ".join(limitations)
+    assert not any("Only the leaf" in n for n in limitations)
+    # Read from the TLS 1.2 handshake itself, so it does not depend on Python 3.13's get_unverified_chain.
+    with tls_server(chain_files, maximum=ssl.TLSVersion.TLSv1_2) as port:
+        sent = scan("127.0.0.1", port, 2, tls13=False).chain
+    assert [x509.load_der_x509_certificate(c).subject.rfc4514_string() for c in sent] == [
+        "CN=localhost", "CN=Test Intermediate"]
+
+
+def test_tls13_suites_are_enumerated_alongside_tls12(chain_files):
+    with tls_server(chain_files) as port:
+        found, _ = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    by_protocol: dict[str, set[str]] = {}
+    for o in found:
+        if o.usage is Usage.ENCRYPTION:
+            by_protocol.setdefault(o.protocol, set()).add(o.evidence)
+    # Python's ssl cannot narrow TLS 1.3 suites, so a server offers OpenSSL's three defaults.
+    assert by_protocol["TLSv1.3"] == {"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384",
+                                      "TLS_CHACHA20_POLY1305_SHA256"}
+    assert "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" in by_protocol["TLSv1.2"]
+    assert where(found, "unknown") == []  # the probed TLS 1.3 groups replace the suite's unknown
+
+
+def test_a_tls13_only_server_has_its_chain_read_from_the_handshake_where_python_allows(chain_files):
+    with tls_server(chain_files, minimum=ssl.TLSVersion.TLSv1_3) as port:
+        found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    assert {o.protocol for o in found} == {"TLSv1.3"}
+    intermediate = [o for o in found if "chain certificate 1" in o.location and o.key_bits == 384]
+    if hasattr(ssl.SSLSocket, "get_unverified_chain"):  # Python 3.13+
+        assert intermediate
+    else:
+        assert not intermediate and "Only the leaf certificate is inspected, not the full chain." in limitations
+
+
+@pytest.mark.filterwarnings("ignore:ssl.TLSVersion.TLSv1:DeprecationWarning")
+def test_legacy_protocol_versions_are_found_with_their_suites(chain_files):
+    """TLS 1.0 and 1.1 still accepted beside TLS 1.2 and 1.3 are findings a modern client never sees: it
+    negotiates the newest. They are told by the protocol of the suites accepted there."""
+    seclevel0 = "AES128-SHA:@SECLEVEL=0"
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
+    client.minimum_version = client.maximum_version = ssl.TLSVersion.TLSv1
+    client.set_ciphers(seclevel0)
+    with tls_server(chain_files, ciphers=seclevel0, minimum=ssl.TLSVersion.TLSv1) as port:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as s, client.wrap_socket(s):
+                pass
+        except (ssl.SSLError, OSError):
+            pytest.skip("this OpenSSL build cannot serve TLS 1.0")
+        found, _ = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
+    legacy = {(o.protocol, o.evidence) for o in found if o.usage is Usage.ENCRYPTION and o.protocol != "TLSv1.3"}
+    assert legacy == {(v, "TLS_RSA_WITH_AES_128_CBC_SHA") for v in ("TLSv1.0", "TLSv1.1", "TLSv1.2")}
+
+
+def test_without_enumeration_only_the_negotiated_suite_is_recorded_and_said_so(chain_files):
+    with tls_server(chain_files, maximum=ssl.TLSVersion.TLSv1_2) as port:
+        found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2, "enumerate": False})
+    assert len({o.evidence for o in found if o.usage is Usage.ENCRYPTION}) == 1
+    assert any("Only the suite this client negotiated" in n for n in limitations)
+
+
+def test_the_scan_findings_are_valid_cyclonedx(tmp_path, chain_files):
+    with tls_server(chain_files) as port:
+        target = f"127.0.0.1:{port}"
+        _, _, out = run(tmp_path, [system(targets=[{"collector": "tls_endpoint", "target": target,
+                                                    "options": {"timeout": 2}}])],
+                        scope_paths=[], scope={"hosts": ["127.0.0.1"]})
+    bom = json.loads((out / "cbom.json").read_text(encoding="utf-8"))
+    locations = {o["location"] for c in bom["components"] for o in c["evidence"]["occurrences"]}
+    assert f"tls://{target}" in locations
+    assert [e.message for e in cyclonedx_validator().iter_errors(bom)] == []
+
+
+# --- the scan's reading of replies ---
+
+def test_a_server_that_hangs_up_without_answering_refuses_the_offer():
+    port = serve_once(b"")
+    assert legacy_handshake("127.0.0.1", port, legacy_hello(None, 0x0303, [0x002F], [0x0017]), 2) is None
+
+
+def test_a_reply_that_is_not_a_server_hello_is_an_error_not_a_refusal():
+    port = serve_once(b"\x16\x03\x03\x00\x04\x0b\x00\x00\x00")  # a Certificate first
+    with pytest.raises(ProbeError):
+        legacy_handshake("127.0.0.1", port, legacy_hello(None, 0x0303, [0x002F], [0x0017]), 2)
+
+
+def server_hello(suite: int, version: int = 0x0303) -> bytes:
+    body = version.to_bytes(2, "big") + b"\x00" * 32 + b"\x00" + suite.to_bytes(2, "big") + b"\x00"
+    handshake = b"\x02" + len(body).to_bytes(3, "big") + body + b"\x0e\x00\x00\x00"  # and ServerHelloDone
+    return b"\x16\x03\x03" + len(handshake).to_bytes(2, "big") + handshake
+
+
+def test_a_suite_the_scan_did_not_offer_is_an_error_not_a_finding():
+    """Reporting a suite we never offered would put a made-up algorithm in the inventory."""
+    port = serve_once(server_hello(0x1301))
+    with pytest.raises(ProbeError, match="not offered"):
+        legacy_suites("127.0.0.1", port, 0x0303, 2)
+
+
+def test_a_server_answering_at_a_lower_version_does_not_count_as_speaking_the_offered_one():
+    port = serve_once(server_hello(0x002F, version=0x0302))
+    assert legacy_suites("127.0.0.1", port, 0x0303, 2) == ([], [])
+
+
+def test_an_rc4_suite_is_reported_as_rc4_not_as_its_suite_name():
+    """The enumeration offers RC4 suites so that a server still accepting them is found; the knowledge base
+    must recognise what it found."""
+    assert ("RC4", Usage.ENCRYPTION) in [(a, u) for a, u, _ in suite_findings("TLS_RSA_WITH_RC4_128_SHA", "TLSv1.2")]

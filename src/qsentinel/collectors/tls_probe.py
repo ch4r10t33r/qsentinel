@@ -51,6 +51,7 @@ class ProbeError(Exception):
 class ProbeResult:
     tls13: bool
     selected: int | None = None  # group code the server asked for
+    suite: int | None = None  # cipher suite the server chose
     alert: int | None = None  # TLS alert description, when the server refused
 
     @property
@@ -76,8 +77,8 @@ def _extension(kind: int, data: bytes) -> bytes:
     return _u16(kind) + _vec16(data)
 
 
-def client_hello(server_name: str | None, groups: list[int]) -> bytes:
-    """A TLS 1.3-only ClientHello offering ``groups`` with an empty key_share list."""
+def client_hello(server_name: str | None, groups: list[int], suites: list[int] | None = None) -> bytes:
+    """A TLS 1.3-only ClientHello offering ``groups`` (and ``suites``) with an empty key_share list."""
     extensions = b""
     if server_name:
         try:
@@ -91,7 +92,7 @@ def client_hello(server_name: str | None, groups: list[int]) -> bytes:
     extensions += _extension(_EXT_KEY_SHARE, _vec16(b""))
     body = (
         b"\x03\x03" + os.urandom(32) + _vec8(os.urandom(32))  # legacy version, random, session id
-        + _vec16(b"".join(_u16(s) for s in _SUITES)) + b"\x01\x00" + _vec16(extensions)
+        + _vec16(b"".join(_u16(s) for s in suites or _SUITES)) + b"\x01\x00" + _vec16(extensions)
     )
     handshake = b"\x01" + struct.pack("!I", len(body))[1:] + body
     return bytes([_HANDSHAKE]) + b"\x03\x01" + _vec16(handshake)
@@ -110,6 +111,7 @@ def parse_reply(record_type: int, payload: bytes) -> ProbeResult:
         random = hello[2:34]
         offset = 34
         offset += 1 + hello[offset]  # session id
+        (suite,) = struct.unpack_from("!H", hello, offset)
         offset += 2 + 1  # cipher suite, compression
         (ext_len,) = struct.unpack_from("!H", hello, offset)
         offset += 2
@@ -129,7 +131,7 @@ def parse_reply(record_type: int, payload: bytes) -> ProbeResult:
         return ProbeResult(tls13=False)
     if random != _HRR_RANDOM and selected is None:
         raise ProbeError("TLS 1.3 ServerHello without a key share")
-    return ProbeResult(tls13=True, selected=selected)
+    return ProbeResult(tls13=True, selected=selected, suite=suite)
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -142,9 +144,9 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return data
 
 
-def probe(host: str, port: int, groups: list[int], timeout: float = 5.0) -> ProbeResult:
+def probe(host: str, port: int, groups: list[int], timeout: float = 5.0, suites: list[int] | None = None) -> ProbeResult:
     with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.sendall(client_hello(host, groups))
+        sock.sendall(client_hello(host, groups, suites))
         header = _recv_exact(sock, 5)
         record_type, _version, length = struct.unpack("!BHH", header)
         if length > _MAX_RECORD:
