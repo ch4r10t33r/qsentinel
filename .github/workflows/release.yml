@@ -56,7 +56,12 @@ jobs:
       - if: steps.version.outputs.release == 'true'
         run: uv run mypy
       - if: steps.version.outputs.release == 'true'
+        name: Install Semgrep for the semgrep collector tests
+        run: uv tool install semgrep==1.188.0  # as in ci.yml: the version the collector is tested with
+      - if: steps.version.outputs.release == 'true'
         run: uv run pytest -q
+        env:
+          QSENTINEL_REQUIRE_SEMGREP: "1"  # fail, rather than skip, the Semgrep tests if it is missing
 
   python:
     needs: check
