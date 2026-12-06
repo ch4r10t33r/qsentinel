@@ -126,9 +126,10 @@ Numbers are stable, because code and tests cite them.
       lists it and the change history shows it as marked, not resolved. A covering marker is set aside only
       when the marked matches with that evidence in the file are exactly as before (same reasons, as many of
       each) and none is where the finding was, so deleting a real call beside an example that was already
-      marked shows as resolved. Any other change reads as marked: that may understate a fix, never hide one. A comment line counts as looking like
-      code when it has a call, an assignment, `::`, `->`, a trailing `;`, `new`, `import`, `require`, or a
-      single `key: value,` field of an object or struct literal.
+      marked shows as resolved. Any other change reads as marked: that may understate a fix, never hide one.
+      A comment line counts as looking like code when it has a call, an assignment, `::`, `->`, a trailing
+      `;`, `new`, `import`, `require`, or a single `key: value,` field of an object or struct literal (a quoted last field needs no comma; a JSDoc
+      ` * ` prefix is allowed).
     - **13k. TLS set up in code is listed to confirm at run time, not scored.** The linked TLS library and the
       deployed certificate decide what is negotiated, not the code. Scored as unknown, such contexts pulled
       every readiness score towards the middle. So they are their own kind, `runtime`: in the inventory and

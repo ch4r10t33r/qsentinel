@@ -217,6 +217,8 @@ SWALLOWED = [
     'algorithm: "RS256",',  # object literal fields
     'namedCurve: "P-256",',
     "MinVersion: tls.VersionTLS10,",  # a Go struct literal field
+    'namedCurve: "P-256"',  # the last field of a literal has no comma
+    ' *   algorithm: "RS256",',  # a field inside a JSDoc or Javadoc example
 ]
 JSX_OPEN = "return (<p>\n/* not a comment in JSX text\n"
 
@@ -229,7 +231,7 @@ def test_one_code_like_form_alone_keeps_a_swallowed_line_reported(line):
 
 
 @pytest.mark.parametrize("prose", ["Supported: RSA, ECDSA,", "Keys are RSA-2048, rotated yearly,",
-                                   "note: we use RSA and ECDSA, not DSA"])
+                                   "note: we use RSA and ECDSA, not DSA", "Default: RSA", " * Default: ECDSA"])
 def test_prose_with_a_colon_and_commas_stays_a_mention(prose):
     """The literal-field form is one key and one value: a sentence in a real block comment is not code."""
     split = split_lines("/*\n" + prose + "\n*/\n", syntax_for(Path("a.js")))[1]
@@ -239,6 +241,13 @@ def test_prose_with_a_colon_and_commas_stays_a_mention(prose):
 def test_a_literal_field_swallowed_by_a_misread_comment_is_reported_as_use(tmp_path):
     reported, _, mentioned, _ = _collect(tmp_path, {"page.jsx": JSX_OPEN + 'namedCurve: "P-256",\n</p>);\n'})
     assert {loc for loc, _ in reported} == {"page.jsx:3"} and not mentioned
+
+
+def test_a_literal_field_in_a_jsdoc_example_is_reported_as_low_confidence_use(tmp_path):
+    """JSDoc is where JavaScript keeps its block comments; a field there that names an algorithm is kept as
+    suspect, like any other code-like comment line, not counted only as a mention."""
+    reported, _, mentioned, _ = _collect(tmp_path, {"sign.js": '/**\n * Options:\n *   algorithm: "RS256"\n */\n'})
+    assert {loc for loc, _ in reported} == {"sign.js:3"} and not mentioned
 
 
 # --- Markers ---
