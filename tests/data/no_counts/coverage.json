@@ -1,0 +1,50 @@
+[
+  {
+    "collector": "tls_endpoint",
+    "system": "edge",
+    "target": "a.example:443",
+    "ok": true,
+    "observations": 2,
+    "limitations": [],
+    "error": null,
+    "target_is_file": null,
+    "suppressed": [],
+    "in_comments": []
+  },
+  {
+    "collector": "tls_endpoint",
+    "system": "edge",
+    "target": "b.example:443",
+    "ok": true,
+    "observations": 2,
+    "limitations": [],
+    "error": null,
+    "target_is_file": null,
+    "suppressed": [],
+    "in_comments": []
+  },
+  {
+    "collector": "tls_endpoint",
+    "system": "edge",
+    "target": "c.example:443",
+    "ok": true,
+    "observations": 2,
+    "limitations": [],
+    "error": null,
+    "target_is_file": null,
+    "suppressed": [],
+    "in_comments": []
+  },
+  {
+    "collector": "ssh_endpoint",
+    "system": "ops",
+    "target": "c.example:22",
+    "ok": true,
+    "observations": 0,
+    "limitations": [],
+    "error": null,
+    "target_is_file": null,
+    "suppressed": [],
+    "in_comments": []
+  }
+]

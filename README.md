@@ -1006,7 +1006,9 @@ guidance; and an appendix listing every location of every finding.
     - {id: "vendor:Example Hosting", ready: true, note: "hybrid TLS from Q2 2027 (contract schedule 4)"}
   ```
 
-  Systems that depend on each other are reported as a cycle and planned in one wave. The order is also
+  Protocols are grouped by family: TLSv1.2, TLSv1.3 and SSLv3 findings, and a declaration of any of them,
+  are all `protocol:TLS`, and SSH-2 is `protocol:SSH`. Systems that depend on each other are reported as a
+  cycle and planned in one wave. The order is also
   written to `run.json` under `migration`.
 - **Rubric.** Eight activities from the NCSC migration timeline are scored 0 to 4. Four are computed
   from the scan; the others are rated by a named reviewer with `rate`. A milestone's status is its

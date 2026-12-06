@@ -225,7 +225,9 @@ class CryptoAsset(BaseModel):
     locations: list[str]
     evidence: list[str]
     observation_count: int
-    # Share of its system's observed connections for the same usage, for a finding observed in use; None otherwise.
+    # Connections counted by log and sensor collectors (engine.scoring.TRAFFIC_COLLECTORS); None if none saw it.
+    connections: int | None = None
+    # Its share of those connections for its system and usage; None without connection counts.
     traffic_share: float | None = None
     occurrences: list[Occurrence] = []  # every place it was seen, in file and line order
     package: Package | None = None  # the dependency that brings it, for findings from dependencies

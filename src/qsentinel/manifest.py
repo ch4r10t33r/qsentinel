@@ -14,11 +14,27 @@ Hop = Literal["external", "internal"]
 KINDS = ("system", "library", "protocol", "hsm", "vendor")
 
 
+
+
+def protocol_family(protocol: str) -> str:
+    """The protocol a migration depends on, whatever version a collector recorded: TLSv1.2, TLSv1.3, SSLv3 and
+    TLS are all TLS; SSH-2 is SSH. A post-quantum path belongs to the protocol (TLS 1.3 hybrid key exchange
+    is the path for a TLS 1.2 endpoint too), and one declaration in the manifest must cover every version."""
+    name = protocol.strip()
+    if re.fullmatch(r"(?i)(?:TLS|SSL)(?:[ _-]?v?\d+(?:\.\d+)*)?", name):
+        return "TLS"
+    if re.fullmatch(r"(?i)SSH(?:[ _-]?v?\d+(?:\.\d+)*)?", name):
+        return "SSH"
+    return name
+
+
 def _ref(value: str) -> str:
     kind, sep, name = value.partition(":")
     if not sep or kind not in KINDS or not name.strip():
         raise ValueError(f"{value!r} is not a dependency reference: write kind:name, kind one of {', '.join(KINDS)}")
-    return f"{kind}:{name.strip()}"
+    return f"{kind}:{protocol_family(name) if kind == 'protocol' else name.strip()}"
+
+
 # An option name that says it holds a credential. The manifest is copied into the evidence bundle, so a credential
 # must come from an environment variable, named by an option ending in _env.
 _CREDENTIAL = re.compile(r"token|passw|secret|api_?key|bearer|authori[sz]ation|credential|cookie|session|private_?key",
