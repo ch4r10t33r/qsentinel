@@ -17,6 +17,7 @@ Defences, all server-side:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -133,7 +134,20 @@ class Queue:
             return "finding"
         return None
 
-    def decide(self, subject_id: str, verdict: str, reason: str) -> str:
+    def view(self) -> str:
+        """What a decision form was shown against: the assessment's findings and the proposed targets. A ruling
+        records the files the finding is seen in when it is made, so it must be the page the reviewer saw."""
+        digest = hashlib.sha256()
+        for name in ("inventory.json", "proposals.json"):
+            path = self.out / name
+            digest.update(path.read_bytes() if path.exists() else b"")
+            digest.update(b"\0")
+        return digest.hexdigest()
+
+    def decide(self, subject_id: str, verdict: str, reason: str, view: str | None = None) -> str:
+        if view is not None and not _same(view, self.view()):
+            raise ValueError("The assessment changed since this page was shown (assess was re-run); nothing was "
+                             "recorded. Review the finding again on the reloaded page.")
         kind = self.subject_type(subject_id)
         if kind is None:
             raise ValueError(f"no proposed target or finding with id {subject_id}")
@@ -195,7 +209,8 @@ class Queue:
                 f"{_e(d.at[:10])}. Re-run assess to apply it.</p>") if d else ""
 
     def _target(self, p: dict, session: dict, decided) -> str:
-        actions = (self._form(session, "/decide", {"id": p["id"]}, [("approve", "Approve"), ("reject", "Reject")])
+        actions = (self._form(session, "/decide", {"id": p["id"], "view": self.view()},
+                              [("approve", "Approve"), ("reject", "Reject")])
                    if self.signer.may("target") else '<p class="muted">Needs the scope role.</p>')
         scope = "in scope" if p.get("in_scope") else "OUTSIDE THE AUTHORISED SCOPE: cannot be approved"
         return (f'<div class="item"><b>{_e(p["system"])} / {_e(p["collector"])} / <code>{_e(p["target"])}</code></b>'
@@ -218,7 +233,7 @@ class Queue:
             buttons = [("approve", "Confirm (real)"), ("reject", "Reject (false positive)")]
             if a.get("kind") != "runtime":
                 buttons.append(("accept", "Accept the risk (reason required)"))
-            actions = self._form(session, "/decide", {"id": a["id"]}, buttons)
+            actions = self._form(session, "/decide", {"id": a["id"], "view": self.view()}, buttons)
         else:
             actions = '<p class="muted">Needs the review role.</p>'
         return (f'<div class="item"><b>{_e(a["system"])}: {_e(a["algorithm"])} ({_e(a["usage"])})</b> '
@@ -321,7 +336,8 @@ def _handler(queue: Queue) -> type[BaseHTTPRequestHandler]:
             try:
                 with queue.lock:
                     if path == "/decide":
-                        message = ("ok", queue.decide(form.get("id", ""), form.get("verdict", ""), form.get("reason", "")))
+                        message = ("ok", queue.decide(form.get("id", ""), form.get("verdict", ""),
+                                                      form.get("reason", ""), form.get("view", "")))
                     elif path == "/signoff":
                         message = ("ok", queue.signoff())
                     else:

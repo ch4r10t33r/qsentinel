@@ -323,7 +323,7 @@ Everything works offline. No identity provider is involved.
    name it is reached by: the address given, or, listening on every address (`--host 0.0.0.0`), this
    machine's name, or the name given with `--public-host`, which the printed link uses. Decisions made in the queue
    are signed with your key, exactly as with `decide`. Your roles are checked on the server for every
-   action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page.
+   action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page. A decision posted from a page shown before `assess` was re-run is refused, so a ruling never covers files the page did not show.
    Rubric ratings and coverage reviews are recorded with `rate` and `cover`. Stop the queue with Ctrl-C.
 
 **What happens to existing decisions.** An engagement without `reviewers.yaml` works as before. When the

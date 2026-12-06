@@ -65,6 +65,8 @@ class Client:
         return re.search(r'name="csrf" value="([^"]+)"', page).group(1)
 
     def post(self, path, fields, headers=None):
+        if path == "/decide":  # the page each form is on, as a browser would send it
+            fields = {"view": self.queue.view(), **fields}
         return self.request("POST", path, urlencode(fields),
                             {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})})
 
@@ -228,3 +230,21 @@ def test_a_remote_queue_on_every_address_answers_the_machines_name_and_prints_a_
         assert queue.login_url.startswith(f"http://review.example:{queue.port}/login?token=")
     finally:
         queue.server.server_close()
+
+
+def test_a_decision_made_on_a_page_older_than_the_assessment_is_refused(serve):
+    """An acceptance or rejection records the files the finding is seen in. Made from a page shown before assess
+    was re-run, it would cover files the reviewer never saw."""
+    out, client = serve(["review"])
+    client.login()
+    _, page = client.request("GET", "/")
+    shown = re.search(r'name="view" value="([^"]+)"', page).group(1)
+    inventory = json.loads((out / "inventory.json").read_text(encoding="utf-8"))
+    inventory[0]["occurrences"].append({"target": "repo", "location": "other.py:9", "evidence": "x"})
+    (out / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")  # assess re-ran meanwhile
+    client.post("/decide", {"id": "f1", "verdict": "reject", "reason": "", "csrf": client.csrf(), "view": shown})
+    _, page = client.request("GET", "/")
+    assert "The assessment changed since this page was shown" in page and decisions(out) == []
+    client.post("/decide", {"id": "f1", "verdict": "reject", "reason": "", "csrf": client.csrf(),
+                            "view": re.search(r'name="view" value="([^"]+)"', page).group(1)})
+    assert [d["files"] for d in decisions(out)] == [[["repo", "app.py"], ["repo", "other.py"]]]
