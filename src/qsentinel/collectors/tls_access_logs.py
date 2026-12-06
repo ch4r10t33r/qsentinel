@@ -26,6 +26,42 @@ DEFAULT_FIELDS = {
 _UNSET = {None, "", "-", "none", "NONE"}
 
 
+class TLSTally:
+    """Connections counted by (location, protocol, suite, group, location kind): one access-log line or one
+    SIEM result row at a time, read through ``get`` (a field name such as "protocol" -> its value)."""
+
+    def __init__(self) -> None:
+        self.seen: Counter = Counter()
+        self.no_group = 0  # TLS 1.3 connections with no key-exchange group recorded
+
+    def add(self, get, fallback: str, count: int = 1, port=None) -> bool:
+        """Count ``count`` connections; False, counting nothing, if the record has no TLS protocol or cipher.
+        ``fallback`` names where they were seen when the record has no host: a name, not an endpoint."""
+        protocol, cipher = get("protocol"), get("cipher")
+        if protocol in _UNSET or cipher in _UNSET:
+            return False
+        group = None if get("group") in _UNSET else get("group")
+        protocol = normalise_protocol(str(protocol))
+        if protocol.endswith("1.3") and not group:
+            self.no_group += count
+        host = get("host")
+        where = (fallback, LocationKind.OTHER) if host in _UNSET else \
+            (str(host) if port in _UNSET else f"{host}:{port}", None)
+        self.seen[(where[0], protocol, str(cipher), group, where[1])] += count
+        return True
+
+    def observations(self, collector: str, target: str) -> list[Observation]:
+        return [
+            Observation(
+                collector=collector, target=target, location=host, protocol=protocol, algorithm_raw=algorithm,
+                usage=usage, confidence=confidence, evidence=cipher + (f" group:{group}" if group else ""), count=count,
+                location_kind=kind,
+            )
+            for (host, protocol, cipher, group, kind), count in self.seen.items()
+            for algorithm, usage, confidence in suite_findings(cipher, protocol, group)
+        ]
+
+
 @register
 class TLSAccessLogsCollector(Collector):
     name = "tls_access_logs"
@@ -37,8 +73,8 @@ class TLSAccessLogsCollector(Collector):
         fields = {k: [options["fields"][k]] if k in options.get("fields", {}) else v for k, v in DEFAULT_FIELDS.items()}
         pattern = re.compile(options["pattern"]) if options.get("pattern") else None
 
-        seen: Counter = Counter()  # (host, protocol, cipher, group, location kind) -> connections
-        bad = no_tls = no_group = 0
+        tally = TLSTally()
+        bad = no_tls = 0
         for path in log_files(target):
             with open_text(path) as f:
                 for line in f:
@@ -57,31 +93,14 @@ class TLSAccessLogsCollector(Collector):
                     if get is None:
                         bad += 1
                         continue
-                    protocol, cipher = get("protocol"), get("cipher")
-                    if protocol in _UNSET or cipher in _UNSET:
-                        no_tls += 1
-                        continue
-                    group = None if get("group") in _UNSET else get("group")
-                    protocol = normalise_protocol(str(protocol))
-                    no_group += protocol.endswith("1.3") and not group
-                    host = get("host")
-                    # Without a host, the log file's name stands in for it: a name, not an endpoint.
-                    where = (path.name, LocationKind.OTHER) if host in _UNSET else (str(host), None)
-                    seen[(where[0], protocol, str(cipher), group, where[1])] += 1
+                    # Without a host, the log file's name stands in for it.
+                    no_tls += not tally.add(get, path.name)
 
-        out = [
-            Observation(
-                collector=self.name, target=target, location=host, protocol=protocol, algorithm_raw=algorithm,
-                usage=usage, confidence=confidence, evidence=cipher + (f" group:{group}" if group else ""), count=count,
-                location_kind=kind,
-            )
-            for (host, protocol, cipher, group, kind), count in seen.items()
-            for algorithm, usage, confidence in suite_findings(cipher, protocol, group)
-        ]
+        out = tally.observations(self.name, target)
         limitations = ["Covers only connections logged during the period the files span."]
-        if no_group:
+        if tally.no_group:
             limitations.append(
-                f"{no_group} TLS 1.3 connection(s) had no key-exchange group logged, so it is reported as unknown. "
+                f"{tally.no_group} TLS 1.3 connection(s) had no key-exchange group logged, so it is reported as unknown. "
                 "nginx can log it with $ssl_curve."
             )
         if no_tls:

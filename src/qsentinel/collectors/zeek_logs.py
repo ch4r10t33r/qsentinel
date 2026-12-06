@@ -12,7 +12,7 @@ from collections import Counter
 
 from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
-from .common import log_files, normalise_protocol, open_text, ssh_cipher, ssh_host_key, ssh_kex, suite_findings
+from .common import log_files, normalise_protocol, open_text, ssh_findings, suite_findings
 
 _UNSET = {None, "", "-", "(empty)"}
 _CERT_ROUTE = FixRoute.CERTIFICATE_REISSUE
@@ -71,14 +71,9 @@ class ZeekLogsCollector(Collector):
                         seen[(where, protocol, algorithm, usage, None, confidence, evidence, FixRoute.CONFIGURATION)] += 1
                 elif kind == "ssh":
                     where = f"{row.get('id.resp_h')}:{row.get('id.resp_p')}"
-                    for field, mapper, usage, route in (
-                        ("kex_alg", ssh_kex, Usage.KEY_EXCHANGE, FixRoute.CONFIGURATION),
-                        ("host_key_alg", ssh_host_key, Usage.SIGNATURE, FixRoute.KEY_REPLACEMENT),
-                        ("cipher_alg", lambda n: (ssh_cipher(n), None), Usage.ENCRYPTION, FixRoute.CONFIGURATION),
-                    ):
-                        if (value := _get(row, field)) and (mapped := mapper(value)):
-                            algorithm, ssh_bits = mapped
-                            seen[(where, "SSH-2", algorithm, usage, ssh_bits, Confidence.HIGH, value, route)] += 1
+                    for algorithm, usage, ssh_bits, value, route in ssh_findings(
+                            _get(row, "kex_alg"), _get(row, "host_key_alg"), _get(row, "cipher_alg")):
+                        seen[(where, "SSH-2", algorithm, usage, ssh_bits, Confidence.HIGH, value, route)] += 1
                 else:
                     where = f"certificate {_get(row, 'certificate.subject') or 'unknown subject'}"[:120]
                     if key_type := _get(row, "certificate.key_type"):

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Hop = Literal["external", "internal"]
 # What a migration can wait on (engine/migration.py), as "kind:name", e.g. "hsm:Thales Luna 7".
@@ -18,13 +19,40 @@ def _ref(value: str) -> str:
     if not sep or kind not in KINDS or not name.strip():
         raise ValueError(f"{value!r} is not a dependency reference: write kind:name, kind one of {', '.join(KINDS)}")
     return f"{kind}:{name.strip()}"
+# An option name that says it holds a credential. The manifest is copied into the evidence bundle, so a credential
+# must come from an environment variable, named by an option ending in _env.
+_CREDENTIAL = re.compile(r"token|passw|secret|api_?key|bearer|authori[sz]ation|credential|cookie|session|private_?key",
+                         re.IGNORECASE)
+_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
+
+
+def credential_problem(options: dict) -> str | None:
+    """Why ``options`` would put a credential in the manifest, or None. Never quotes a value: it may be the secret."""
+    for key, value in options.items():
+        if str(key).lower().endswith("_env"):
+            if not isinstance(value, str) or not _ENV_NAME.fullmatch(value):
+                return (f"options.{key} must name an environment variable (capitals, digits and underscores, at "
+                        "most 64 characters), not hold the credential itself")
+        elif _CREDENTIAL.search(str(key)):
+            return (f"options.{key} would put a credential in the manifest, which is copied into the evidence "
+                    "bundle: set an environment variable and name it in options.token_env")
+    return None
 
 
 class Target(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)  # the refused input may be a credential
+
     collector: str
     target: str
     options: dict = {}
     exposure: Hop | None = None  # overrides the system's, e.g. an internal API of a public system
+
+    @field_validator("options")
+    @classmethod
+    def _no_credentials(cls, options: dict) -> dict:
+        if problem := credential_problem(options):
+            raise ValueError(problem)
+        return options
 
 
 class System(BaseModel):
@@ -115,6 +143,8 @@ class BundleConfig(BaseModel):
 
 
 class Manifest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)  # errors may be about an option holding a credential
+
     client_id: str
     profile: str = "default"
     authorized_by: str

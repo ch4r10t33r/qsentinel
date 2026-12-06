@@ -186,6 +186,8 @@ class Coverage(BaseModel):
     target: str
     ok: bool
     observations: int = 0
+    # Protocols of what it reported (TLSv1.3, SSH-2, ...): what a search-driven run examined depends on its results.
+    protocols: list[str] = []
     limitations: list[str] = []
     error: str | None = None
     # Whether a path target is a file (a Socket export, a single log) rather than a folder, recorded when it was

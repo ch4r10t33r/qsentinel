@@ -108,6 +108,7 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                 found = [o for o in found if o.suppressed is None and not o.in_comment]
                 observations += found
                 record.ok, record.observations = True, len(found)
+                record.protocols = sorted({o.protocol for o in found if o.protocol})
 
     (out / "observations.jsonl").write_text("".join(o.model_dump_json() + "\n" for o in observations), encoding="utf-8")
     (out / "coverage.json").write_text(json.dumps([c.model_dump() for c in coverage], indent=2), encoding="utf-8")
