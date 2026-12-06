@@ -157,8 +157,9 @@ Numbers are stable, because code and tests cite them.
       dragging the readiness score, so it is reported apart, and it covers only the files it was seen in,
       so new uses are ruled on afresh. A rejection (false positive) is scoped to its files the same way, so a
       new genuine use is never dismissed with an old one; one recorded before that has no files and keeps
-      covering every place, with a note. Files are recorded under the target as the manifest names it, so
-      moving or renaming a target lapses every ruling scoped to it (the lapse note names file and target), and
+      covering every place, with a note (only a line without `files` does; an empty list covers nothing
+      new). A lapsed rejection, like a lapsed acceptance, shows in the change history as re-opened. Files
+      are recorded under the target as the manifest names it, so moving or renaming a target lapses every ruling scoped to it (the lapse note names file and target), and
       a target scanned from a fresh temporary checkout path on each run would lapse them on every run; a target
       with rulings needs a stable name. Runtime items (13k) cannot be accepted. A qsentinel older than
       `accept` cannot read a run directory that holds an accepted finding. What it does in the report is in

@@ -263,14 +263,14 @@ report through review to the exports.
    ```
 
    ```
-   20261206T085703Z -> 20261206T085712Z: 1 new, 1 resolved, 0 accepted as a risk (not resolved), 0 re-opened (accepted before), 0 marked as describing cryptography (not resolved), 0 not re-examined (not re-scanned cleanly; not resolved), 0 re-rated
+   20261206T085703Z -> 20261206T085712Z: 1 new, 1 resolved, 0 accepted as a risk (not resolved), 0 re-opened (accepted or rejected before), 0 marked as describing cryptography (not resolved), 0 not re-examined (not re-scanned cleanly; not resolved), 0 re-rated
      new        low      acme-api / SHA-256 (hash) at payments.py:21
      resolved   medium   acme-api / MD5 (hash) at payments.py:21  [moved to test or example code]
    ```
 
    Here the MD5 call was replaced and a test that uses MD5 was added. A finding is *resolved* only when
    the place it was seen was scanned again cleanly. Otherwise it is *not re-examined*. A newly marked
-   finding is *marked*, an accepted one *accepted*, and a lapsed acceptance *re-opened*; none of these
+   finding is *marked*, an accepted one *accepted*, and one whose acceptance or rejection lapsed *re-opened*; none of these
    counts as resolved. Any new assessment returns the report to draft, so sign off again.
 
 Code that only names algorithms, such as detection tables or lookups, should be marked rather than
@@ -633,7 +633,7 @@ and the collectors (the image has it).
 | Command | What it does |
 |---|---|
 | `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
-| `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding. A finding rejected as a false positive is rejected for the files it is seen in now: if it later appears in another file, the rejection lapses and the finding waits for a new ruling, so a new real use is never dismissed unseen. A rejection recorded before this (with no files) still covers every place, and its note says so; reject again to scope it |
+| `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding. A finding rejected as a false positive is rejected for the files it is seen in now: if it later appears in another file, the rejection lapses and the finding waits for a new ruling, so a new real use is never dismissed unseen; `diff` shows it as re-opened. The reason is optional for approve and reject. A rejection recorded before this, a `decisions.jsonl` line with no `files` field, still covers every place, and its note says so; reject again to scope it. Removing `files` from a line by hand has the same effect, so `decisions.jsonl` needs the same protection as before |
 | `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling; the note names the file and its target. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted. Files are recorded under the target as the manifest names it, so moving or renaming a target lapses every acceptance and rejection on it, and a collector that scans a different temporary checkout path on each run lapses them on every run: give any target with rulings a stable name (a fixed checkout path) |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |

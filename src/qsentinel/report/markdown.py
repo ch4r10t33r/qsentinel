@@ -497,7 +497,7 @@ def _changes(changes: dict | None) -> list[str]:
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
             f"resolved{gap}, {marked_counts([c['reason'] for c in marked])} (not resolved), {len(risks)} accepted "
-            f"as a risk (not resolved), {len(reopened)} re-opened (accepted before), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            f"as a risk (not resolved), {len(reopened)} re-opened (accepted or rejected before), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
             "with `qsentinel diff <dir>`.")
     if not (new or resolved or risks or reopened or marked or unexamined or changed):
         return [head]

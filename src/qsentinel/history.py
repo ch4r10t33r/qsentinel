@@ -199,13 +199,15 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     snapshot from before it was kept), any covering marker counts: such a fix then shows as marked, which
     understates progress but hides nothing. One a person
     accepted as a risk is "accepted": it is still there, so it is never called resolved. One whose acceptance
-    was withdrawn or lapsed is "re-opened", not new: it was there all along. One that was accepted and is
+    was withdrawn or lapsed is "re-opened", not new: it was there all along. So is one a person had
+    rejected as a false positive whose rejection was withdrawn or lapsed. One that was accepted and is
     now gone is judged like any other gone finding, so a fix made while it was accepted shows as resolved.
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
     accepted_now = {a.id: a for a in after if accepted(a)}
     accepted_before = {a.id: a for a in before if accepted(a) and not a.non_production}
+    rejected_before = {a.id for a in before if dismissed(a) and not a.non_production}
     present = {a.id for a in after}
     tests_before, tests_after = _test_files(before), _test_files(after)
 
@@ -286,12 +288,13 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         if shifts:
             changed.append(row(b, change="; ".join(shifts)))
     return {
-        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys())],
+        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys() - rejected_before)],
         "resolved": resolved,
         "accepted": accepted_,
-        "reopened": [row(new[i], reason=f"accepted before; now {new[i].review.value.replace('_', ' ')}"
+        "reopened": [row(new[i], reason=f"{'accepted' if i in accepted_before else 'rejected as a false positive'} "
+                         f"before; now {new[i].review.value.replace('_', ' ')}"
                          + (f" ({new[i].review_note})" if new[i].review_note else ""))
-                     for i in sorted(new.keys() & accepted_before.keys())],
+                     for i in sorted(new.keys() & (accepted_before.keys() | rejected_before))],
         "marked": marked,
         "unexamined": unexamined,
         "changed": changed,
