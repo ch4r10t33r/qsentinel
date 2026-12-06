@@ -1,5 +1,15 @@
 [
  {
+  "service": "sts",
+  "operation": "get_caller_identity",
+  "params": {},
+  "response": {
+   "UserId": "AIDAEXAMPLE",
+   "Account": "111122223333",
+   "Arn": "arn:aws:iam::111122223333:user/auditor"
+  }
+ },
+ {
   "service": "kms",
   "operation": "list_keys",
   "params": {},

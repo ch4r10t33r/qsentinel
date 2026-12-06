@@ -49,6 +49,9 @@ def area_statuses(
             by = sorted({f"{c.collector} on {c.system}" for c in mine})
             if by:
                 status, detail = "covered", ", ".join(by)
+                if all(c.collector in area.partly for c in mine):
+                    detail += ". Partly: " + "; ".join(f"{name} {area.partly[name]}"
+                                                      for name in sorted({c.collector for c in mine}))
             elif decision := manual.get(area_id) or manual.get(area.id):
                 status, detail = "covered_manually", f"{decision.by}, {decision.at[:10]}: {decision.reason}"
             elif reason := manifest.not_applicable.get(area_id) or manifest.not_applicable.get(area.id):

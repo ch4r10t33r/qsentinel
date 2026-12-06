@@ -4,9 +4,12 @@ Unlike the audit-log collectors, which see only keys used in the period the logs
 exists. One collector per provider; the target names the account and the scope must list it under
 ``cloud``:
 
-* ``aws_inventory``, target ``aws:<region>``: KMS keys, ACM certificates, ELBv2 HTTPS/TLS listener policies.
+* ``aws_inventory``, target ``aws:<account id>/<region>``: KMS keys, ACM certificates, ELBv2 HTTPS/TLS listener
+  policies. The account the credentials resolve to (sts:GetCallerIdentity) must be the one named, or nothing is
+  read: the ambient credential chain could otherwise point at an account nobody authorised.
 * ``azure_inventory``, target ``azure:<subscription id>``: Key Vault keys and certificates, Application
-  Gateway SSL policies.
+  Gateway SSL policies. Every request names the subscription, or a vault listed under it; a next-page link is
+  followed only on the host it came from, so a token is never sent elsewhere.
 * ``gcp_inventory``, target ``gcp:<project id>``: Cloud KMS key versions, Certificate Manager and Compute
   SSL certificates, Compute SSL policies and the HTTPS/SSL proxies left on Google's default policy.
 
@@ -35,6 +38,7 @@ from .cloudtrail_kms import _key_spec
 from .common import certificate_findings, suite_findings
 
 Get = Callable[[str], dict]
+AzureGet = Callable[[str, str], dict]  # (url, audience: "arm" or "vault") -> JSON
 
 # qsentinel: describes-crypto-begin key specs, curve names and policy fields each provider reports, mapped to names
 _ACM_KEY_TYPES = ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"]
@@ -191,10 +195,16 @@ def _pages(call: Callable[..., dict], items: str, token_in: str, token_out: str,
 
 @register
 class AWSInventoryCollector(_CloudCollector):
-    name, prefix, _names = "aws_inventory", "aws", "region"
+    name, prefix, _names = "aws_inventory", "aws", "account id>/<region"
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
-        region = self.account(target)
+        account, _, region = self.account(target).partition("/")
+        if not re.fullmatch(r"\d{12}", account) or not region:
+            raise ValueError(f"target must be aws:<account id>/<region>, not {target!r}")
+        caller = _aws_client("sts", region).get_caller_identity()
+        if caller.get("Account") != account:
+            raise PermissionError(f"the AWS credentials are for account {caller.get('Account')}, not {account}: "
+                                  "nothing was read")
         kms, acm, elb = (_aws_client(s, region) for s in ("kms", "acm", "elbv2"))
         out: list[Observation] = []
         for key in _pages(kms.list_keys, "Keys", "Marker", "NextMarker"):
@@ -238,28 +248,43 @@ class AWSInventoryCollector(_CloudCollector):
 
 # --- Azure ---
 
-def _azure_session(target: str) -> Get:
-    """GET JSON with tokens from azure-identity's DefaultAzureCredential (environment, managed identity, CLI)."""
+_SCOPES = {"arm": "https://management.azure.com/.default", "vault": "https://vault.azure.net/.default"}
+
+
+def _azure_session(target: str) -> AzureGet:
+    """GET JSON with tokens from azure-identity's DefaultAzureCredential (environment, managed identity, CLI), for
+    the audience the caller names: Resource Manager or Key Vault."""
     try:
         from azure.identity import DefaultAzureCredential
     except ImportError as exc:
         raise RuntimeError("azure-identity is not installed: pip install 'qsentinel[azure]'") from exc
     credential = DefaultAzureCredential()
 
-    def get(url: str) -> dict:
-        host = urllib.parse.urlsplit(url).hostname or ""
-        scope = "https://vault.azure.net/.default" if ".vault." in host else "https://management.azure.com/.default"
-        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {credential.get_token(scope).token}"})
+    def get(url: str, audience: str) -> dict:
+        if urllib.parse.urlsplit(url).scheme != "https":
+            raise ValueError(f"refusing to send a token over {url!r}")
+        token = credential.get_token(_SCOPES[audience]).token
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
     return get
 
 
-def _azure_list(get: Get, url: str) -> Iterator[dict]:
+def _origin(url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower()
+
+
+def _azure_list(get: AzureGet, url: str, audience: str) -> Iterator[dict]:
+    """Every item across pages. A next-page link to another host is refused: following it would hand the token
+    to whoever wrote the link."""
+    origin = _origin(url)
     while url:
-        page = get(url)
+        page = get(url, audience)
         yield from page.get("value", [])
         url = page.get("nextLink") or ""
+        if url and _origin(url) != origin:
+            raise PermissionError(f"next-page link {url!r} leaves {origin[1]}; not followed")
 
 
 ARM = "https://management.azure.com"
@@ -275,17 +300,19 @@ class AzureInventoryCollector(_CloudCollector):
         get = _azure_session(target)
         out: list[Observation] = []
         vaults = f"{ARM}/subscriptions/{subscription}/providers/Microsoft.KeyVault/vaults?api-version={_ARM_VAULT_API}"
-        for vault in _azure_list(get, vaults):
+        for vault in _azure_list(get, vaults, "arm"):
             uri = vault["properties"]["vaultUri"].rstrip("/")
-            for item in _azure_list(get, f"{uri}/keys?api-version={_VAULT_API}"):
-                key = get(f"{item['kid']}?api-version={_VAULT_API}")["key"]
+            # Each item is fetched from its own vault by name, never from a URL an item carries.
+            for item in _azure_list(get, f"{uri}/keys?api-version={_VAULT_API}", "vault"):
+                name = urllib.parse.quote(item["kid"].rstrip("/").rsplit("/", 1)[-1])
+                key = get(f"{uri}/keys/{name}?api-version={_VAULT_API}", "vault")["key"]
                 algorithm, usage, bits = _azure_key(key)
-                out.append(self._obs(target, f"keyvault:{vault['name']}/keys/{item['kid'].rsplit('/', 1)[-1]}",
+                out.append(self._obs(target, f"keyvault:{vault['name']}/keys/{name}",
                                      algorithm, usage, bits, f"Key Vault {key.get('kty')} key "
                                      f"{key.get('crv') or ''}".rstrip()))
-            for item in _azure_list(get, f"{uri}/certificates?api-version={_VAULT_API}"):
-                cer = get(f"{item['id']}?api-version={_VAULT_API}")["cer"]
-                name = item["id"].rsplit("/", 1)[-1]
+            for item in _azure_list(get, f"{uri}/certificates?api-version={_VAULT_API}", "vault"):
+                name = urllib.parse.quote(item["id"].rstrip("/").rsplit("/", 1)[-1])
+                cer = get(f"{uri}/certificates/{name}?api-version={_VAULT_API}", "vault")["cer"]
                 out += self._certificate(target, f"keyvault:{vault['name']}/certificates/{name}",
                                          _certificates(base64.b64decode(cer)), "Key Vault certificate")
         gateways = (f"{ARM}/subscriptions/{subscription}/providers/Microsoft.Network/applicationGateways"
@@ -293,13 +320,13 @@ class AzureInventoryCollector(_CloudCollector):
         limitations = [
             "Lists Key Vault vaults and Application Gateways: Managed HSM, Front Door and API Management are not read.",
         ]
-        for gateway in _azure_list(get, gateways):
+        for gateway in _azure_list(get, gateways, "arm"):
             policy = gateway.get("properties", {}).get("sslPolicy") or {}
             name = policy.get("policyName") or ""
             if policy.get("policyType") == "Predefined" and name:
                 predefined = get(f"{ARM}/subscriptions/{subscription}/providers/Microsoft.Network/"
                                  f"applicationGatewayAvailableSslOptions/default/predefinedPolicies/{name}"
-                                 f"?api-version={_NETWORK_API}")
+                                 f"?api-version={_NETWORK_API}", "arm")
                 policy = predefined.get("properties", {}) | {"policyName": name}
             elif not policy:
                 limitations.append(f"Application Gateway {gateway['name']} sets no SSL policy, so Azure's default "

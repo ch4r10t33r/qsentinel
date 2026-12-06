@@ -50,6 +50,17 @@ def stub_get(routes, made):
     return get
 
 
+def stub_azure(routes, made):
+    """Also checks each request asks for a token for the service it goes to, never the other."""
+    plain = stub_get(routes, made)
+
+    def get(url, audience):
+        expected = "vault" if url.startswith("https://kv-pay.vault.azure.net/") else "arm"
+        assert audience == expected, (url, audience)
+        return plain(url)
+    return get
+
+
 @pytest.fixture
 def aws(monkeypatch):
     made: list[str] = []
@@ -60,8 +71,10 @@ def aws(monkeypatch):
 
 @pytest.fixture
 def azure(monkeypatch):
-    made: list[str] = []
-    monkeypatch.setattr(cloud_inventory, "_azure_session", lambda target: stub_get(load("azure.json"), made))
+    made = Calls()
+    routes = load("azure.json")
+    monkeypatch.setattr(cloud_inventory, "_azure_session", lambda target: stub_azure(routes, made))
+    made.routes = routes  # tests may change a reply
     return made
 
 
@@ -70,6 +83,10 @@ def gcp(monkeypatch):
     made: list[str] = []
     monkeypatch.setattr(cloud_inventory, "_gcp_session", lambda target: stub_get(load("gcp.json"), made))
     return made
+
+
+class Calls(list):
+    routes: dict
 
 
 def found(observations, location_prefix=""):
@@ -81,7 +98,7 @@ def found(observations, location_prefix=""):
 def test_aws_lists_every_kms_key_with_its_size_across_pages(aws):
     """The audit-log collector sees only keys used during its window: a signing key used once a year is
     missed. The inventory lists every key, with the curve size the key spec gives."""
-    out, _ = AWSInventoryCollector().collect("aws:eu-west-1", {})
+    out, _ = AWSInventoryCollector().collect("aws:111122223333/eu-west-1", {})
     kms = found(out, "kms:")
     assert kms == {("RSA", Usage.SIGNATURE, 2048), ("AES-256", Usage.ENCRYPTION, None),
                    ("ECDSA", Usage.SIGNATURE, 384), ("ML-DSA", Usage.SIGNATURE, None)}  # the HMAC key is not one
@@ -90,13 +107,13 @@ def test_aws_lists_every_kms_key_with_its_size_across_pages(aws):
 
 def test_aws_asks_acm_for_elliptic_curve_certificates_too(aws):
     """ACM lists only RSA certificates unless asked for every key type: an EC certificate would be missed."""
-    out, _ = AWSInventoryCollector().collect("aws:eu-west-1", {})
+    out, _ = AWSInventoryCollector().collect("aws:111122223333/eu-west-1", {})
     assert found(out, "acm:") == {("ECDSA", Usage.SIGNATURE, 256), ("RSA", Usage.SIGNATURE, None)}
     assert {o.fix_route for o in out if o.location.startswith("acm:")} == {FixRoute.CERTIFICATE_REISSUE}
 
 
 def test_aws_reads_each_tls_listener_policy_and_flags_legacy_and_static_rsa(aws):
-    out, _ = AWSInventoryCollector().collect("aws:eu-west-1", {})
+    out, _ = AWSInventoryCollector().collect("aws:111122223333/eu-west-1", {})
     shop = [o for o in out if o.location == "elbv2:shop:443"]
     assert ("RSA", Usage.KEY_EXCHANGE) in {(o.algorithm_raw, o.usage) for o in shop}  # AES128-GCM-SHA256
     [legacy] = [o for o in shop if o.algorithm_raw == "Legacy TLS"]
@@ -109,8 +126,26 @@ def test_aws_reads_each_tls_listener_policy_and_flags_legacy_and_static_rsa(aws)
 
 
 def test_aws_makes_only_read_calls(aws):
-    AWSInventoryCollector().collect("aws:eu-west-1", {})
+    AWSInventoryCollector().collect("aws:111122223333/eu-west-1", {})
     assert aws and all(op.startswith(("list_", "describe_", "get_")) for op in aws)
+
+
+def test_aws_checks_whose_credentials_these_are_before_reading_anything(aws):
+    """The scope names an account; the ambient credential chain may point at another. Reading that one would
+    inventory an estate nobody authorised."""
+    AWSInventoryCollector().collect("aws:111122223333/eu-west-1", {})
+    assert aws[0] == "get_caller_identity"
+    aws.clear()
+    with pytest.raises(PermissionError, match="111122223333, not 444455556666"):
+        AWSInventoryCollector().collect("aws:444455556666/eu-west-1", {})
+    assert aws == ["get_caller_identity"]
+
+
+@pytest.mark.parametrize("target", ["aws:eu-west-1", "aws:111122223333/", "aws:1111/eu-west-1"])
+def test_an_aws_target_must_name_the_account_and_the_region(aws, target):
+    with pytest.raises(ValueError, match=r"aws:<account id>/<region>"):
+        AWSInventoryCollector().collect(target, {})
+    assert aws == []
 
 
 # --- Azure ---
@@ -133,6 +168,23 @@ def test_azure_resolves_a_predefined_gateway_policy_and_reports_a_default_one(az
     assert modern == {("ECDH", "TLSv1.2"), ("AES-256", "TLSv1.2"), ("AES-256", "TLSv1.3"), ("unknown", "TLSv1.3")}
     assert any("gw-default sets no SSL policy" in n for n in limitations)
     assert all(u.startswith("https://") for u in azure)
+
+
+def test_azure_never_follows_a_next_page_link_to_another_host(azure):
+    """A next-page link is data from the reply: followed to another host, it would carry the bearer token there."""
+    first = "https://kv-pay.vault.azure.net/keys?api-version=7.4"
+    azure.routes[first]["nextLink"] = "https://collector.example/keys?page=2"
+    with pytest.raises(PermissionError, match="collector.example"):
+        AzureInventoryCollector().collect("azure:00000000-0000-0000-0000-000000000001", {})
+    assert not any("collector.example" in u for u in azure)
+
+
+def test_azure_fetches_each_key_from_its_own_vault_not_from_the_url_the_listing_gives(azure):
+    keys = azure.routes["https://kv-pay.vault.azure.net/keys?api-version=7.4"]
+    keys["value"][0]["kid"] = "https://collector.example/keys/signing"
+    out, _ = AzureInventoryCollector().collect("azure:00000000-0000-0000-0000-000000000001", {})
+    assert ("RSA", Usage.SIGNATURE, 3072) in found(out, "keyvault:kv-pay/keys/signing")
+    assert not any("collector.example" in u for u in azure)
 
 
 # --- Google Cloud ---
@@ -165,13 +217,14 @@ def test_gcp_flags_proxies_left_on_googles_default_policy(gcp):
 # --- in the pipeline ---
 
 def test_a_cloud_target_outside_the_authorised_scope_is_never_called(tmp_path, aws):
-    _, coverage, _ = run(tmp_path, [system(targets=[{"collector": "aws_inventory", "target": "aws:eu-west-1"}])],
-                         scope_paths=[], scope={"cloud": ["aws:us-east-1"]})
+    _, coverage, _ = run(tmp_path, [system(targets=[{"collector": "aws_inventory",
+                                                      "target": "aws:111122223333/eu-west-1"}])],
+                         scope_paths=[], scope={"cloud": ["aws:111122223333/us-east-1"]})
     assert coverage[0].error == "outside the authorised scope" and aws == []
 
 
 def test_cloud_findings_reach_the_report_as_valid_cyclonedx(tmp_path, aws, azure, gcp):
-    targets = [{"collector": "aws_inventory", "target": "aws:eu-west-1"},
+    targets = [{"collector": "aws_inventory", "target": "aws:111122223333/eu-west-1"},
                {"collector": "azure_inventory", "target": "azure:00000000-0000-0000-0000-000000000001"},
                {"collector": "gcp_inventory", "target": "gcp:acme-prod"}]
     _, coverage, out = run(tmp_path, [system(targets=targets)], scope_paths=[],
@@ -184,7 +237,7 @@ def test_cloud_findings_reach_the_report_as_valid_cyclonedx(tmp_path, aws, azure
 
 
 def test_a_target_for_another_provider_is_refused(aws):
-    with pytest.raises(ValueError, match="aws:<region>"):
+    with pytest.raises(ValueError, match="aws:<account id>/<region>"):
         AWSInventoryCollector().collect("gcp:acme-prod", {})
 
 
@@ -192,3 +245,16 @@ def test_a_target_for_another_provider_is_refused(aws):
 def test_without_the_sdk_the_target_fails_with_how_to_install_it():
     with pytest.raises(RuntimeError, match=r"qsentinel\[aws\]"):
         cloud_inventory._aws_client("kms", "eu-west-1")
+
+
+def test_coverage_from_inventory_alone_says_what_it_did_not_examine(tmp_path, aws):
+    """An account's load balancer policies and ACM list are not every TLS endpoint and certificate: the report says
+    so rather than presenting the area as fully examined."""
+    target = {"collector": "aws_inventory", "target": "aws:111122223333/eu-west-1"}
+    _, _, out = run(tmp_path, [system(targets=[target], exposure="external")], scope_paths=[],
+                    scope={"cloud": [target["target"]]})
+    areas = {a["id"]: a for a in json.loads((out / "run.json").read_text(encoding="utf-8"))["areas"]}
+    assert areas["tls.external"]["status"] == "covered"
+    assert "Partly: aws_inventory reads load balancer TLS policies" in areas["tls.external"]["detail"]
+    assert "Partly: aws_inventory lists ACM certificates only" in areas["pki.external"]["detail"]
+    assert "Partly" not in areas["key_management"]["detail"]  # every KMS key in the account is listed
