@@ -44,6 +44,7 @@ import json
 import os
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -197,11 +198,11 @@ class Verified:
     lines: list[str]
 
 
-def verify(out: Path, log: Log, *, start: bool = False) -> Verified:
+def verify(out: Path, log: Log, *, start: bool = False, cache: bool = True) -> Verified:
     """Read ``out``'s log and check it whole. Raises, naming the line, on anything a reviewer did not sign after
     the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root, engagement or
     anchor that does not match the log. ``start``: the caller is about to make the first enrolment, which a pin
-    alone does not refuse."""
+    alone does not refuse. ``cache=False`` leaves ``reviewers.yaml`` unchecked, for the caller rewriting it."""
     out, path = Path(out), Path(out) / log
     _check_kind(out, log)
     lines = read_log(path)
@@ -237,7 +238,15 @@ def verify(out: Path, log: Log, *, start: bool = False) -> Verified:
             if anchor.get("engagement") != registry.engagement or anchor.get("root") != registry.root:
                 raise ValueError(f"{path}: {where} records another registry (root {anchor.get('root')}) than the "
                                  f"log's ({registry.root}); restore the log")
-    _check_cache(out, log, registry)
+    if cache:
+        try:
+            _check_cache(out, log, registry)
+        except ValueError:
+            # A writer appends to the log before it rewrites the copy: read again once it has finished.
+            if (Path(out) / LOCK).resolve() in _held.__dict__.get("paths", ()):
+                raise
+            with locked(out):
+                return verify(out, log, start=start)
     return Verified(registry, [d for d in parsed if "event" not in d], lines)
 
 
@@ -460,7 +469,19 @@ def load(out: Path, log: Log | None = None) -> Registry | None:
 
 def _save(out: Path, registry: Registry) -> None:
     text = yaml.safe_dump(registry.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
-    (Path(out) / FILE).write_text(text, encoding="utf-8")
+    _replace(Path(out) / FILE, text)
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write ``path`` whole or not at all: a reader never finds it missing or half written."""
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def chain(path: Path) -> dict:
@@ -550,7 +571,7 @@ def _record_anchor(out: Path, registry: Registry) -> None:
     lines = read_log(Path(out) / registry.log)
     anchor = {"engagement": registry.engagement, "root": registry.root, "log_lines": len(lines),
               "log_sha256": _digest(lines)}
-    (Path(out) / ANCHOR).write_text(json.dumps(anchor, indent=2) + "\n", encoding="utf-8")
+    _replace(Path(out) / ANCHOR, json.dumps(anchor, indent=2) + "\n")
 
 
 def write(out: Path, log: str, registry: Registry | None, fields: dict, signer: Signer | None) -> dict:
@@ -666,8 +687,7 @@ def _admin(registry: Registry, signer: Signer, log: str) -> Signer:
 
 
 def _rewrite_cache(out: Path, log: Log) -> None:
-    (Path(out) / FILE).unlink(missing_ok=True)  # rewritten from the log, which was just extended
-    registry = verify(out, log).registry
+    registry = verify(out, log, cache=False).registry  # the copy is rewritten from the log, just extended
     assert registry is not None
     _save(out, registry)
     _record_anchor(out, registry)  # the first enrolment too: cutting it out alone is then noticed
