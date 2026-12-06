@@ -65,7 +65,11 @@ def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
     pending = [e for e in yaml.safe_load(text)["applied"] if e["id"] not in kb.released]  # a release has the rest
     if not pending:
         return kb
+    by_id = {p["id"]: p for p in load(path.parent)}
     for entry in pending:
+        if problem := _unverified(by_id.get(entry["id"]), entry):
+            raise ValueError(f"{path}: entry {entry['id']} is not an accepted proposal's change ({problem}); "
+                             "remove it")
         try:
             kb = apply_change(kb, entry)
         except ValueError as exc:  # e.g. a newer release already made the change
@@ -218,13 +222,17 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
         raise ValueError("a release needs the name of the person making it")
     if not _VERSION.fullmatch(version):
         raise ValueError(f"version {version!r} must be dotted numbers, such as 2026.12.7")
-    if [int(n) for n in version.split(".")] <= [int(n) for n in base.version.split(".")]:
+    if _order(version) <= _order(base.version):
         raise ValueError(f"version {version} must come after the packaged knowledge base's {base.version}")
     path = directory / OVERLAY
     entries = yaml.safe_load(path.read_text(encoding="utf-8"))["applied"] if path.exists() else []
     entries = [e for e in entries if e["id"] not in base.released]
     if not entries:
         raise ValueError(f"{directory} holds no accepted change that the packaged knowledge base does not already include")
+    by_id = {p["id"]: p for p in load(directory)}  # with reviewers enrolled, refuses a log with an unsigned line
+    for e in entries:  # with_overlay refuses these too; said here in a release's terms
+        if problem := _unverified(by_id.get(e["id"]), e):
+            raise ValueError(f"proposal {e['id']} cannot be released: {problem}. Nothing was written")
     target = with_overlay(base, directory)  # refuses an overlay that no longer applies
     released = [*base.released, *(e["id"] for e in entries)]
     text = _rewrite(kb_text(), base, target, version, released)
@@ -232,11 +240,6 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
     dump = lambda kb: [a.model_dump() for a in kb.algorithms]  # noqa: E731
     if dump(candidate) != dump(target) or candidate.version != version or candidate.released != released:
         raise ValueError("the rewritten algorithms.yaml does not read back as the accepted changes; edit it by hand")
-    by_id = {p["id"]: p for p in load(directory)}  # with reviewers enrolled, refuses a log with an unsigned line
-    if registry is not None:
-        for e in entries:
-            if problem := _unverified(by_id.get(e["id"]), e):
-                raise ValueError(f"proposal {e['id']} cannot be released: {problem}. Nothing was written")
     changes = []
     for e in entries:
         change = {"id": e["id"], "change_type": e["change_type"], "detail": by_id.get(e["id"], {}).get("detail", ""),
@@ -261,16 +264,26 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
     return notes
 
 
+def _order(version: str) -> list[int]:
+    """A dotted version as numbers to compare, trailing zeros dropped: 2026.12.6.0 is 2026.12.6."""
+    numbers = [int(n) for n in version.split(".")]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return numbers
+
+
 def _unverified(proposal: dict | None, entry: dict) -> str | None:
-    """Why an overlay entry has no verified acceptance behind it, or None. The log itself has already been
-    checked: every decision in it is legacy-pinned or signed by an enrolled, unrevoked ``knowledge`` reviewer."""
+    """Why an overlay entry has no accepted decision behind it, or None: it must be one of the pack's proposals,
+    accepted and applied, for exactly the change the overlay holds. Where the pack enrols reviewers the log itself
+    has already been checked (every decision legacy-pinned or signed by an enrolled, unrevoked ``knowledge``
+    reviewer), and a signed acceptance must be for this change."""
     if proposal is None:
         return f"it is not among the pack's proposals ({PROPOSALS})"
     if proposal["status"] != "accepted" or not proposal["applied"]:
         return f"its recorded decision is not an applied acceptance (it is {proposal['status']})"
     if (entry.get("change_type"), entry.get("change")) != (proposal.get("change_type"), proposal.get("change")):
         return f"the change in {OVERLAY} is not the proposal that was accepted"
-    if proposal["approval"] == "signed" and \
+    if proposal.get("approval") == "signed" and \
             proposal.get("change_sha256") != change_digest(entry.get("change_type"), entry.get("change")):
         return f"the change in {OVERLAY} is not the one {proposal['decided_by_reviewer']} signed for"
     return None
