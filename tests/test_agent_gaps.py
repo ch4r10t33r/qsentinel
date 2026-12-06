@@ -212,6 +212,30 @@ def test_algorithm_chosen_in_an_imported_settings_file_is_found(tmp_path):
     assert any("same-repository files" in limitation for limitation in coverage[0].limitations)
 
 
+def test_the_model_is_sent_a_notebooks_code_cells_never_its_outputs(tmp_path):
+    """Outputs hold printed results, possibly client data, and markdown is prose; neither is code and neither
+    goes to the provider. A cited line maps back to its place in the notebook, as source_code reports it."""
+    from test_findings import file_line, notebook
+
+    prompts = []
+
+    def analyst(system_prompt, prompt):
+        if "source code" not in system_prompt:
+            return ""
+        prompts.append(prompt)
+        return json.dumps([{"line": 2, "quote": "sign_token(", "algorithm": "RSA", "usage": "signature"}])
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    text = notebook(("markdown", ["The signing key is in the vault\n"]),
+                    ("code", ["import tokens\n", "sig = tokens.sign_token(claims)\n"], ["customer 4417: ok\n"]))
+    (repo / "sign.ipynb").write_text(text)
+    assets, _, _ = run(tmp_path, [system(targets=[{"collector": "code_analyst", "target": str(repo)}])],
+                       scope_paths=[repo], llm=FakeLLM(analyst))
+    assert prompts == ["File: sign.ipynb\n1: import tokens\n2: sig = tokens.sign_token(claims)"]
+    assert assets[("RSA", "signature")]["locations"] == [f"sign.ipynb:{file_line(text, 'sig = ')} (cell 2, line 2)"]
+
+
 def test_context_is_bounded_and_never_includes_keys(tmp_path):
     """Context widens what is sent to the provider, so it is capped, and key material is never part of it."""
     repo = settings_repo(tmp_path)

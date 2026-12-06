@@ -178,6 +178,27 @@ def test_files_semgrep_chooses_not_to_read_are_reported_not_scanned(tmp_path):
 
 
 @needs_semgrep
+def test_python_with_an_upper_case_suffix_is_reported_not_scanned(tmp_path):
+    """Semgrep 1.188 skips App.PY; source_code reads it (#59), but Semgrep's coverage must not claim it."""
+    call = "import hashlib\nhashlib.md5(b'x')\n"
+    found, _, limitations = _scan(tmp_path, {"App.PY": call, "low.py": call})
+    assert {loc for loc, *_ in found} == {"low.py:2"}
+    assert any(lim.startswith("NOT SCANNED: 1 file(s) Semgrep did not read: .PY (1)") for lim in limitations)
+
+
+@needs_semgrep
+def test_formats_only_source_code_reads_are_not_semgrep_coverage_gaps(tmp_path):
+    """Components, notebooks, Cython and Groovy are read by source_code alone; Semgrep's coverage says so rather
+    than listing each as a file it skipped."""
+    call = "import hashlib\nhashlib.md5(b'x')\n"
+    found, _, limitations = _scan(tmp_path, {"A.vue": f"<script>\n{call}</script>\n", "b.pyx": call,
+                                             "c.ipynb": "{}", "D.groovy": call, "e.svelte": "<p/>\n"})
+    assert not found and not any(lim.startswith("NOT SCANNED") for lim in limitations)
+    assert any(".vue and .svelte components, notebooks, Cython and Groovy, are read by the source_code collector"
+               in lim for lim in limitations)
+
+
+@needs_semgrep
 def test_files_the_manifest_excludes_are_not_reported_as_skipped(tmp_path):
     # Excludes are globs at any depth, as Semgrep reads them; an excluded file is not a coverage gap.
     (tmp_path / "pkg" / "gen").mkdir(parents=True)

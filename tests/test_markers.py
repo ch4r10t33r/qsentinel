@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 import pytest
+from test_findings import file_line, notebook
 from test_semgrep import BINARY, needs_semgrep
 
 from helpers import TODAY, run, system
@@ -337,6 +338,82 @@ def test_an_unclosed_begin_hides_nothing_even_when_a_later_block_closes(tmp_path
     assert {("app.py:4", "RSA"), ("app.py:5", "md5")} <= reported
     assert suppressed == {("app.py:7", "ES256"): "names shown in the UI"}
     assert "app.py:3: describes-crypto-begin never closed" in limitations
+
+
+# --- Markers in components, notebooks, Cython and Groovy (issue #59) ---
+# Each format is read in its script's own comment syntax, so a marker there works as in any other file, and
+# a marker in the markup around a component's script, or in a notebook's markdown, is not code and covers nothing.
+
+ES = 'const alg = "ES256"'
+
+
+@pytest.mark.parametrize(("name", "text", "marked", "used"), [
+    ("Token.vue", f'<template><p>{ES}</p></template>\n<script>\n{ES} // {M} a label shown to users\n{ES}\n</script>\n',
+     "Token.vue:3", "Token.vue:4"),
+    ("Token.svelte", f'<script lang="ts">\n{ES} /* {M} a label shown to users */\n{ES}\n</script>\n',
+     "Token.svelte:2", "Token.svelte:3"),
+    ("Sign.groovy", f"def a = 'ES256'  // {M} a label shown to users\ndef b = 'ES256'\n", "Sign.groovy:1", "Sign.groovy:2"),
+    ("algs.pyx", f"A = 'ES256'  # {M} a label shown to users\nB = 'ES256'\n", "algs.pyx:1", "algs.pyx:2"),
+    ("App.PY", f"A = 'ES256'  # {M} a label shown to users\nB = 'ES256'\n", "App.PY:1", "App.PY:2"),
+])
+def test_a_marker_in_each_new_format_covers_its_line_and_no_more(tmp_path, name, text, marked, used):
+    reported, suppressed, _, _ = _collect(tmp_path, {name: text})
+    assert suppressed == {(marked, "ES256"): "a label shown to users"}
+    assert reported == {(used, "ES256")}
+
+
+@pytest.mark.parametrize(("name", "text", "line"), [
+    ("Token.vue", '<template><p/></template>\n<script>\nconst a = 1 // was "ES256" before\n</script>\n', "Token.vue:3"),
+    ("Token.svelte", '<script>\n/* "ES256" was the old default */\nconst a = 1\n</script>\n', "Token.svelte:2"),
+    ("Sign.groovy", "def a = 1  // was 'ES256' before\n", "Sign.groovy:1"),
+    ("algs.pyx", "a = 1  # was 'ES256' before\n", "algs.pyx:1"),
+    ("App.PY", "a = 1  # was 'ES256' before\n", "App.PY:1"),
+    ("Keys.JAVA", 'int a = 1; // was "ES256" before\n', "Keys.JAVA:1"),
+])
+def test_a_comment_in_each_new_format_is_a_mention_not_use(tmp_path, name, text, line):
+    """Read without its language's comment syntax, a file's comments would be scanned as code: an algorithm a
+    comment names would count as used."""
+    reported, _, mentioned, _ = _collect(tmp_path, {name: text})
+    assert not reported and mentioned == {(line, "ES256")}
+
+
+def test_a_block_marker_in_a_components_script_counts_from_the_files_own_lines(tmp_path):
+    text = (f"<template>\n  <p>hi</p>\n</template>\n<script>\n// {M}-begin names the algorithms offered\n"
+            f"const OFFERED = ['ES256', 'RS256']\n// {M}-end\n{ES}\n</script>\n")
+    reported, suppressed, _, _ = _collect(tmp_path, {"Pick.vue": text})
+    assert set(suppressed) == {("Pick.vue:6", "ES256"), ("Pick.vue:6", "RSA")} and reported == {("Pick.vue:8", "ES256")}
+
+
+def test_markup_that_names_a_marker_covers_nothing(tmp_path):
+    """Markup is not read at all, so an HTML comment there cannot take a finding in the script away."""
+    text = f"<!-- {M}-file the whole component is a demo -->\n<script>\n{ES}\n</script>\n"
+    reported, suppressed, _, _ = _collect(tmp_path, {"Demo.vue": text})
+    assert reported == {("Demo.vue:3", "ES256")} and not suppressed
+
+
+def test_markers_in_a_notebook_work_in_its_code_cells_and_not_in_its_markdown(tmp_path):
+    """A -file marker counts in the first lines of code, which in a notebook is the first code cell: a markdown
+    cell above it is not code. A marker in markdown is prose and covers nothing. A comment is a mention."""
+    text = notebook(
+        ("markdown", [f"{M}-file this markdown is not code\n"]),
+        ("code", ["A = 'ES256'\n", f"B = 'ES384'  # {M} a label shown to users\n", "# B was 'ES512' before\n"], []),
+    )
+    reported, suppressed, mentioned, _ = _collect(tmp_path, {"n.ipynb": text})
+    assert reported == {(f"n.ipynb:{file_line(text, 'A = ')} (cell 2, line 1)", "ES256")}
+    assert suppressed == {(f"n.ipynb:{file_line(text, 'B = ')} (cell 2, line 2)", "ES384"): "a label shown to users"}
+    assert mentioned == {(f"n.ipynb:{file_line(text, 'B was')} (cell 2, line 3)", "ES512")}
+
+    marked_file = notebook(("code", [f"# {M}-file teaching material on JWT algorithms\n"], []),
+                           ("code", ["A = 'ES256'\n"], []))
+    reported, suppressed, _, _ = _collect(tmp_path, {"n.ipynb": marked_file})
+    assert not reported and set(suppressed.values()) == {"teaching material on JWT algorithms"}
+
+
+def test_a_marker_not_honoured_in_a_notebook_is_reported_at_its_place_in_the_notebook(tmp_path):
+    text = notebook(("markdown", ["intro\n"]), ("code", ["x = 1\n", f"A = 'ES256'  # {M}\n"], []))
+    reported, _, _, limitations = _collect(tmp_path, {"n.ipynb": text})
+    place = f"n.ipynb:{file_line(text, 'A = ')} (cell 2, line 2)"
+    assert (place, "ES256") in reported and f"{place}: describes-crypto marker has no reason" in limitations
 
 
 @needs_semgrep

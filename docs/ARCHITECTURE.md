@@ -113,7 +113,8 @@ Numbers are stable, because code and tests cite them.
       the library knowledge base when assessed, so a knowledge-base update re-rates an old bundle. A library's
       presence is capped at medium unless the system's own code or configuration uses the same algorithm.
       Source code counts only in a language that can call the library (PyPI from Python, npm from JavaScript
-      or TypeScript, and so on); source code in a language no declared dependency is called from is listed as
+      or TypeScript, and so on; a `.vue` or `.svelte` component's script counts as JavaScript, a notebook and
+      Cython as Python, Groovy as JVM code, and suffixes are compared in lower case); source code in a language no declared dependency is called from is listed as
       not attributed, never credited to one. Configuration (`application.yml` choosing a JWT algorithm, say)
       and anything else that is not source code still count for every dependency of the system: the
       cautious direction, as a library is often configured rather than called.
@@ -172,7 +173,11 @@ Numbers are stable, because code and tests cite them.
 
 **Discovery**
 - `source_code` is regex-based and reads TLS contexts in Python only. Semgrep rules cover Python, Java, Go and
-  JavaScript/TypeScript, not C#, PHP, Rust, libsodium or configuration. Semgrep is not in the image.
+  JavaScript/TypeScript, not C#, PHP, Rust, libsodium or configuration, nor `.vue`/`.svelte` components,
+  notebooks, Cython or Groovy, which only `source_code` reads. Semgrep is not in the image.
+- A notebook's code cells are read as Python whatever its magics (`%%bash` cells included); a component's
+  script is read whatever its `lang` (CoffeeScript too). A `-file` marker in a component counts only in the
+  file's first 10 lines, wherever its script block is.
 - Neither code collector reads Node's `tls.DEFAULT_MIN_VERSION`, `secureProtocol`, `https.request` or
   `https.Agent`, or Java's `SSLContext.getDefault()` or `setEnabledProtocols`. Comment splitting cannot track
   every string form (JSX text, for one).

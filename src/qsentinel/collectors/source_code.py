@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import json.scanner
 import os
 import re
 from collections import Counter
@@ -33,19 +35,23 @@ from .common import certificate_findings, public_key_algorithm, ssh_host_key, ss
 
 CODE = {".py", ".java", ".kt", ".kts", ".scala", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".cs",
         ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".rs", ".rb", ".php", ".swift", ".dart",
-        ".ex", ".exs", ".erl", ".lua", ".pl", ".sh", ".bash", ".zsh", ".ps1"}
+        ".ex", ".exs", ".erl", ".lua", ".pl", ".sh", ".bash", ".zsh", ".ps1", ".groovy", ".gvy", ".pyx", ".pxd",
+        ".pxi", ".vue", ".svelte", ".ipynb"}
 CONFIG = {".yaml", ".yml", ".json", ".toml", ".conf", ".cnf", ".cfg", ".ini", ".tf", ".tfvars", ".hcl",
           ".properties", ".xml", ".plist", ".gradle"}
 CERTIFICATES = {".pem", ".crt", ".cer", ".pub", ".key"}
+# Read through ``readable``: only the <script> blocks of a component, only the code cells of a notebook.
+SCRIPT_BLOCKS, NOTEBOOKS = {".vue", ".svelte"}, {".ipynb"}
 # Source code this collector does not read. Counted and reported, so a repository mostly in one of
-# these languages is not mistaken for one with little cryptography.
+# these languages is not mistaken for one with little cryptography. Suffixes are compared in lower case,
+# here and in CODE, CONFIG and CERTIFICATES, so App.PY is read and Main.HS counted.
 UNREAD_SOURCE = {
-    ".groovy", ".gvy", ".fs", ".fsx", ".fsi", ".vb", ".vbs", ".bas", ".hs", ".lhs", ".ml", ".mli", ".clj",
+    ".fs", ".fsx", ".fsi", ".vb", ".vbs", ".bas", ".hs", ".lhs", ".ml", ".mli", ".clj",
     ".cljs", ".cljc", ".edn", ".r", ".jl", ".sol", ".vy", ".nim", ".cr", ".zig", ".d", ".v", ".sv", ".vhd",
     ".vhdl", ".scm", ".rkt", ".lisp", ".lsp", ".el", ".pas", ".pp", ".f", ".f90", ".f95", ".cob", ".cbl",
     ".abap", ".cls", ".trigger", ".apex", ".elm", ".purs", ".hx", ".odin", ".gleam", ".jsl", ".tcl", ".awk",
     ".asm", ".s", ".wat", ".move", ".cairo", ".ada", ".adb", ".ads", ".pl6", ".raku", ".nix", ".coffee",
-    ".vue", ".svelte", ".astro",
+    ".astro",
 }
 CONFIG_NAMES = {"sshd_config", "ssh_config", "Dockerfile", "Caddyfile", "haproxy.cfg", "openssl.cnf"}
 CONFIG_SUFFIX_NAMES = (".Caddyfile", ".dockerfile", "Dockerfile")
@@ -405,11 +411,91 @@ def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset(),
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and here / d not in exclude]
         for filename in sorted(filenames):
             path = Path(dirpath) / filename
-            if path.suffix in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
+            if path.suffix.lower() in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
                     or path.name.endswith(CONFIG_SUFFIX_NAMES):
                 yield path
             elif unread is not None and path.suffix.lower() in UNREAD_SOURCE:
                 unread[path.suffix.lower()] += 1
+
+
+class NotRead(ValueError):
+    """A notebook whose code cells cannot be read as Python: another language, or not notebook JSON."""
+
+
+_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_NOT_LINE_BREAK = re.compile(r"[^\n\r\v\f\x1c-\x1e\x85  ]")  # str.splitlines() breaks on these
+
+
+class _At(str):
+    """A JSON string value, with the offset of its opening quote in the document."""
+
+    at: int
+
+
+def _string_at(s: str, end: int, strict: bool = True) -> tuple[str, int]:
+    value, stop = json.decoder.scanstring(s, end, strict)  # type: ignore[attr-defined]
+    out = _At(value)
+    out.at = end - 1
+    return out, stop
+
+
+def _notebook(text: str) -> tuple[str, list[str]]:
+    """The code cells of a Jupyter notebook as Python, and each line's location within the file:
+    ``<line of the .ipynb file>`` followed by ``(cell <n>, line <m>)``, both counted from 1, n among all
+    cells as the notebook shows them. The file line is where the source line is stored, so the location
+    opens at the code in an editor and stays a file:line for the CBOM; the cell and line say where it is
+    in the notebook. Markdown and raw cells, and outputs, are left out."""
+    decoder = json.JSONDecoder()
+    decoder.parse_string = _string_at  # type: ignore[attr-defined]
+    decoder.scan_once = json.scanner.py_make_scanner(decoder)  # type: ignore[attr-defined]
+    try:
+        notebook = decoder.decode(text)
+    except ValueError as e:
+        raise NotRead("not valid JSON") from e
+    cells = notebook.get("cells") if isinstance(notebook, dict) else None
+    if not isinstance(cells, list):
+        raise NotRead("no cells (not an nbformat 4 notebook)")
+    meta = notebook.get("metadata") or {}
+    language = ((meta.get("kernelspec") or {}).get("language") or (meta.get("language_info") or {}).get("name")
+                or "python")
+    if not str(language).lower().startswith("python"):
+        raise NotRead(f"its language is {language}")
+    lines: list[str] = []
+    places: list[str] = []
+    for n, cell in enumerate(cells, 1):
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", [])
+        parts = [p for p in ([source] if isinstance(source, str) else source) if isinstance(p, _At)]
+        starts, offset = [], 0  # (offset in the cell's code, line of the file) of each stored string
+        for part in parts:
+            starts.append((offset, text.count("\n", 0, part.at) + 1))
+            offset += len(part)
+        offset = 0
+        for m, piece in enumerate("".join(parts).splitlines(keepends=True), 1):
+            owner = next(line for start, line in reversed(starts) if start <= offset)
+            lines.append(piece.splitlines()[0])
+            places.append(f"{owner} (cell {n}, line {m})")
+            offset += len(piece)
+    return "\n".join(lines), places
+
+
+def readable(path: Path, text: str) -> tuple[str, list[str] | None]:
+    """What of a file is read as code, and for a notebook the location of each of its lines (else None:
+    line n is at n). A .vue or .svelte component's <script> blocks, read as JavaScript or TypeScript, with
+    everything else (template, markup, style) blanked so the line numbers stay those of the file. A
+    notebook's code cells (see ``_notebook``); raises NotRead for one that cannot be read as Python. Any
+    other file as it is."""
+    suffix = path.suffix.lower()
+    if suffix in SCRIPT_BLOCKS:
+        out, end = [], 0
+        for m in _SCRIPT.finditer(text):
+            out += [_NOT_LINE_BREAK.sub("", text[end:m.start(1)]), m.group(1)]
+            end = m.end(1)
+        return "".join([*out, _NOT_LINE_BREAK.sub("", text[end:])]), None
+    if suffix in NOTEBOOKS:
+        return _notebook(text)
+    return text, None
 
 
 @register
@@ -425,6 +511,7 @@ class SourceCodeCollector(Collector):
         out: list[Observation] = []
         skipped = unreadable = not_for_security = 0
         unread: Counter[str] = Counter()
+        notebooks: list[str] = []  # "file (why)" for each notebook not read
         tally = markers.Tally()
         for path in iter_source_files(root, exclude, unread):
             if path.stat().st_size > MAX_BYTES:
@@ -432,14 +519,22 @@ class SourceCodeCollector(Collector):
                 continue
             relative = path.relative_to(root)
             non_production = is_non_production(relative)
-            text = path.read_text(errors="ignore")
-            found, bad = self._pem(target, relative, text)
+            try:
+                text, places = readable(path, path.read_text(errors="ignore"))
+            except NotRead as e:
+                notebooks.append(f"{relative} ({e})")
+                continue
+
+            def at(lineno: int, places: list[str] | None = places) -> str:
+                return places[lineno - 1] if places else str(lineno)
+
+            found, bad = self._pem(target, relative, text, at)
             unreadable += bad
             out += [o.model_copy(update={"non_production": non_production}) for o in found]
-            files = "code" if path.suffix in CODE else "config"
+            files = "code" if path.suffix.lower() in CODE else "config"
             names_edwards = EDWARDS.search(text) is not None
             lines, marks = markers.read(path, text)
-            tally.add_problems(relative, marks)
+            tally.add_problems(relative, marks, at)
             # Groups set in code that runs: not in a comment, and not where a marker says the code only
             # describes cryptography.
             pins_groups = any(PINS_GROUPS.search(line.code) for lineno, line in enumerate(lines, 1)
@@ -478,7 +573,7 @@ class SourceCodeCollector(Collector):
                         why = NOT_FOR_SECURITY
                         not_for_security += 1
                     out.append(Observation(
-                        collector=self.name, target=target, location=f"{relative}:{lineno}",
+                        collector=self.name, target=target, location=f"{relative}:{at(lineno)}",
                         algorithm_raw=algorithm, usage=usage, key_bits=bits, fix_route=route,
                         protocol="TLS" if algorithm in (TLS_CONTEXT, TLS_PINNED) else None,
                         role=TLS_ROLES.get(rule_id),
@@ -500,6 +595,9 @@ class SourceCodeCollector(Collector):
                 f"NOT READ: {sum(unread.values())} source file(s) in languages this collector does not read: {listed}. "
                 "Cryptography in them is not in this report; review them by hand or with another tool."
             )
+        if notebooks:
+            limitations.append(f"NOT READ: {len(notebooks)} notebook(s) whose code cells could not be read as Python: "
+                               f"{'; '.join(notebooks)}. Cryptography in them is not in this report.")
         if exclude:
             limitations.append(f"Excluded by the manifest: {', '.join(sorted(map(str, exclude)))}.")
         if skipped:
@@ -511,7 +609,8 @@ class SourceCodeCollector(Collector):
                                "counted as findings; the report lists each, with the reason.")
         return out, limitations
 
-    def _pem(self, target: str, relative: Path, text: str) -> tuple[list[Observation], int]:
+    def _pem(self, target: str, relative: Path, text: str,
+             at: Callable[[int], str] = str) -> tuple[list[Observation], int]:
         """Certificates and public keys in PEM form, wherever they appear. Returns (found, unparsable)."""
         out: list[Observation] = []
         bad = 0
@@ -520,7 +619,7 @@ class SourceCodeCollector(Collector):
             body = re.sub(r"\s", "", m.group(2).replace("\\n", "").replace("\\r", ""))
             if not re.fullmatch(r"[A-Za-z0-9+/]{40,}={0,2}", body):
                 continue  # a placeholder, template or pattern that looks for PEM text, not a key
-            where = f"{relative}:{text.count(chr(10), 0, m.start()) + 1}"
+            where = f"{relative}:{at(text.count(chr(10), 0, m.start()) + 1)}"
             try:
                 der = base64.b64decode(body, validate=True)
                 if m.group(1) == "CERTIFICATE":

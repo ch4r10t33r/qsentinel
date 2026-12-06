@@ -3,7 +3,9 @@
 Semgrep parses the code, so it matches calls rather than text: comments and strings do not
 match, and constants are followed, so a key size held in a variable is still read. It covers
 Python, Java, Go and JavaScript/TypeScript. Configuration files, certificates, PEM keys and JWT
-settings are left to ``source_code``; run both on the same tree.
+settings are left to ``source_code``; run both on the same tree. So are .vue and .svelte components,
+Jupyter notebooks, Cython and Groovy, which Semgrep 1.188.0 does not read with these rules, and files
+whose suffix is in upper case (App.PY), which it skips: those are counted as not scanned.
 
 Semgrep must be installed (``pipx install semgrep``) or named with ``options.semgrep``. If it is
 not, the target is reported as not scanned rather than as scanned with nothing found. Runs with
@@ -139,7 +141,8 @@ def _expected(root: Path, exclude: list[str]) -> list[Path]:
         relative = path.relative_to(root)
         return any(fnmatch(p.as_posix(), pattern) or fnmatch(p.name, pattern)
                    for p in (relative, *relative.parents[:-1]) for pattern in exclude)
-    return [p for p in iter_source_files(root) if p.suffix in EXTENSIONS and not excluded(p)]
+    # In lower case: Semgrep skips App.PY, which is Python all the same, so it is counted as not scanned.
+    return [p for p in iter_source_files(root) if p.suffix.lower() in EXTENSIONS and not excluded(p)]
 
 
 def _meta(result: dict) -> dict:
@@ -257,8 +260,8 @@ class SemgrepCode(Collector):
         limitations = [
             f"Semgrep scanned {len(scanned)} file(s) in {LANGUAGES}." if scanned is not None
             else "Semgrep did not report the number of files it scanned.",
-            f"Reads {LANGUAGES} code only; configuration, certificates, PEM keys and JWT settings are read by "
-            "the source_code collector.",
+            f"Reads {LANGUAGES} code only; configuration, certificates, PEM keys and JWT settings, and .vue and "
+            ".svelte components, notebooks, Cython and Groovy, are read by the source_code collector.",
             COVERS,
             "Shows what code could use, not what runs in production.",
             *tally.limitations(),

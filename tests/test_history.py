@@ -137,6 +137,27 @@ def test_a_fix_is_not_called_a_move_because_tests_already_used_the_algorithm(tmp
     assert [(c["algorithm"], c["reason"]) for c in found["resolved"]] == [("MD5", "no longer observed")]
 
 
+def test_a_test_notebook_whose_code_moved_within_its_cell_does_not_turn_a_fix_into_a_move(tmp_path):
+    """A notebook location carries its cell and line, "keys.ipynb:9 (cell 1, line 2)". Test code is compared by
+    file, so an edit inside a test notebook is not test code newly using the algorithm, and the real fix still
+    reads as no longer observed."""
+    from test_findings import notebook
+
+    repo = _copy_repo(tmp_path)
+    (repo / "tests").mkdir(exist_ok=True)
+    test_nb = repo / "tests" / "md5.ipynb"
+    test_nb.write_text(notebook(("code", ["import hashlib\n", "hashlib.md5(b'x')\n"], [])))
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(repo)}])],
+                    scope_paths=(repo,))
+    code = repo / "payments.py"
+    code.write_text(code.read_text().replace("hashlib.md5(payload)", "hashlib.sha256(payload)"))
+    test_nb.write_text(notebook(("code", ["import hashlib\n", "x = 1\n", "hashlib.md5(b'x')\n"], [])))
+    _rerun(out)
+
+    _, _, found = history.compare(out)
+    assert [(c["algorithm"], c["reason"]) for c in found["resolved"]] == [("MD5", "no longer observed")]
+
+
 def test_a_dependency_removed_from_a_socket_export_is_resolved(tmp_path):
     # The export was read cleanly both times, so a package gone from it is a real removal.
     out = socket_run(tmp_path)

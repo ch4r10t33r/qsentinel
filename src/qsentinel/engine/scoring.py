@@ -43,8 +43,11 @@ PREVALENCE_SATURATION = 1_000_000
 # about the Python `cryptography` package. Runtimes go by their language. Only source code is judged by
 # language: a match anywhere else (a configuration file such as application.yml choosing a JWT algorithm,
 # a file qsentinel reads as no language) still counts for every dependency of its system, as it always did.
-_JS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
-_PY, _GO, _JVM = frozenset({".py", ".pyi"}), frozenset({".go"}), frozenset({".java", ".kt", ".kts", ".scala"})
+# Suffixes in lower case. .vue and .svelte are read as their <script> blocks, .ipynb as its code cells and Cython
+# (.pyx, .pxd, .pxi) as Python, so each goes with its language's packages.
+_JS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte"})
+_PY = frozenset({".py", ".pyi", ".pyx", ".pxd", ".pxi", ".ipynb"})
+_GO, _JVM = frozenset({".go"}), frozenset({".java", ".kt", ".kts", ".scala", ".groovy", ".gvy"})
 _DOTNET = frozenset({".cs"})
 LANGUAGES: dict[str, frozenset[str]] = {
     "pypi": _PY, "npm": _JS, "golang": _GO, "maven": _JVM, "nuget": _DOTNET,
@@ -81,9 +84,9 @@ def band(risk_score: float, capped: bool) -> Priority:
 
 
 def _suffix(location: str) -> str:
-    """payments.py:13 -> .py; example.com:443 (certificate key) -> .com, which no language claims."""
+    """payments.py:13 -> .py; App.PY:2 -> .py; example.com:443 (certificate key) -> .com, which no language claims."""
     file = re.sub(r":\d+(?: .*)?$", "", location)
-    return "." + file.rsplit(".", 1)[1] if "." in file.rsplit("/", 1)[-1] else ""
+    return "." + file.rsplit(".", 1)[1].lower() if "." in file.rsplit("/", 1)[-1] else ""
 
 
 def languages(asset: CryptoAsset) -> frozenset[str]:

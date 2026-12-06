@@ -438,20 +438,180 @@ def test_a_setting_written_in_code_is_fixed_by_a_code_change(tmp_path):
 
 
 def test_source_in_languages_not_read_is_reported_not_silently_skipped(tmp_path):
-    """A Groovy service with no findings must not read as a service with no cryptography."""
+    """A Clojure service with no findings must not read as a service with no cryptography. Upper case is the
+    same language: Main.HS counts with Main.hs."""
     _, _, out = code_run(tmp_path, {
-        "Signer.groovy": "def sig = Signature.getInstance('SHA256withRSA')\n",
-        "Keys.groovy": "def k = 1\n", "Main.hs": "main = pure ()\n",
+        "signer.clj": "(Signature/getInstance \"SHA256withRSA\")\n",
+        "keys.clj": "(def k 1)\n", "Main.HS": "main = pure ()\n",
         "app.py": "x = 1\n", "logo.png": "", "README.md": "RSA\n",
     })
     report = (out / "report.md").read_text()
-    assert "NOT READ: 3 source file(s)" in report and ".groovy (2), .hs (1)" in report
+    assert "NOT READ: 3 source file(s)" in report and ".clj (2), .hs (1)" in report
     assert ".png" not in report and ".md (" not in report  # only source code counts as unread
 
 
 def test_a_fully_read_repository_reports_nothing_unread(tmp_path):
     _, _, out = code_run(tmp_path, {"app.py": "x = 1\n"})
     assert "NOT READ" not in (out / "report.md").read_text()
+
+
+# --- Components, notebooks, Cython, Groovy and upper-case suffixes (issue #59) ---
+# Each was skipped (or only counted as not read): cryptography used only from them was not found at all, so a
+# dependency used only from them stayed capped at medium with nothing saying why.
+
+def notebook(*cells, language="python") -> str:
+    """An nbformat 4 notebook as Jupyter writes it (indent=1, one JSON line per source line). A cell is
+    (cell_type, source lines) or (cell_type, source lines, outputs' text)."""
+    out = []
+    for cell in cells:
+        kind, source, *printed = cell
+        out.append({"cell_type": kind, "metadata": {}, "source": source} | (
+            {"execution_count": 1, "outputs": [{"output_type": "stream", "name": "stdout", "text": t} for t in printed]}
+            if kind == "code" else {}))
+    meta = {"kernelspec": {"language": language, "name": language, "display_name": language}}
+    return json.dumps({"cells": out, "metadata": meta, "nbformat": 4, "nbformat_minor": 5}, indent=1) + "\n"
+
+
+def file_line(text: str, needle: str) -> int:
+    """The line of ``text`` (counted from 1) that holds ``needle``, which must occur once."""
+    assert text.count(needle) == 1
+    return text[:text.index(needle)].count("\n") + 1
+
+
+def found(tmp_path, files) -> dict[str, set[str]]:
+    """What source_code reports as use, by location."""
+    from qsentinel.collectors.source_code import SourceCodeCollector
+
+    root = repo(tmp_path, files)
+    seen: dict[str, set[str]] = {}
+    for o in SourceCodeCollector().collect(str(root), {})[0]:
+        if o.suppressed is None and not o.in_comment:
+            seen.setdefault(o.location, set()).add(o.algorithm_raw)
+    return seen
+
+
+RSA_PY = "rsa.generate_private_key(public_exponent=65537, key_size=2048)"
+
+
+@pytest.mark.parametrize(("name", "text", "location"), [
+    ("Signer.groovy", "import java.security.*\ndef g = KeyPairGenerator.getInstance(\"RSA\")\n", "Signer.groovy:2"),
+    ("deploy.gvy", "def s = Signature.getInstance('x')\ndef g = KeyPairGenerator.getInstance(\"RSA\")\n", "deploy.gvy:2"),
+    ("fast.pyx", f"cimport cython\ncdef object k = {RSA_PY}\n", "fast.pyx:2"),
+    ("keys.pxd", f"cdef class K:\n    pass\nk = {RSA_PY}\n", "keys.pxd:3"),
+    ("helpers.pxi", f"k = {RSA_PY}\n", "helpers.pxi:1"),
+    ("App.PY", f"import x\nk = {RSA_PY}\n", "App.PY:2"),
+    ("Keys.JAVA", 'class K {\n  Object g = KeyPairGenerator.getInstance("RSA");\n}\n', "Keys.JAVA:2"),
+    ("Sign.Ts", 'const k = generateKeyPairSync("rsa", { modulusLength: 2048 });\n', "Sign.Ts:1"),
+])
+def test_cryptography_in_groovy_cython_and_upper_case_suffixes_is_found(tmp_path, name, text, location):
+    assert "RSA" in found(tmp_path, {name: text}).get(location, set())
+
+
+def test_upper_case_code_is_read_as_code_not_configuration(tmp_path):
+    """Rules differ by file kind: a TLS context is only read in code, a bare TLSv1 only in configuration (in code it
+    is as often a log label). Srv.PY is Python and must get Python's rules."""
+    seen = found(tmp_path, {"Srv.PY": "import ssl\nctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nLABEL = 'TLSv1'\n"})
+    assert seen == {"Srv.PY:2": {"TLS key exchange"}}
+
+
+def test_groovy_reads_strings_as_code_and_comments_as_mentions(tmp_path):
+    """Groovy is read with the Java-family syntax: a triple-quoted string is code (a Gradle or Jenkins
+    script often holds a command in one), a // comment a mention."""
+    text = ('def cmd = """\nssh-keygen -t rsa -b 1024\n"""\n'
+            '// KeyPairGenerator.getInstance("EC") was the old way\n')
+    files = {"Jenkins.groovy": text}
+    assert found(tmp_path, files) == {"Jenkins.groovy:2": {"RSA"}}
+    from qsentinel.collectors.source_code import SourceCodeCollector
+
+    mentioned = {o.location for o in SourceCodeCollector().collect(str(tmp_path / "repo"), {})[0] if o.in_comment}
+    assert mentioned == {"Jenkins.groovy:4"}
+
+
+VUE = """<template>
+  <p>Signed with RSA: {{ createHash("md5") }}</p>
+  <!-- generateKeyPairSync("dsa") -->
+</template>
+
+<script setup lang="ts">
+import { createHash } from "node:crypto"
+const digest = createHash("sha1").update(body).digest("hex")
+</script>
+
+<style scoped>
+.rsa { content: 'createHash("md5")'; }
+</style>
+"""
+
+
+def test_only_a_components_script_blocks_are_read_at_their_own_lines(tmp_path):
+    """The template, markup and style of a .vue or .svelte file are not code: an algorithm named there (text
+    shown to a user, a CSS class) would be a false finding. The script keeps the file's line numbers, so the
+    location is where a reader finds the call."""
+    svelte = ('<script context="module">\n  export const alg = "ES256"\n</script>\n'
+              '<h1>createHash("md5") is not used</h1>\n'
+              '<script>import { createHash } from "crypto"; const h = createHash("sha1")</script>\n')
+    assert found(tmp_path, {"Login.vue": VUE, "Token.svelte": svelte}) == {
+        "Login.vue:8": {"sha1"}, "Token.svelte:2": {"ES256"}, "Token.svelte:5": {"sha1"}}
+
+
+def test_a_component_with_no_script_block_has_nothing_to_report(tmp_path):
+    assert found(tmp_path, {"Card.vue": '<template><p>createHash("md5") RS256</p></template>\n'}) == {}
+
+
+def test_a_notebooks_code_cells_are_read_and_its_markdown_and_outputs_are_not(tmp_path):
+    """A notebook is JSON: its markdown cells are prose and its outputs are printed results (possibly data). Only
+    the code cells are Python. Each location is the line of the .ipynb file holding the code, so an editor opens
+    there and the CBOM keeps a real file:line, with the cell and the line within it for a reader of the notebook."""
+    text = notebook(
+        ("markdown", ["# Key generation\n", f"Call `{RSA_PY}`.\n"]),
+        ("code", ["import hashlib\n", "digest = hashlib.sha1(data).hexdigest()\n"], ['hashlib.md5(b"x")\n']),
+        ("raw", ['createHash("md5")\n']),
+        ("code", ["from cryptography.hazmat.primitives.asymmetric import rsa\n", "\n", f"key = {RSA_PY}"], []),
+    )
+    assert found(tmp_path, {"keys.ipynb": text}) == {
+        f"keys.ipynb:{file_line(text, 'hashlib.sha1')} (cell 2, line 2)": {"sha1"},
+        f"keys.ipynb:{file_line(text, 'key = rsa.')} (cell 4, line 3)": {"RSA"},
+    }
+
+
+def test_a_cell_stored_as_one_string_still_gives_each_line_its_place(tmp_path):
+    """nbformat also allows a cell's source as a single string. Its lines share one line of the file, so the
+    cell line is what tells them apart."""
+    text = json.dumps({"cells": [{"cell_type": "code", "source": f"import hashlib\nh = hashlib.sha1(d)\nk = {RSA_PY}\n",
+                                  "metadata": {}, "outputs": [], "execution_count": None}],
+                       "metadata": {}, "nbformat": 4, "nbformat_minor": 5})
+    assert found(tmp_path, {"one.ipynb": text}) == {"one.ipynb:1 (cell 1, line 2)": {"sha1"},
+                                                    "one.ipynb:1 (cell 1, line 3)": {"RSA"}}
+
+
+def test_a_notebook_that_cannot_be_read_as_python_is_reported_not_skipped(tmp_path):
+    """An R notebook read as Python would credit its code to PyPI packages; a broken file read as nothing would
+    look like a notebook with no cryptography. Both are said to be not read, by name."""
+    _, _, out = code_run(tmp_path, {"model.ipynb": notebook(("code", ["library(openssl)\n", "rsa_keygen()\n"]),
+                                                            language="R"),
+                                    "broken.ipynb": '{"cells": [',
+                                    "fine.ipynb": notebook(("code", ["x = 1\n"]))})
+    report = (out / "report.md").read_text()
+    assert "NOT READ: 2 notebook(s) whose code cells could not be read as Python" in report
+    assert "model.ipynb (its language is R)" in report and "broken.ipynb (not valid JSON)" in report
+    assert "fine.ipynb" not in report
+
+
+def test_components_notebooks_cython_and_groovy_are_no_longer_counted_as_not_read(tmp_path):
+    _, _, out = code_run(tmp_path, {"A.vue": "<script>const a = 1</script>\n", "B.svelte": "<p>hi</p>\n",
+                                    "c.pyx": "x = 1\n", "D.groovy": "def d = 1\n", "e.ipynb": notebook(),
+                                    "F.GVY": "def f = 1\n", "page.astro": "---\n---\n"})
+    report = (out / "report.md").read_text()
+    assert "NOT READ: 1 source file(s)" in report and ".astro (1)" in report  # the one language still not read
+
+
+def test_a_notebook_finding_keeps_a_real_file_and_line_in_the_cbom(tmp_path):
+    text = notebook(("markdown", ["intro\n"]), ("code", ["import hashlib\n", "h = hashlib.sha1(d)\n"], []))
+    _, _, out = code_run(tmp_path, {"analysis.ipynb": text})
+    component = next(c for c in json.loads((out / "cbom.json").read_text())["components"] if c["name"] == "SHA-1")
+    occurrence = component["evidence"]["occurrences"][0]
+    assert occurrence["location"].endswith("/analysis.ipynb")
+    assert occurrence["line"] == file_line(text, "hashlib.sha1")
 
 
 # --- TLS set up in code: the code shows a TLS endpoint, the library decides its key exchange ---
