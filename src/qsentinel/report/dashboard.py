@@ -258,7 +258,8 @@ def render(out: Path) -> str:
         ("Critical + high", latest[Priority.CRITICAL] + latest[Priority.HIGH] + severe_gone,
          f"incl. {severe_gone} {UNEXAMINED}" if severe_gone else ""),
         ("Awaiting review", run.get("pending_reviews", 0), ""),
-        ("Accepted risks", risks, "not counted as open; listed in the report"),
+        ("Accepted risks", risks, "shipped code only, as excluded from readiness; not counted as open; "
+                                  "listed in the report with any on test code"),
         ("Areas not examined", len(gaps), ""),
         ("Marked as describing crypto", len(marks) - declared,
          (f"{declared} more declared not used for security; " if declared else "")

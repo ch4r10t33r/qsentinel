@@ -46,10 +46,15 @@ def files(asset: CryptoAsset) -> list[tuple[str, str]]:
 
 
 def _lapsed(asset: CryptoAsset, d: Decision, what: str) -> str | None:
-    """Why a ruling scoped to files no longer covers the finding (it is now seen in a file beyond them), or None."""
+    """Why a ruling scoped to files no longer covers the finding (it is now seen in a file beyond them), or None.
+
+    Each new place is named with its target: when a target is moved or renamed, the file is often one the
+    ruling did cover, under the old target, and naming the file alone would read as a contradiction.
+    """
     if new := [f for f in files(asset) if f not in set(d.files or [])]:
+        where = ", ".join(f"{file} in {target or 'an unnamed target'}" for target, file in new)
         return (f"{what} by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s) ({d.reason}), but now also seen "
-                f"in {', '.join(file for _, file in new)}, which that ruling does not cover; rule on it again.")
+                f"in {where}, which that ruling does not cover; rule on it again.")
     return None
 
 

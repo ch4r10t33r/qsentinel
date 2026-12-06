@@ -385,9 +385,12 @@ def _accepted(risks: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
         "score here but are left out of the readiness score, principal risks, the findings tables, the executive "
         "summary's figures and the backlog. The algorithm is still in use, so they still count in the exposure "
         "overview, in the confirmed-break list if it has a public break, and in the rubric's public-key migration "
-        "and priority-system protection measures. An acceptance covers only the files listed: if the finding "
-        "is seen anywhere else, it lapses and the finding waits for a new ruling. Revisit each when its reason "
-        "stops holding.",
+        "and priority-system protection measures. An acceptance covers only the files listed, in the target "
+        "they were seen in: if the finding is seen anywhere else, or its target is moved or renamed, it lapses "
+        "and the finding waits for a new ruling. Revisit each when its reason stops holding."
+        + (f" {test_code} of them are in tests, examples or scripts, which never count towards readiness; the "
+           "count beside the readiness score, the executive summary's and the dashboard's are of the "
+           f"{len(risks) - test_code} in shipped code." if (test_code := sum(a.non_production for a in risks)) else ""),
         _table(["Ref", "Priority", "Score", "Kind", "System", "Algorithm", "Usage", "Seen at",
                 "Accepted (who, when: why)"],
                [[refs[a.id], a.priority.value, a.risk_score, a.kind.value, a.system, _name(a), a.usage.value,
