@@ -202,7 +202,8 @@ def find(directory: Path, proposal_id: str) -> dict | None:
 
 
 RELEASE_NOTES = "kb_release.json"
-_VERSION = re.compile(r"\d+(?:\.\d+)*")
+# ASCII digits only (\d would take any script's digits), and no leading zeros, so each version has one spelling.
+_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*", re.ASCII)
 
 
 @reviewers.exclusive
@@ -225,7 +226,7 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
     if not by.strip():
         raise ValueError("a release needs the name of the person making it")
     if not _VERSION.fullmatch(version):
-        raise ValueError(f"version {version!r} must be dotted numbers, such as 2026.12.7")
+        raise ValueError(f"version {version!r} must be dotted numbers (digits 0-9, no leading zeros), such as 2026.12.7")
     if _order(version) <= _order(base.version):
         raise ValueError(f"version {version} must come after the packaged knowledge base's {base.version}")
     path = directory / OVERLAY

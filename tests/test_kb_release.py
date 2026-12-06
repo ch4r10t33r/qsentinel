@@ -179,3 +179,17 @@ def test_a_version_equal_to_the_packaged_one_with_trailing_zeros_is_not_newer(tm
     directory, _ = accepted_pack(tmp_path / "pack")
     with pytest.raises(ValueError, match="must come after"):
         proposals.release(directory, load_kb().version + ".0", tmp_path / "rel", "Release Manager")
+
+
+@pytest.mark.parametrize("version", ["2026.\u0661\u0662.7", "2026.1\u0662.7", "2026.12.\uff17", "2026.012.7",
+                                     "2026.12.07", "02027"])
+def test_a_release_version_has_one_spelling_in_ascii_digits(tmp_path, version):
+    """int() reads Arabic-Indic or full-width digits and ignores leading zeros, so such a version would compare as
+    newer while reading as something else, or name a release that another spelling already names."""
+    (tmp_path / "pack").mkdir()
+    directory, ids = pack(tmp_path / "pack")
+    proposals.decide(directory, ids[BREAK], True, "Old Reviewer", "CIRG verified")
+    with pytest.raises(ValueError, match="must be dotted numbers"):
+        proposals.release(directory, version, tmp_path / "rel", "Release Manager")
+    assert not (tmp_path / "rel").exists()
+    proposals.release(directory, "2027.1.0", tmp_path / "rel", "Release Manager")  # ordinary versions still do
