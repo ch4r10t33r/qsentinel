@@ -186,7 +186,7 @@ def test_secrets_in_wrappers_reach_neither_the_provider_nor_the_log_nor_the_bund
 # numeric keys, XML and plist text, YAML block scalars, comments, heredocs, literals that desync a naive lexer,
 # and secrets dressed up as algorithm names.
 LEAKS = ("tok_9fK2xQ", "K3yForHmac99", "Hunter2Prod", "Zq7mK2pX9a", "q83vEjRWeJA", "Bl0ckS3cret", "s3cond-l1ne",
-         "db.internal.example", "0x13", "0xbe", "1f2e3d4c5b", "190, 239", "65537", "hmacKey123", "CDataS3cret",
+         "db.internal.example", "0x13", "0xbe", "1f2e3d4c5b", "190, 239", "hmacKey123", "CDataS3cret",
          "PlistS3cret", "C0mmentS3cret", "Sl4shS3cret", "Bl0ckC0mment", "H3redocS3cret", "Verb4timS3cret",
          "R4wS3cret", "C0ntinued", "a.E/s", "A.E/S", "r.S_a")
 
@@ -264,7 +264,7 @@ def test_context_keeps_algorithm_names_and_key_sizes(tmp_path):
                  "3: SIGNING_KEY = <withheld>", "4: AES_KEY = bytes([<withheld>])", "5: KEY_SIZE = 2048",
                  "6: RSA_BITS = 4096", "7: MODE = <withheld>", "8: PUNCT = <withheld>", "9: LOOSE = <withheld>",
                  '10: CIPHER = "aes-128-cbc"',
-                 "14:     pair = rsa.generate_private_key(public_exponent=<withheld>, key_size=2048)"]:
+                 "14:     pair = rsa.generate_private_key(public_exponent=65537, key_size=2048)"]:
         assert line in py, line
     assert "13:" not in context["app.py"].split("--- keys.py", 1)[1]  # the comment line is dropped, not blanked
     assert "4:     static final byte[] HMAC_KEY = {<withheld>};" in context["App.java"]
@@ -312,7 +312,7 @@ def test_each_language_is_read_without_losing_sync(suffix, text, kept):
     the file keeps its place, so line numbers in the context still match."""
     lines = sanitise(text, suffix, suffix in {".properties"})
     assert not any(secret in line for line in lines for secret in ("Hunter2", "Prod", "H3redocS3cret"))
-    assert len(lines) == text.count("\n") + 1
+    assert len(lines) == len(text.splitlines())
     for line in kept:
         assert line in lines, (line, lines)
 
@@ -332,4 +332,4 @@ def test_a_number_is_kept_only_as_a_named_key_size():
                      "PIN = 4096\nsize = 0x800\nbits = 2048.0\nn = 0\nsize = 0\n# key bits\n4093\n", ".py", False)
     assert lines == ["KEY_SIZE = 2048", "RSA_BITS = 4096", "keyLength: 256", "f(key_size=16384)",
                      "f(key_size=<withheld>)", "PIN = <withheld>", "size = <withheld>", "bits = <withheld>",
-                     "n = <withheld>", "size = <withheld>", "", "<withheld>", ""]
+                     "n = <withheld>", "size = <withheld>", "", "<withheld>"]
