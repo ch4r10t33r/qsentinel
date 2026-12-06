@@ -124,7 +124,18 @@ Numbers are stable, because code and tests cite them.
       every readiness score towards the middle. So they are their own kind, `runtime`: in the inventory and
       CBOM, never scored, and listed with an action by role (server or client). A server leaves NOT EXAMINED
       only when a reviewer records what a `tls_endpoint` scan or SBOM showed. Groups or a TLS 1.0/1.1 floor
-      that the code itself sets are rated as themselves.
+      that the code itself sets are rated as themselves. Two limits of the detection:
+      - *OPENSSL_CONF goes by source order, not run time.* Setting it counts only "before the first context",
+        and both code collectors read that as earlier in the file's text. An assignment inside a function
+        defined above a module-level context but called after it is still credited as "set in code" (at low
+        confidence, so it is listed, not trusted). In the reverse case, a function defined below the context
+        but called before it, the file is not credited: the cautious direction, as the context then stays a
+        plain item to confirm at run time. Telling them apart needs a call graph, which neither collector has.
+      - *gunicorn is recognised by its configuration file's name.* `certfile = "..."` counts only in a
+        `*gunicorn*.py` file, because elsewhere such a name is anyone's variable. A configuration under any
+        other name, for example `conf/web.py` loaded with `gunicorn -c conf/web.py`, produces no TLS item at
+        all, not even one with an unknown role. Name gunicorn configurations `*gunicorn*.py`, or record the
+        server's TLS with a `tls_endpoint` scan.
     - **13l. qsentinel's own channel is post-quantum where qsentinel decides.** Evidence in transit is exactly
       the harvest-now risk the tool reports, so the intake accepts only hybrid ML-KEM key exchange and checks
       that at start-up. Python cannot set a server's groups, so the intake re-executes itself

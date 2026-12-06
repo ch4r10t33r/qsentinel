@@ -652,6 +652,18 @@ def test_groups_set_through_an_openssl_configuration_file_are_not_said_to_be_the
     assert "OPENSSL_CONF" in server["recommendation"] and "decided by the TLS library" not in server["recommendation"]
 
 
+def test_openssl_conf_goes_by_source_order_not_run_time_as_documented(tmp_path):
+    """ARCHITECTURE 13k (N7) documents this limit; if it changes, change the documentation with it. Set in a
+    function defined above the context but called after it, the setting is still credited, at low confidence
+    so it is listed rather than trusted. Defined below the context, it is not credited: the cautious way."""
+    setter = 'import os\ndef configure():\n    os.environ["OPENSSL_CONF"] = CONF\n'
+    _, _, out = code_run(tmp_path / "above", {"srv.py": setter + SERVER + "configure()\n"})
+    assert (tls_items(out)["server"]["algorithm"], tls_items(out)["server"]["confidence"]) == \
+        ("TLS key exchange set in code", "low")
+    _, _, out = code_run(tmp_path / "below", {"srv.py": SERVER + setter})
+    assert tls_items(out)["server"]["algorithm"] == "TLS key exchange"
+
+
 @pytest.mark.parametrize("pin", ['# call server.set_ecdh_curve("secp384r1") to pin the group',
                                  'server.set_ecdh_curve("secp384r1")  # qsentinel: describes-crypto example only'])
 def test_groups_named_only_in_a_comment_or_a_marked_line_are_not_set_in_code(tmp_path, pin):
@@ -735,6 +747,13 @@ def test_gunicorn_s_certificate_setting_is_a_server_only_in_its_configuration_fi
     _, _, out = code_run(tmp_path, {"gunicorn.conf.py": 'bind = "0.0.0.0:443"\ncertfile = "/etc/ssl/server.pem"\n',
                                     "client.py": 'certfile = "/etc/client/client.pem"\n'})
     assert set(tls_items(out)) == {"server"} and tls_items(out)["server"]["locations"] == ["gunicorn.conf.py:2"]
+
+
+def test_a_gunicorn_configuration_under_another_name_gives_no_tls_item_as_documented(tmp_path):
+    """ARCHITECTURE 13k and the README (N8) document this gap; if it closes, change the documentation with it."""
+    conf = 'bind = "0.0.0.0:443"\ncertfile = "/etc/ssl/server.pem"\nkeyfile = "/etc/ssl/server.key"\n'
+    _, _, out = code_run(tmp_path, {"web.py": conf})  # loaded with gunicorn -c web.py
+    assert tls_items(out) == {}
 
 
 def test_a_mutual_tls_client_is_not_reported_as_an_unexamined_server(tmp_path):

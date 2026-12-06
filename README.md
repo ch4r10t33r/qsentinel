@@ -838,7 +838,12 @@ guidance; and an appendix listing every location of every finding.
   not examined, even when the system has a `tls_endpoint` scan: qsentinel cannot tell which server a scanned
   host reaches. Contexts whose role the code does not show are reported as not examined on their own line.
   These items are not counted in the summary's assets or in `qsentinel diff`. Groups the code names, and TLS 1.0/1.1
-  floors, are rated as findings of their own.
+  floors, are rated as findings of their own. Limitations: an `OPENSSL_CONF` set "before the first context" is
+  judged by source order, not run time, so a function defined above a module-level context but called after it
+  is still credited (at low confidence), and one defined below but called before it is not; and a gunicorn
+  configuration is recognised only by a `*gunicorn*.py` file name, so one loaded under another name (say
+  `gunicorn -c conf/web.py`) produces no TLS item at all, not even a role-unknown one. See
+  [ARCHITECTURE 13k](docs/ARCHITECTURE.md).
 - A **recorded public break** in the knowledge base (`broken:` on an algorithm) lifts the cap and puts a
   containment section at the top of the report. Add one only for a published, verified result.
 - **NSA status** (flagged, interim, approved, post-quantum) follows NSA advisory PP-26-4956 and CNSA 2.0,
