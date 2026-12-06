@@ -211,6 +211,61 @@ def test_connections_beyond_the_cap_are_turned_away_while_the_server_stays_up(tm
         httpd.shutdown()
 
 
+def test_a_sender_reconnecting_from_one_address_cannot_starve_another(tmp_path):
+    """No authentication is needed to open a connection, so without a per-address share 20 senders
+    reconnecting as fast as they are cut held all 16 slots and no collector could deliver."""
+    httpd, _, base = _start(tmp_path)  # the defaults: 16 connections, 3 per address
+    port = int(base.rsplit(":", 1)[1])
+    hostile_ports: set[int] = set()
+    accept = httpd.get_request
+
+    def labelled():  # every test connection is from 127.0.0.1: tell the hostile one's by its source port
+        sock, (_, client_port, *rest) = accept()
+        return sock, ("203.0.113.66" if client_port in hostile_ports else "198.51.100.7", client_port, *rest)
+
+    httpd.get_request = labelled
+    stop = threading.Event()
+
+    def hostile():
+        while not stop.is_set():
+            with socket.socket() as s, contextlib.suppress(OSError):
+                s.bind(("127.0.0.1", 0))
+                hostile_ports.add(s.getsockname()[1])
+                s.connect(("127.0.0.1", port))
+                s.settimeout(0.2)
+                while not stop.is_set():  # silent, holding the connection until the server cuts it
+                    try:
+                        if not s.recv(4096):
+                            break
+                    except TimeoutError:
+                        continue
+            stop.wait(0.05)  # not faster: a full listen queue resets connections whatever the cap
+
+    senders = [threading.Thread(target=hostile, daemon=True) for _ in range(20)]
+    try:
+        for t in senders:
+            t.start()
+        assert _wait(lambda: len(hostile_ports) > 40)  # turned away and reconnecting
+        assert [_put(base, "/x/y", b"")[0] for _ in range(10)] == [404] * 10  # every one served
+    finally:
+        stop.set()
+        for t in senders:
+            t.join(5)
+
+    def served_from_the_hostile_address():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            hostile_ports.add(s.getsockname()[1])
+            s.connect(("127.0.0.1", port))
+            s.sendall(b"PUT /x/y HTTP/1.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return s.recv(4096).split()[1] == b"404"
+
+    try:  # its share comes back once it lets go: the address is capped, not banned
+        assert _wait(served_from_the_hostile_address)
+    finally:
+        httpd.shutdown()
+
+
 @pytest.mark.parametrize("length", ["-1", "abc", "0", "+5", "1e3"])
 def test_a_content_length_that_is_not_a_positive_number_is_refused(tmp_path, collected, length):
     httpd, root, base = _start(tmp_path, max_bytes=100)

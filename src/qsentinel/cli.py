@@ -120,6 +120,9 @@ def main() -> None:
     p.add_argument("--cert", type=Path, help="TLS certificate chain (PEM)")
     p.add_argument("--key", type=Path, help="TLS private key (PEM)")
     p.add_argument("--assess", action="store_true", help="assess each engagement as its bundle arrives")
+    p.add_argument("--max-per-address", type=int, default=intake.MAX_PER_ADDRESS,
+                   help=f"connections one source address may hold at once (default {intake.MAX_PER_ADDRESS}); "
+                        "behind a proxy every connection comes from the proxy, so raise it there")
     p.add_argument("--allow-llm", action="store_true",
                    help="with --assess, let a delivered manifest's llm settings call a model on your credentials")
     p.add_argument("--allow-classical-tls", action="store_true",
@@ -277,13 +280,16 @@ def _dispatch(args) -> None:
     elif args.command == "intake":
         if bool(args.cert) != bool(args.key):
             raise ValueError("--cert and --key go together")
+        if args.max_per_address < 1:
+            raise ValueError("--max-per-address must be at least 1")
         keys = intake.load_keys(args.keys)  # before restarting, so a bad keys file is reported once
         # An empty OPENSSL_CONF counts as unset: OpenSSL then uses its default file, which allows classical groups.
         if args.cert and not args.allow_classical_tls and not os.environ.get("OPENSSL_CONF"):
             _restart_under(intake.PQ_CONF)
         intake.serve(args.root, keys, args.host, args.port, args.cert, args.key,
                      on_received=(lambda d: print(f"report: {pipeline.assess(d, allow_llm=args.allow_llm)}"))
-                     if args.assess else None, allow_classical=args.allow_classical_tls)
+                     if args.assess else None, allow_classical=args.allow_classical_tls,
+                     max_per_address=args.max_per_address)
 
     elif args.command == "signoff":
         review.signoff(args.out, args.by)

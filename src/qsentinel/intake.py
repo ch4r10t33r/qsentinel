@@ -21,8 +21,10 @@ The client network still only makes outbound HTTPS requests. Serve TLS here with
 ``--key``, or put the intake behind a TLS-terminating proxy; it refuses to listen in plain HTTP on
 anything but localhost. Anyone who can reach the port is treated as hostile until a bundle verifies:
 connections are capped, time out when idle and have a deadline for the whole request, and nothing is
-inflated beyond the index before the signature checks. There is no per-address rate limit: run it behind
-a proxy that has one.
+inflated beyond the index before the signature checks. Each source address may hold only a few of the
+connections, so one sender reconnecting as fast as it is cut cannot take every slot. That is no rate
+limit, and a sender with many addresses can still fill the slots: an internet-facing intake must run
+behind a proxy that has one.
 
 While a client's engagement is being assessed (or written), a delivery for it gets 503 with Retry-After
 rather than waiting, and ``bundle.ship`` retries.
@@ -51,6 +53,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,6 +75,7 @@ MAX_EXPANDED = 256 * 1024 * 1024  # a bundle once inflated, after its signature 
 TIMEOUT = 60  # seconds a connection may sit idle, in the TLS handshake or between bytes
 DEADLINE = 300  # seconds for a whole request, so trickling a byte at a time cannot hold a slot for ever
 MAX_CONNECTIONS = 16
+MAX_PER_ADDRESS = 3  # of MAX_CONNECTIONS, so a sender reconnecting as fast as it is cut leaves room for others
 RETRY_AFTER = 30  # seconds a collector is told to wait while its engagement is busy
 CLOCK_SKEW = timedelta(minutes=10)  # how far ahead of the intake's clock a bundle may be dated
 DRAIN = 2.0  # seconds spent discarding the body before an early reply, so the client sees it, not a reset
@@ -311,22 +315,40 @@ def make_handler(root: Path, keys: dict[str, str], on_received: Callable[[Path],
 
 
 class Server(ThreadingHTTPServer):
-    """Caps connections, and does the TLS handshake in each connection's own thread, with a timeout,
-    so one silent client cannot stall the accept loop."""
+    """Caps connections, in all and per source address, and does the TLS handshake in each connection's
+    own thread, with a timeout, so one silent client cannot stall the accept loop."""
 
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler],
                  context: ssl.SSLContext | None = None, max_connections: int = MAX_CONNECTIONS,
-                 timeout: float = TIMEOUT, deadline: float = DEADLINE) -> None:
+                 timeout: float = TIMEOUT, deadline: float = DEADLINE, max_per_address: int = MAX_PER_ADDRESS) -> None:
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         self.context, self.handshake_timeout, self.deadline = context, timeout, deadline
         self.slots = threading.BoundedSemaphore(max_connections)
+        self.max_per_address, self.per_address, self.per_address_lock = max_per_address, Counter[str](), threading.Lock()
         super().__init__(address, handler)
 
+    def _take(self, address: str) -> bool:
+        """A slot for a connection from ``address``: its own share first, so a sender at its cap uses up none."""
+        with self.per_address_lock:
+            if self.per_address[address] >= self.max_per_address:
+                return False
+            if not self.slots.acquire(blocking=False):
+                return False
+            self.per_address[address] += 1
+            return True
+
+    def _give_back(self, address: str) -> None:
+        with self.per_address_lock:
+            self.per_address[address] -= 1
+            if not self.per_address[address]:
+                del self.per_address[address]
+            self.slots.release()
+
     def process_request(self, request, client_address) -> None:
-        if not self.slots.acquire(blocking=False):
+        if not self._take(client_address[0]):
             with contextlib.suppress(OSError):
                 if self.context is None:  # TLS cannot be answered without a handshake here
                     request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nRetry-After: 5\r\n"
@@ -340,14 +362,14 @@ class Server(ThreadingHTTPServer):
         try:
             super().process_request(request, client_address)
         except Exception:
-            self.slots.release()
+            self._give_back(client_address[0])
             raise
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.slots.release()
+            self._give_back(client_address[0])
 
     def finish_request(self, request, client_address) -> None:
         # The idle timeout restarts with every byte, so the whole-request deadline is enforced by
@@ -400,13 +422,13 @@ def make_server(root: Path, keys: dict[str, str], host: str, port: int, cert: Pa
                 key: Path | None = None, on_received: Callable[[Path], None] | None = None,
                 max_bytes: int = MAX_BYTES, max_expanded: int = MAX_EXPANDED, timeout: float = TIMEOUT,
                 max_connections: int = MAX_CONNECTIONS, deadline: float = DEADLINE,
-                allow_classical: bool = False) -> Server:
+                allow_classical: bool = False, max_per_address: int = MAX_PER_ADDRESS) -> Server:
     if not cert and host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("refusing plain HTTP on a non-local address: give --cert and --key, "
                          "or bind to 127.0.0.1 behind a TLS-terminating proxy")
     context = tls_context(cert, key, allow_classical) if cert else None
     handler = make_handler(root, keys, on_received, max_bytes, max_expanded, timeout)
-    return Server((host, port), handler, context, max_connections, timeout, deadline)
+    return Server((host, port), handler, context, max_connections, timeout, deadline, max_per_address)
 
 
 def certificate_key(cert: Path) -> str:
@@ -521,8 +543,9 @@ def check_tls(context: ssl.SSLContext, cert: Path, allow_classical: bool = False
 
 def serve(root: Path, keys: dict[str, str], host: str, port: int, cert: Path | None = None,
           key: Path | None = None, on_received: Callable[[Path], None] | None = None,
-          allow_classical: bool = False) -> None:
-    server = make_server(root, keys, host, port, cert, key, on_received, allow_classical=allow_classical)
+          allow_classical: bool = False, max_per_address: int = MAX_PER_ADDRESS) -> None:
+    server = make_server(root, keys, host, port, cert, key, on_received, allow_classical=allow_classical,
+                         max_per_address=max_per_address)
     if cert and server.context:
         try:
             check_tls(server.context, cert, allow_classical)
