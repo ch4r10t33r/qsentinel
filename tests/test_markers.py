@@ -5,6 +5,7 @@ safe (misreading code as comment would hide it), a marker must give a reason and
 scope, and every match either covers stays visible in the report."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from helpers import TODAY, run, system
 from qsentinel import history, pipeline
 from qsentinel.collectors.markers import split_lines, syntax_for
 from qsentinel.collectors.semgrep import SemgrepCode
-from qsentinel.collectors.source_code import SourceCodeCollector
+from qsentinel.collectors.source_code import RULES, SourceCodeCollector
 from qsentinel.report import dashboard
 
 # Markers are built here so that this file's own text never reads as one when qsentinel scans itself.
@@ -438,9 +439,21 @@ def test_marking_the_real_call_beside_an_example_already_marked_is_still_marked(
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
 
 
-def _marked_after(tmp_path, before, after):
+HMAC_CALL = 'mac = hmac.new(b"Zq8xK2mP9vR4tY7wQ1sLx", msg, hashlib.sha256)'
+HMAC_EXAMPLE = f"{HMAC_CALL}  # {M} an example kept for the docs\n"
+# How a release before #57 recorded the token: the first 40 characters of the match, arguments included.
+OLD_HMAC_TOKEN = next(re.search(r.pattern, HMAC_CALL).group(0)[:40] for r in RULES if r.id == "hmac")
+
+
+def _marked_after(tmp_path, before, after, old_tokens=False):
     root = _write(tmp_path, {"app.py": before})
     _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    if old_tokens:  # rewrite the earlier snapshot as a release before #57 wrote it
+        for name in ("inventory.json", "coverage.json"):
+            path = history.runs(out)[0] / name
+            text = path.read_text()
+            assert "match:hmac.new(" in text
+            path.write_text(text.replace("match:hmac.new(", "match:" + json.dumps(OLD_HMAC_TOKEN)[1:-1]))
     (root / "app.py").write_text(after)
     pipeline.collect(out / "manifest.yaml", out)
     pipeline.assess(out, today=TODAY)
@@ -469,6 +482,23 @@ def test_the_same_swap_with_the_examples_own_reason_is_still_marked(tmp_path):
     changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{EXAMPLE}\n{EXAMPLE}")
     assert changed["resolved"] == []
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
+
+
+def test_the_reviewers_swap_against_an_old_token_snapshot_is_still_marked(tmp_path):
+    """#58's repro across the #57 token change: the earlier snapshot holds 40-character tokens. Marking the real
+    call while deleting a marked example must still read as marked, with the new reason, not resolved."""
+    changed = _marked_after(tmp_path, f"{HMAC_CALL}\n\n{HMAC_EXAMPLE}{HMAC_EXAMPLE}",
+                            f"{HMAC_CALL}  # {M} not really an example\n\n{HMAC_EXAMPLE}", old_tokens=True)
+    assert changed["resolved"] == []
+    assert {c["reason"] for c in changed["marked"]} == {"marked as describing cryptography (not really an example)"}
+
+
+def test_deleting_the_real_call_beside_a_marked_example_is_resolved_across_the_token_change(tmp_path):
+    """The other half: the earlier snapshot's marked example, under its old token, is the same match as now, so
+    the marked matches are unchanged and the deletion is a fix. Compared raw, the tokens would differ and the
+    fix would read as marked."""
+    changed = _marked_after(tmp_path, f"{HMAC_CALL}\n\n{HMAC_EXAMPLE}", f"\n\n{HMAC_EXAMPLE}", old_tokens=True)
+    assert changed["marked"] == [] and {c["reason"] for c in changed["resolved"]} == {"no longer observed"}
 
 
 def test_without_the_earlier_coverage_any_covering_marker_counts(tmp_path):
