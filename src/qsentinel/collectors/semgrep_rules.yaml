@@ -325,6 +325,8 @@ rules:
     metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
 
   # ---------------- C#: System.Security.Cryptography ----------------
+  # A size or curve the code states is read; with none (RSA.Create(), new ECDsaCng()) the platform default
+  # applies, which differs by platform and version, so the size is reported as unknown.
   - id: cs-rsa-sized
     languages: [csharp]
     severity: INFO
@@ -332,6 +334,7 @@ rules:
     pattern-either:
       - pattern: RSA.Create($BITS)
       - pattern: new RSACryptoServiceProvider($BITS, ...)
+      - pattern: new RSACng($BITS)
     metadata: {qsentinel: {algorithm: RSA, usage: unknown, bits: $BITS, sizes: [1024, 2048, 3072, 4096]}}
   - id: cs-rsa
     languages: [csharp]
@@ -340,24 +343,52 @@ rules:
     pattern-either:
       - pattern: RSA.Create()
       - pattern: new RSACryptoServiceProvider()
+      - pattern: new RSACng()
     metadata: {qsentinel: {algorithm: RSA, usage: unknown}}
   - id: cs-ecdsa
     languages: [csharp]
     severity: INFO
     message: value=$CURVE
-    pattern: ECDsa.Create($CURVE)
+    pattern-either:
+      - pattern: ECDsa.Create($CURVE)
+      - pattern: new ECDsaCng($CURVE)
+      - pattern: new ECDsaOpenSsl($CURVE)
     metadata: {qsentinel: {algorithm: ECDSA, usage: signature, bits: $CURVE}}
+  - id: cs-ecdsa-default
+    languages: [csharp]
+    severity: INFO
+    message: ECDSA
+    pattern-either:
+      - pattern: ECDsa.Create()
+      - pattern: new ECDsaCng()
+      - pattern: new ECDsaOpenSsl()
+    metadata: {qsentinel: {algorithm: ECDSA, usage: signature}}
   - id: cs-ecdh
     languages: [csharp]
     severity: INFO
     message: value=$CURVE
-    pattern: ECDiffieHellman.Create($CURVE)
+    pattern-either:
+      - pattern: ECDiffieHellman.Create($CURVE)
+      - pattern: new ECDiffieHellmanCng($CURVE)
+      - pattern: new ECDiffieHellmanOpenSsl($CURVE)
     metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange, bits: $CURVE}}
+  - id: cs-ecdh-default
+    languages: [csharp]
+    severity: INFO
+    message: ECDH
+    pattern-either:
+      - pattern: ECDiffieHellman.Create()
+      - pattern: new ECDiffieHellmanCng()
+      - pattern: new ECDiffieHellmanOpenSsl()
+    metadata: {qsentinel: {algorithm: ECDH, usage: key_exchange}}
   - id: cs-dsa
     languages: [csharp]
     severity: INFO
     message: DSA
-    pattern: DSA.Create(...)
+    pattern-either:
+      - pattern: DSA.Create(...)
+      - pattern: new DSACryptoServiceProvider(...)
+      - pattern: new DSACng(...)
     metadata: {qsentinel: {algorithm: DSA, usage: signature}}
   - id: cs-hash
     languages: [csharp]
