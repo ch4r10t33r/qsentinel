@@ -287,8 +287,8 @@ def _dependencies(deps: list[DependencyStatus], refs: dict[str, str],
         "## Cryptographic dependencies",
         "Libraries and runtimes each system ships with that provide cryptography, from lockfiles, manifests, images "
         "and SBOMs. *Used in code* means the dependency is direct and the system's own code, in a language that can "
-        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), was seen using the same "
-        "algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
+        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), or its configuration was seen "
+        "using the same algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
         "does not show its vulnerable algorithms are used. Post-quantum versions come from the library knowledge base, which cites a "
         "source for each.",
         _table(["Refs", "System", "Package", "Version", "Direct", "Declared at", "Brings", "Post-quantum support",
@@ -497,7 +497,7 @@ def _changes(changes: dict | None) -> list[str]:
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
             f"resolved{gap}, {marked_counts([c['reason'] for c in marked])} (not resolved), {len(risks)} accepted "
-            f"as a risk (not resolved), {len(reopened)} re-opened (accepted before), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            f"as a risk (not resolved), {len(reopened)} re-opened (accepted or rejected before), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
             "with `qsentinel diff <dir>`.")
     if not (new or resolved or risks or reopened or marked or unexamined or changed):
         return [head]

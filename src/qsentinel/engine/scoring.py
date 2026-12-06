@@ -40,18 +40,17 @@ PREVALENCE_MAX = 0.15
 PREVALENCE_SATURATION = 1_000_000
 # Which source files can call a dependency, by the ecosystems the dependencies collector reads. Code in one
 # language never shows that a library of another is used: webhooks.js signing with Ed25519 says nothing
-# about the Python `cryptography` package. Runtimes go by their language; OpenSSL and libsodium by C and C++,
-# the languages that call them directly (a Python or Node program reaches them through its own runtime).
+# about the Python `cryptography` package. Runtimes go by their language. Only source code is judged by
+# language: a match anywhere else (a configuration file such as application.yml choosing a JWT algorithm,
+# a file qsentinel reads as no language) still counts for every dependency of its system, as it always did.
 _JS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"})
 _PY, _GO, _JVM = frozenset({".py", ".pyi"}), frozenset({".go"}), frozenset({".java", ".kt", ".kts", ".scala"})
-_DOTNET, _C = frozenset({".cs"}), frozenset({".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm"})
+_DOTNET = frozenset({".cs"})
 LANGUAGES: dict[str, frozenset[str]] = {
     "pypi": _PY, "npm": _JS, "golang": _GO, "maven": _JVM, "nuget": _DOTNET,
     "cargo": frozenset({".rs"}), "gem": frozenset({".rb"}), "composer": frozenset({".php"}),
 }
-RUNTIME_LANGUAGES: dict[str, frozenset[str]] = {
-    "python": _PY, "node": _JS, "go": _GO, "java": _JVM, "dotnet": _DOTNET, "openssl": _C, "libsodium": _C,
-}
+RUNTIME_LANGUAGES: dict[str, frozenset[str]] = {"python": _PY, "node": _JS, "go": _GO, "java": _JVM, "dotnet": _DOTNET}
 
 
 def prevalence(asset: CryptoAsset) -> float:
@@ -97,25 +96,35 @@ def languages(asset: CryptoAsset) -> frozenset[str]:
     return LANGUAGES.get(asset.package.ecosystem, frozenset())
 
 
-def _in_code(assets: list[CryptoAsset]) -> set[tuple[str, str, str]]:
-    """(system, algorithm, file suffix) for every place shipped code uses an algorithm."""
-    return {(a.system, a.algorithm, _suffix(o.location)) for a in assets if a.package is None and not a.non_production
-            for o in a.occurrences}
+def credits(dependency: CryptoAsset, location: str) -> bool:
+    """Whether a match at ``location`` can show that ``dependency``'s package is used: any match that is not
+    source code, and source code only in a language that can call the package."""
+    suffix = _suffix(location)
+    return suffix not in CODE or suffix in languages(dependency)
+
+
+def _in_code(assets: list[CryptoAsset]) -> dict[tuple[str, str], set[str]]:
+    """(system, algorithm) -> where shipped code (or configuration) uses it."""
+    found: dict[tuple[str, str], set[str]] = {}
+    for a in assets:
+        if a.package is None and not a.non_production:
+            found.setdefault((a.system, a.algorithm), set()).update(o.location for o in a.occurrences)
+    return found
 
 
 def unattributed(assets: list[CryptoAsset]) -> list[tuple[str, str, str]]:
-    """(system, algorithm, location) of shipped code using an algorithm that a direct dependency of the same
-    system provides, in a language none of those dependencies can be called from: webhooks.js beside a Python
-    package, a C file or a shell script. Before matching by language such code was credited to the dependency;
-    now it is credited to none, and the report lists it rather than guess."""
-    callable_from: dict[tuple[str, str], set[str]] = {}
+    """(system, algorithm, location) of shipped source code using an algorithm that a direct dependency of the
+    same system provides, in a language none of those dependencies can be called from: webhooks.js beside a
+    Python package, a C file or a shell script. Before matching by language such code was credited to the
+    dependency; now it is credited to none, and the report lists it rather than guess. Configuration is never
+    listed: it still counts (see ``credits``)."""
+    deps: dict[tuple[str, str], list[CryptoAsset]] = {}
     for a in assets:
         if a.package is not None and a.package.direct and not a.non_production:
-            callable_from.setdefault((a.system, a.algorithm), set()).update(languages(a))
+            deps.setdefault((a.system, a.algorithm), []).append(a)
     return sorted({(a.system, a.algorithm, o.location) for a in assets
-                   if a.package is None and not a.non_production and (a.system, a.algorithm) in callable_from
-                   for o in a.occurrences
-                   if _suffix(o.location) in CODE and _suffix(o.location) not in callable_from[(a.system, a.algorithm)]})
+                   if a.package is None and not a.non_production and (a.system, a.algorithm) in deps
+                   for o in a.occurrences if not any(credits(d, o.location) for d in deps[(a.system, a.algorithm)])})
 
 
 def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today: date) -> None:
@@ -124,10 +133,10 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
     in_code = _in_code(assets)
     for asset in assets:
         # Only a direct dependency is credited with the code's use of an algorithm: a transitive one may
-        # sit unused behind a library the code never calls for it. Only code in a language that can call
-        # the package counts.
+        # sit unused behind a library the code never calls for it. Source code counts only in a language that
+        # can call the package; configuration counts for every package.
         asset.used_in_code = asset.package is not None and bool(asset.package.direct) \
-            and any((asset.system, asset.algorithm, suffix) in in_code for suffix in languages(asset))
+            and any(credits(asset, loc) for loc in in_code.get((asset.system, asset.algorithm), ()))
         if dismissed(asset) or asset.kind is FindingKind.RUNTIME:  # runtime: confirmed there, not rated
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
             asset.attacker_gain = ""

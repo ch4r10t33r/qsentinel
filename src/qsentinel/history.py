@@ -193,18 +193,21 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     not a fix. With no coverage recorded, nothing that is gone can be called resolved. A finding that is
     gone because a ``qsentinel: describes-crypto`` marker now covers where it was seen is "marked", not
     resolved: someone asserted it describes cryptography, and the change says so with their reason. A
-    marker counts only if, in that file, it covers more matches with the same evidence than in the earlier
-    assessment, so deleting a real call beside an example that was already marked is resolved. Without the
-    earlier coverage (a snapshot from before it was kept), any covering marker counts: such a fix then shows
-    as marked, which understates progress but hides nothing. One a person
+    covering marker is not counted only when the marked matches with the same evidence in that file are
+    exactly as in the earlier assessment and none is where the finding was, so deleting a real call beside an
+    example that was already marked is resolved (see ``marked_reason``). Without the earlier coverage (a
+    snapshot from before it was kept), any covering marker counts: such a fix then shows as marked, which
+    understates progress but hides nothing. One a person
     accepted as a risk is "accepted": it is still there, so it is never called resolved. One whose acceptance
-    was withdrawn or lapsed is "re-opened", not new: it was there all along. One that was accepted and is
+    was withdrawn or lapsed is "re-opened", not new: it was there all along. So is one a person had
+    rejected as a false positive whose rejection was withdrawn or lapsed. One that was accepted and is
     now gone is judged like any other gone finding, so a fix made while it was accepted shows as resolved.
     """
     old, new = _live(before), _live(after)
     dismissed_now = {a.id for a in after if dismissed(a)}
     accepted_now = {a.id: a for a in after if accepted(a)}
     accepted_before = {a.id: a for a in before if accepted(a) and not a.non_production}
+    rejected_before = {a.id for a in before if dismissed(a) and not a.non_production}
     present = {a.id for a in after}
     tests_before, tests_after = _test_files(before), _test_files(after)
 
@@ -220,20 +223,41 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
                 "location": next(iter(a.locations), ""), **extra}
 
     # Matched by file and by what matched (rule and token), not by line: adding a -begin or -file marker
-    # adds a line above the code, which moves it. Tokens are compared as recorded now (see match_key).
-    marks = {(c.system, o.target, _file(o.location), match_key(o.evidence)): o.suppressed
-             for c in coverage or [] for o in c.suppressed}
-    # A marker explains a gone finding only if it covers more such matches than before. A marked example
-    # already there before (say, a table of names further down the file) did not take the finding away:
-    # when the real call is deleted beside it, that is a fix.
-    now, earlier = (Counter((c.system, o.target, _file(o.location), match_key(o.evidence))
-                            for c in cov or [] for o in c.suppressed)
-                    for cov in (coverage, before_coverage))
+    # adds a line above the code, which moves it. Tokens are compared as recorded now (see match_key), so
+    # an earlier snapshot's longer tokens still match.
+    def covered(cov: list[Coverage] | None) -> dict[tuple, Counter[str]]:
+        """(system, target, file, evidence) -> how many marked matches there are for each marker reason."""
+        found: dict[tuple, Counter[str]] = {}
+        for c in cov or []:
+            for o in c.suppressed:
+                key = (c.system, o.target, _file(o.location), match_key(o.evidence))
+                found.setdefault(key, Counter())[o.suppressed or ""] += 1
+        return found
+
+    now, earlier = covered(coverage), covered(before_coverage)
+    here = {(c.system, o.target, o.location, match_key(o.evidence)): o.suppressed
+            for c in coverage or [] for o in c.suppressed}
 
     def marked_reason(a: CryptoAsset) -> str | None:
-        return next((r for o in a.occurrences for evidence in o.evidence.split("; ")
-                     if (r := marks.get(key := (a.system, o.target, _file(o.location), match_key(evidence))))
-                     and (before_coverage is None or now[key] > earlier[key])), None)
+        """The reason of the marker that took a gone finding away, or None if no marker did.
+
+        A marker took it away when one now covers the very place it was seen, or when the marked matches with
+        its evidence in that file differ in any way from before (another reason, more or fewer of one). Only if
+        they are exactly as before, none where the finding was, did the marker play no part: a marked example
+        already there did not take the finding away, so deleting the real call beside it is a fix. The
+        ambiguous cases read as marked, which may understate a fix but never calls a marked call resolved.
+        """
+        for o in a.occurrences:
+            for evidence in map(match_key, o.evidence.split("; ")):
+                key = (a.system, o.target, _file(o.location), evidence)
+                if key not in now:
+                    continue
+                if reason := here.get((a.system, o.target, o.location, evidence)):
+                    return reason
+                if before_coverage is None or now[key] != earlier.get(key):
+                    grew = [r for r in now[key] if now[key][r] > earlier.get(key, Counter())[r]]
+                    return (grew or list(now[key]))[0] or None
+        return None
 
     resolved, unexamined, marked, accepted_ = [], [], [], []
     gone = (old.keys() - new.keys()) | (accepted_before.keys() - present)
@@ -264,12 +288,13 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         if shifts:
             changed.append(row(b, change="; ".join(shifts)))
     return {
-        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys())],
+        "new": [row(new[i]) for i in sorted(new.keys() - old.keys() - accepted_before.keys() - rejected_before)],
         "resolved": resolved,
         "accepted": accepted_,
-        "reopened": [row(new[i], reason=f"accepted before; now {new[i].review.value.replace('_', ' ')}"
+        "reopened": [row(new[i], reason=f"{'accepted' if i in accepted_before else 'rejected as a false positive'} "
+                         f"before; now {new[i].review.value.replace('_', ' ')}"
                          + (f" ({new[i].review_note})" if new[i].review_note else ""))
-                     for i in sorted(new.keys() & accepted_before.keys())],
+                     for i in sorted(new.keys() & (accepted_before.keys() | rejected_before))],
         "marked": marked,
         "unexamined": unexamined,
         "changed": changed,

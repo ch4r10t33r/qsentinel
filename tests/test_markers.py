@@ -5,6 +5,7 @@ safe (misreading code as comment would hide it), a marker must give a reason and
 scope, and every match either covers stays visible in the report."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from helpers import TODAY, run, system
 from qsentinel import history, pipeline
 from qsentinel.collectors.markers import split_lines, syntax_for
 from qsentinel.collectors.semgrep import SemgrepCode
-from qsentinel.collectors.source_code import SourceCodeCollector
+from qsentinel.collectors.source_code import RULES, SourceCodeCollector
 from qsentinel.report import dashboard
 
 # Markers are built here so that this file's own text never reads as one when qsentinel scans itself.
@@ -217,6 +218,8 @@ SWALLOWED = [
     'algorithm: "RS256",',  # object literal fields
     'namedCurve: "P-256",',
     "MinVersion: tls.VersionTLS10,",  # a Go struct literal field
+    'namedCurve: "P-256"',  # the last field of a literal has no comma
+    ' *   algorithm: "RS256",',  # a field inside a JSDoc or Javadoc example
 ]
 JSX_OPEN = "return (<p>\n/* not a comment in JSX text\n"
 
@@ -229,7 +232,7 @@ def test_one_code_like_form_alone_keeps_a_swallowed_line_reported(line):
 
 
 @pytest.mark.parametrize("prose", ["Supported: RSA, ECDSA,", "Keys are RSA-2048, rotated yearly,",
-                                   "note: we use RSA and ECDSA, not DSA"])
+                                   "note: we use RSA and ECDSA, not DSA", "Default: RSA", " * Default: ECDSA"])
 def test_prose_with_a_colon_and_commas_stays_a_mention(prose):
     """The literal-field form is one key and one value: a sentence in a real block comment is not code."""
     split = split_lines("/*\n" + prose + "\n*/\n", syntax_for(Path("a.js")))[1]
@@ -239,6 +242,13 @@ def test_prose_with_a_colon_and_commas_stays_a_mention(prose):
 def test_a_literal_field_swallowed_by_a_misread_comment_is_reported_as_use(tmp_path):
     reported, _, mentioned, _ = _collect(tmp_path, {"page.jsx": JSX_OPEN + 'namedCurve: "P-256",\n</p>);\n'})
     assert {loc for loc, _ in reported} == {"page.jsx:3"} and not mentioned
+
+
+def test_a_literal_field_in_a_jsdoc_example_is_reported_as_low_confidence_use(tmp_path):
+    """JSDoc is where JavaScript keeps its block comments; a field there that names an algorithm is kept as
+    suspect, like any other code-like comment line, not counted only as a mention."""
+    reported, _, mentioned, _ = _collect(tmp_path, {"sign.js": '/**\n * Options:\n *   algorithm: "RS256"\n */\n'})
+    assert {loc for loc, _ in reported} == {"sign.js:3"} and not mentioned
 
 
 # --- Markers ---
@@ -427,6 +437,68 @@ def test_marking_the_real_call_beside_an_example_already_marked_is_still_marked(
     _, _, changed = history.compare(out)
     assert changed["resolved"] == []
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
+
+
+HMAC_CALL = 'mac = hmac.new(b"Zq8xK2mP9vR4tY7wQ1sLx", msg, hashlib.sha256)'
+HMAC_EXAMPLE = f"{HMAC_CALL}  # {M} an example kept for the docs\n"
+# How a release before #57 recorded the token: the first 40 characters of the match, arguments included.
+OLD_HMAC_TOKEN = next(re.search(r.pattern, HMAC_CALL).group(0)[:40] for r in RULES if r.id == "hmac")
+
+
+def _marked_after(tmp_path, before, after, old_tokens=False):
+    root = _write(tmp_path, {"app.py": before})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    if old_tokens:  # rewrite the earlier snapshot as a release before #57 wrote it
+        for name in ("inventory.json", "coverage.json"):
+            path = history.runs(out)[0] / name
+            text = path.read_text()
+            assert "match:hmac.new(" in text
+            path.write_text(text.replace("match:hmac.new(", "match:" + json.dumps(OLD_HMAC_TOKEN)[1:-1]))
+    (root / "app.py").write_text(after)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    return history.compare(out)[2]
+
+
+def test_marking_the_real_call_while_deleting_a_marked_example_is_still_marked(tmp_path):
+    """The marked count in the file stays the same, but the real call is still there under a marker: calling it
+    resolved would hide the marker. A marked match with a new reason is the marker's doing."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{CALL}  # {M} not really an example\n\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (not really an example)"]
+
+
+def test_a_block_marker_that_moves_the_real_call_while_an_example_goes_is_still_marked(tmp_path):
+    """The -begin line moves the call off its old line, and the count is the same: only the new reason among
+    the marked matches shows the marker took the finding away."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}",
+                            f"# {M}-begin not really an example\n{CALL}\n# {M}-end\n\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (not really an example)"]
+
+
+def test_the_same_swap_with_the_examples_own_reason_is_still_marked(tmp_path):
+    """Same reasons, same count: the marked matches look as before, but one now sits where the real call was."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{EXAMPLE}\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
+
+
+def test_the_reviewers_swap_against_an_old_token_snapshot_is_still_marked(tmp_path):
+    """#58's repro across the #57 token change: the earlier snapshot holds 40-character tokens. Marking the real
+    call while deleting a marked example must still read as marked, with the new reason, not resolved."""
+    changed = _marked_after(tmp_path, f"{HMAC_CALL}\n\n{HMAC_EXAMPLE}{HMAC_EXAMPLE}",
+                            f"{HMAC_CALL}  # {M} not really an example\n\n{HMAC_EXAMPLE}", old_tokens=True)
+    assert changed["resolved"] == []
+    assert {c["reason"] for c in changed["marked"]} == {"marked as describing cryptography (not really an example)"}
+
+
+def test_deleting_the_real_call_beside_a_marked_example_is_resolved_across_the_token_change(tmp_path):
+    """The other half: the earlier snapshot's marked example, under its old token, is the same match as now, so
+    the marked matches are unchanged and the deletion is a fix. Compared raw, the tokens would differ and the
+    fix would read as marked."""
+    changed = _marked_after(tmp_path, f"{HMAC_CALL}\n\n{HMAC_EXAMPLE}", f"\n\n{HMAC_EXAMPLE}", old_tokens=True)
+    assert changed["marked"] == [] and {c["reason"] for c in changed["resolved"]} == {"no longer observed"}
 
 
 def test_without_the_earlier_coverage_any_covering_marker_counts(tmp_path):

@@ -244,7 +244,7 @@ def _dispatch(args) -> None:
             return
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
               f"{len(changed['accepted'])} accepted as a risk (not resolved), "
-              f"{len(changed['reopened'])} re-opened (accepted before), "
+              f"{len(changed['reopened'])} re-opened (accepted or rejected before), "
               f"{history.marked_counts([c['reason'] for c in changed['marked']])} (not resolved), "
               f"{len(changed['unexamined'])} not re-examined (not re-scanned cleanly; not resolved), "
               f"{len(changed['changed'])} re-rated")

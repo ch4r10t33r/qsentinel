@@ -53,7 +53,8 @@ def _lapsed(asset: CryptoAsset, d: Decision, what: str) -> str | None:
     """
     if new := [f for f in files(asset) if f not in set(d.files or [])]:
         where = ", ".join(f"{file} in {target or 'an unnamed target'}" for target, file in new)
-        return (f"{what} by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s) ({d.reason}), but now also seen "
+        why = f" ({d.reason.strip()})" if d.reason.strip() else ""  # a rejection's reason is optional
+        return (f"{what} by {d.by} on {d.at[:10]} for {len(d.files or [])} file(s){why}, but now also seen "
                 f"in {where}, which that ruling does not cover; rule on it again.")
     return None
 

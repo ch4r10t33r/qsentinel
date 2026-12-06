@@ -111,20 +111,25 @@ Numbers are stable, because code and tests cite them.
       backdated. A system's `evidence_years` counts like a confidentiality lifetime.
     - **13i. Dependencies are facts at collection and findings at assessment.** Packages are matched against
       the library knowledge base when assessed, so a knowledge-base update re-rates an old bundle. A library's
-      presence is capped at medium unless the system's own code uses the same algorithm, in a language that
-      can call the library (PyPI from Python, npm from JavaScript or TypeScript, and so on). A match in a
-      language no declared dependency is called from is listed as not attributed, never credited to one.
+      presence is capped at medium unless the system's own code or configuration uses the same algorithm.
+      Source code counts only in a language that can call the library (PyPI from Python, npm from JavaScript
+      or TypeScript, and so on); source code in a language no declared dependency is called from is listed as
+      not attributed, never credited to one. Configuration (`application.yml` choosing a JWT algorithm, say)
+      and anything else that is not source code still count for every dependency of the system: the
+      cautious direction, as a library is often configured rather than called.
     - **13j. Naming an algorithm is not using it, and saying so is a recorded claim.** Matches in comments
       and docstrings are listed as mentions, not findings. A comment line that looks like code stays a
       low-confidence finding, so a misread never hides a call. Other code that only describes cryptography
       carries a `qsentinel: describes-crypto <reason>` marker (line, `-begin`/`-end` block, or `-file`). MD5 or
       SHA-1 called with `usedforsecurity=False` is treated the same way. Like a ruling (10a), each claim
       needs a reason, covers only its scope, and moves the match into the coverage record, where the report
-      lists it and the change history shows it as marked, not resolved. A marker explains a gone finding
-      only if it covers more matches with that evidence in the file than before, so deleting a real call
-      beside an example that was already marked shows as resolved. A comment line counts as looking like
-      code when it has a call, an assignment, `::`, `->`, a trailing `;`, `new`, `import`, `require`, or a
-      single `key: value,` field of an object or struct literal.
+      lists it and the change history shows it as marked, not resolved. A covering marker is set aside only
+      when the marked matches with that evidence in the file are exactly as before (same reasons, as many of
+      each) and none is where the finding was, so deleting a real call beside an example that was already
+      marked shows as resolved. Any other change reads as marked: that may understate a fix, never hide one.
+      A comment line counts as looking like code when it has a call, an assignment, `::`, `->`, a trailing
+      `;`, `new`, `import`, `require`, or a single `key: value,` field of an object or struct literal (a quoted last field needs no comma; a JSDoc
+      ` * ` prefix is allowed).
     - **13k. TLS set up in code is listed to confirm at run time, not scored.** The linked TLS library and the
       deployed certificate decide what is negotiated, not the code. Scored as unknown, such contexts pulled
       every readiness score towards the middle. So they are their own kind, `runtime`: in the inventory and
@@ -153,8 +158,9 @@ Numbers are stable, because code and tests cite them.
       dragging the readiness score, so it is reported apart, and it covers only the files it was seen in,
       so new uses are ruled on afresh. A rejection (false positive) is scoped to its files the same way, so a
       new genuine use is never dismissed with an old one; one recorded before that has no files and keeps
-      covering every place, with a note. Files are recorded under the target as the manifest names it, so
-      moving or renaming a target lapses every ruling scoped to it (the lapse note names file and target), and
+      covering every place, with a note (only a line without `files` does; an empty list covers nothing
+      new). A lapsed rejection, like a lapsed acceptance, shows in the change history as re-opened. Files
+      are recorded under the target as the manifest names it, so moving or renaming a target lapses every ruling scoped to it (the lapse note names file and target), and
       a target scanned from a fresh temporary checkout path on each run would lapse them on every run; a target
       with rulings needs a stable name. Runtime items (13k) cannot be accepted. A qsentinel older than
       `accept` cannot read a run directory that holds an accepted finding. What it does in the report is in

@@ -25,7 +25,7 @@ leave code as code, never turn it into comment.
 - Last line of defence, for strings it does not track (JSX text, a language's rarer forms): inside a
   comment carried from an earlier line, other than a docstring, a line that looks like code (a call,
   an assignment, ``::``, ``->``, a trailing ``;``, ``new``, ``import``, ``require``, a ``key: value,``
-  field of an object or struct literal) is kept as
+  field of an object or struct literal, also after a JSDoc `` * ``) is kept as
   ``Line.suspect``, and collectors report matches there as low-confidence use. Prose in a real block
   comment, such as "uses RSA", stays a mention.
 
@@ -64,11 +64,13 @@ _HEREDOC = re.compile(r"<<<?[-~]?(?:(['\"]?)([A-Za-z_]\w*)\1|\s+(['\"]?)([A-Z_][
 _YAML_BLOCK = re.compile(r"(?:^|:|^\s*-)\s*[|>][-+0-9]*\s*$")
 _LUA_LONG = re.compile(r"\[(=*)\[")
 # A line that looks like code: a call, an assignment, a path (::), an arrow, a statement end, new, import, or a
-# field of an object or struct literal (`algorithm: "RS256",`, Go `MinVersion: tls.VersionTLS10,`): one key, one
-# value that is a quoted string or a single token, then a comma. Prose such as "Supported: RSA, ECDSA," has a
-# comma inside the value and stays a mention.
+# field of an object or struct literal (`algorithm: "RS256",`, Go `MinVersion: tls.VersionTLS10,`), also after a
+# JSDoc or Javadoc ` * `: one key, then a quoted string (the comma optional, so the last field counts) or a single
+# bare token followed by a comma. Prose such as "Supported: RSA, ECDSA," has a comma inside the value, and
+# "Default: RSA" a bare token with no comma: both stay mentions.
 _CODE_LIKE = re.compile(r"\b[A-Za-z_]\w*\(|(?<![=!<>:])=(?![=>])|::|->|;\s*$|\bnew\s|\b(?:import|require)\b"
-                        r"""|^\s*["']?[A-Za-z_][\w-]*["']?\s*:\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[\w.$-]+)\s*,\s*$""")
+                        r"""|^\s*(?:\*\s+)?["']?[A-Za-z_][\w-]*["']?\s*:\s*"""
+                        r"""(?:(?:"[^"]*"|'[^']*'|`[^`]*`)\s*,?|[\w.$-]+\s*,)\s*$""")
 
 
 @dataclass(frozen=True)

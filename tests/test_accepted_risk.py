@@ -318,9 +318,9 @@ def test_withdrawing_an_acceptance_reopens_the_finding_rather_than_adding_one(tm
     pipeline.assess(out, today=TODAY)
     _, _, found = history.compare(out)
     assert found["new"] == [] and [c["id"] for c in found["reopened"]] == [rsa["id"]]
-    assert "1 re-opened (accepted before)" in (out / "report.md").read_text()
+    assert "1 re-opened (accepted or rejected before)" in (out / "report.md").read_text()
     shown = subprocess.run([sys.executable, "-m", "qsentinel.cli", "diff", str(out)], capture_output=True, text=True)
-    assert "1 re-opened (accepted before)" in shown.stdout and "reopened" in shown.stdout
+    assert "1 re-opened (accepted or rejected before)" in shown.stdout and "reopened" in shown.stdout
 
 
 def test_a_fix_made_while_accepted_is_resolved(tmp_path):
@@ -484,6 +484,37 @@ def test_an_older_rejection_without_files_still_covers_every_place_and_says_so(t
     after = inventory(out)[("RSA", "unknown")]
     assert after["review"] == "false_positive" and after["decided_by"] == "Asha Rao"
     assert "recorded before a rejection named its files" in after["review_note"]
+
+
+def test_only_a_rejection_with_no_file_list_covers_every_place(tmp_path):
+    """The legacy path is for lines without `files`, not for an empty list: a rejection recorded with no files
+    (a finding seen nowhere at the time) covers nothing new, so it fails closed."""
+    seen = _asset()
+    empty = Decision(subject_type="finding", subject_id="f1", approved=False, by="Asha Rao", reason="example",
+                     at="2026-12-01T00:00:00+00:00", files=[])
+    legacy = empty.model_copy(update={"files": None})
+    assert ruling_on(seen, empty)[0] is Review.NEEDS_HUMAN
+    assert ruling_on(seen, legacy)[0] is Review.FALSE_POSITIVE
+
+
+def test_a_lapsed_rejection_is_reopened_not_new_and_reads_well_without_a_reason(tmp_path):
+    """The finding was there all along; the person who rejected it wants that history, as for a lapsed
+    acceptance. A rejection's reason is optional, so the note must not show empty brackets."""
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    review.decide(out, rsa["id"], False, "Asha Rao")
+    pipeline.assess(out, today=TODAY)
+    (repo / "billing.py").write_text(BILLING)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    note = inventory(out)[("RSA", "unknown")]["review_note"]
+    assert "for 1 file(s), but now also seen in billing.py in" in note and "()" not in note
+    _, _, found = history.compare(out)
+    assert [c["id"] for c in found["new"]] == []
+    assert [c["id"] for c in found["reopened"]] == [rsa["id"]]
+    assert found["reopened"][0]["reason"].startswith("rejected as a false positive before; now needs human")
+    assert "1 re-opened (accepted or rejected before)" in (out / "report.md").read_text()
+    assert "1 re-opened (accepted or rejected before)" in dashboard.render(out)
 
 
 @pytest.mark.parametrize("verdict", ["accept", "reject"])
