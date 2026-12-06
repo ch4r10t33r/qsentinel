@@ -287,8 +287,8 @@ def _dependencies(deps: list[DependencyStatus], refs: dict[str, str],
         "## Cryptographic dependencies",
         "Libraries and runtimes each system ships with that provide cryptography, from lockfiles, manifests, images "
         "and SBOMs. *Used in code* means the dependency is direct and the system's own code, in a language that can "
-        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), was seen using the same "
-        "algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
+        "call it (Python for PyPI, JavaScript or TypeScript for npm, and so on), or its configuration was seen "
+        "using the same algorithm; otherwise a dependency finding is ranked no higher than medium, because a library being present "
         "does not show its vulnerable algorithms are used. Post-quantum versions come from the library knowledge base, which cites a "
         "source for each.",
         _table(["Refs", "System", "Package", "Version", "Direct", "Declared at", "Brings", "Post-quantum support",

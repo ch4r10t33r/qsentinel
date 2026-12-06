@@ -8,7 +8,9 @@ import pytest
 
 from helpers import REPO, run, system
 from qsentinel.collectors import lockfiles
+from qsentinel.engine.scoring import credits
 from qsentinel.knowledge import load_libraries
+from qsentinel.models import Confidence, CryptoAsset, FixRoute, Package, Usage
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -185,6 +187,57 @@ def test_code_in_a_language_no_dependency_is_called_from_is_listed_not_attribute
     rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
     assert not rsa["used_in_code"] and rsa["priority"] == "medium"
     assert "payments RSA at native/keys.c:2" in (out / "report.md").read_text()
+
+
+JJWT_POM = ("<project><dependencies>\n<dependency>\n<groupId>io.jsonwebtoken</groupId>\n"
+            "<artifactId>jjwt-api</artifactId>\n<version>0.12.6</version>\n</dependency></dependencies></project>\n")
+
+
+def test_configuration_choosing_the_algorithm_still_shows_the_library_is_used(tmp_path):
+    """Spring and .NET set a JWT library's algorithm in configuration, not code. Judging configuration by
+    language would drop the jjwt RSA finding from high to medium with nothing said: the reassuring direction."""
+    out = dep_run(tmp_path, {"pom.xml": JJWT_POM, "src/main/resources/application.yml": "jwt:\n  algorithm: RS256\n"},
+                  collectors=("dependencies", "source_code"))
+    rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
+    assert any(a["locations"] == ["src/main/resources/application.yml:2"] for a in assets(out) if not a["package"])
+    assert rsa["used_in_code"] and rsa["priority"] == "high"
+    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+
+
+def test_test_code_never_shows_a_shipped_dependency_is_used(tmp_path):
+    """A test exercising RSA says nothing about what the product ships doing with it."""
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n",
+                             "tests/test_keys.py": "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"},
+                  collectors=("dependencies", "source_code"))
+    rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA" and not a["non_production"])
+    assert not rsa["used_in_code"] and rsa["priority"] == "medium"
+
+
+def _dependency(ecosystem, name):
+    return CryptoAsset(id="d", system="s", algorithm="RSA", usage=Usage.UNKNOWN, confidence=Confidence.MEDIUM,
+                       discovery_methods=["dependencies"], locations=["x"], evidence=[], observation_count=1,
+                       fix_route=FixRoute.DEPENDENCY_UPGRADE,
+                       package=Package(ecosystem=ecosystem, name=name, version="1", direct=True))
+
+
+@pytest.mark.parametrize(("ecosystem", "name", "location", "counts"), [
+    ("npm", "jose", "src/a.mjs:1", True), ("npm", "jose", "src/a.cjs:1", True), ("npm", "jose", "a.tsx:1", True),
+    ("npm", "jose", "a.py:1", False),
+    ("pypi", "cryptography", "a.py:1", True), ("pypi", "cryptography", "web/a.js:3", False),
+    ("golang", "golang.org/x/crypto", "main.go:1", True), ("golang", "golang.org/x/crypto", "main.py:1", False),
+    ("maven", "io.jsonwebtoken:jjwt-api", "App.kts:1", True), ("maven", "io.jsonwebtoken:jjwt-api", "App.scala:1", True),
+    ("maven", "io.jsonwebtoken:jjwt-api", "App.go:1", False),
+    ("nuget", "BouncyCastle.Cryptography", "A.cs:1", True), ("cargo", "ring", "a.rs:1", True),
+    ("gem", "jwt", "a.rb:1", True), ("composer", "firebase/php-jwt", "a.php:1", True),
+    ("runtime", "go", "main.go:1", True), ("runtime", "go", "main.py:1", False),
+    ("runtime", "node", "server.mjs:1", True), ("runtime", "python", "app.py:1", True),
+    ("deb", "openssl", "app.py:1", False),  # no language is mapped to an OS package
+    # Not source code: counts for every package, as it did before languages were matched.
+    ("pypi", "cryptography", "config/app.yaml:4", True), ("maven", "io.jsonwebtoken:jjwt-api", "app.properties:1", True),
+    ("deb", "openssl", "nginx.conf:2", True), ("pypi", "cryptography", "example.com:443 (certificate key)", True),
+])
+def test_which_matches_can_show_a_package_is_used(ecosystem, name, location, counts):
+    assert credits(_dependency(ecosystem, name), location) is counts
 
 
 def test_development_dependencies_are_not_production(tmp_path):

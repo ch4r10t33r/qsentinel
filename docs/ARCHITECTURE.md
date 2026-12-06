@@ -111,9 +111,12 @@ Numbers are stable, because code and tests cite them.
       backdated. A system's `evidence_years` counts like a confidentiality lifetime.
     - **13i. Dependencies are facts at collection and findings at assessment.** Packages are matched against
       the library knowledge base when assessed, so a knowledge-base update re-rates an old bundle. A library's
-      presence is capped at medium unless the system's own code uses the same algorithm, in a language that
-      can call the library (PyPI from Python, npm from JavaScript or TypeScript, and so on). A match in a
-      language no declared dependency is called from is listed as not attributed, never credited to one.
+      presence is capped at medium unless the system's own code or configuration uses the same algorithm.
+      Source code counts only in a language that can call the library (PyPI from Python, npm from JavaScript
+      or TypeScript, and so on); source code in a language no declared dependency is called from is listed as
+      not attributed, never credited to one. Configuration (`application.yml` choosing a JWT algorithm, say)
+      and anything else that is not source code still count for every dependency of the system: the
+      cautious direction, as a library is often configured rather than called.
     - **13j. Naming an algorithm is not using it, and saying so is a recorded claim.** Matches in comments
       and docstrings are listed as mentions, not findings. A comment line that looks like code stays a
       low-confidence finding, so a misread never hides a call. Other code that only describes cryptography
