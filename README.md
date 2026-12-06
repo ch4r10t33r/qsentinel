@@ -780,9 +780,11 @@ formats, only nginx's `$ssl_curve` records the key-exchange group.
   reason, so a reviewer can check each reason holds; the dashboard shows how many there are. A finding
   that disappears because a marker now covers it is reported in the changes (report, `qsentinel diff`,
   dashboard) as marked as describing cryptography, with the reason, never as resolved, even when the
-  marker added a line above the code (it is matched by file and algorithm, not by line). A marker counts
-  for this only if it covers more such matches in that file than in the earlier assessment: deleting the
-  real call beside an example that was already marked is resolved. Against a snapshot from before
+  marker added a line above the code (it is matched by file and algorithm, not by line). The one exception:
+  if the marked matches in that file are exactly as in the earlier assessment (same reasons, as many of
+  each) and none is where the finding was, the marker played no part, so deleting the real call beside
+  an example that was already marked is resolved. Any other change to the marked matches reads as
+  marked, which may understate a fix but never hides a marked call. Against a snapshot from before
   coverage was kept, any covering marker counts, so such a fix shows as marked. The reason is
   the one piece of source text qsentinel copies into the evidence, cut at 160 characters, and the
   report shows it as plain text: markdown and HTML in it are escaped.

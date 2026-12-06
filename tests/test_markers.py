@@ -429,6 +429,30 @@ def test_marking_the_real_call_beside_an_example_already_marked_is_still_marked(
     assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
 
 
+def _marked_after(tmp_path, before, after):
+    root = _write(tmp_path, {"app.py": before})
+    _, _, out = run(tmp_path, _system(root), scope_paths=[root])
+    (root / "app.py").write_text(after)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    return history.compare(out)[2]
+
+
+def test_marking_the_real_call_while_deleting_a_marked_example_is_still_marked(tmp_path):
+    """The marked count in the file stays the same, but the real call is still there under a marker: calling it
+    resolved would hide the marker. A marked match with a new reason is the marker's doing."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{CALL}  # {M} not really an example\n\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (not really an example)"]
+
+
+def test_the_same_swap_with_the_examples_own_reason_is_still_marked(tmp_path):
+    """Same reasons, same count: the marked matches look as before, but one now sits where the real call was."""
+    changed = _marked_after(tmp_path, f"{CALL}\n\n{EXAMPLE}{EXAMPLE}", f"{EXAMPLE}\n{EXAMPLE}")
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["marked as describing cryptography (an example kept for the docs)"]
+
+
 def test_without_the_earlier_coverage_any_covering_marker_counts(tmp_path):
     """Snapshots from before coverage was kept: the fix shows as marked. That understates progress but
     never calls a marked finding resolved."""
