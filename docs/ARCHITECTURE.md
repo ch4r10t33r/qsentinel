@@ -93,6 +93,13 @@ Numbers are stable, because code and tests cite them.
     export names lockfiles beside it). Whether a path target is a file is recorded in coverage when it is
     collected, since the assessment may run where the target does not exist; a run from before that was
     recorded falls back to guessing by a `.json`, `.jsonl` or `.ndjson` suffix.
+    Whether a location is a file position, a network endpoint or another name (a cloud key, a certificate
+    subject) is recorded with each observation, from its collector's `location_kind`, never read from the
+    text: `app.py:443` and `api.example.com:443` look alike. A network location is written as host and port
+    with the protocol as its scheme (`tls://api.example.com:443`, `ssh://10.0.0.9:22`) and no line; one that
+    is not a host (a load balancer's name) and any other name are written as they are. A run from before the
+    kind was recorded takes it from the collector that found it, and, for a collector no longer installed,
+    reads a path target's `file:line` as a file position and anything else as it is, never with a line.
 13. **Files now, a database later.** JSON on disk is auditable and needs no infrastructure in the client.
     - **13a. Prefer the client's existing telemetry to new sensors.** Zeek, load balancer and KMS logs cover
       weeks, not one probe. Log collectors aggregate, and drop client addresses, URLs and user agents.

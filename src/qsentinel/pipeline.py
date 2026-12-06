@@ -95,6 +95,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                     o.system = system.name
                     if o.fix_route is FixRoute.UNKNOWN:
                         o.fix_route = collector.fix_route
+                    if o.location_kind is None:
+                        o.location_kind = collector.location_kind
                 # A mention in a comment, or a match a marker says describes cryptography, is kept in
                 # coverage and listed in the report, never in the findings.
                 record.in_comments = [o for o in found if o.in_comment]

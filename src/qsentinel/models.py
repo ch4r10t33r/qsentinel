@@ -94,6 +94,15 @@ class FixRoute(str, Enum):
     UNKNOWN = "unknown"
 
 
+class LocationKind(str, Enum):
+    """What an observation's location names. Recorded by the collector, never read from the text:
+    ``app.py:443`` and ``api.example.com:443`` look alike."""
+
+    FILE = "file"  # file:line, or a file, relative to the target
+    NETWORK = "network"  # host or host:port seen on the network, optionally followed by " (what was seen)"
+    OTHER = "other"  # a name shown as it is: a cloud key, a certificate subject, a log file
+
+
 class PackageAlert(BaseModel):
     """A supply-chain alert on a package, as reported by a scanner such as Socket."""
 
@@ -147,6 +156,8 @@ class Observation(BaseModel):
     system: str = ""  # filled in by the pipeline from the manifest
     target: str
     location: str
+    # Left unset, the pipeline uses the collector's; unset in runs from before it was recorded.
+    location_kind: LocationKind | None = None
     algorithm_raw: str
     usage: Usage = Usage.UNKNOWN
     key_bits: int | None = None
@@ -191,6 +202,7 @@ class Occurrence(BaseModel):
     location: str
     evidence: str
     count: int = 1
+    location_kind: LocationKind | None = None  # None in runs from before it was recorded
 
 
 class CryptoAsset(BaseModel):

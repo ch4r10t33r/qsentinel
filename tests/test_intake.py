@@ -619,3 +619,16 @@ def test_each_server_has_its_own_locks(tmp_path):
     finally:
         first.shutdown()
         second.shutdown()
+
+
+@pytest.mark.parametrize("length", ["abc", "-1", "1e9"])
+def test_a_wrong_path_with_a_bad_content_length_is_answered_404_rather_than_reset(tmp_path, length):
+    """Issue #63: the 404 drained nothing when Content-Length was malformed, so a sender with a large body saw a
+    connection reset rather than the reason (a wrong path). The body is drained as for the 411, within DRAIN."""
+    httpd, root, base = _start(tmp_path, max_bytes=100)
+    try:
+        for _ in range(5):
+            assert _put(base, "/test/b.zip", bytes(16 << 20), length=length)[0] == 404
+        assert not root.exists()
+    finally:
+        httpd.shutdown()

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from pathlib import PurePath
 
 from .. import __version__
-from ..models import Coverage, CryptoAsset, Exposure, FindingKind, Occurrence, Usage
+from ..collectors import guess_location_kind
+from ..models import Coverage, CryptoAsset, Exposure, FindingKind, LocationKind, Occurrence, Usage
 
 _PRIMITIVE = {
     Usage.KEY_EXCHANGE: "key-agree",
@@ -16,6 +19,7 @@ _PRIMITIVE = {
 }
 
 
+_HOSTNAME = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")  # a DNS name, not a path or a resource id
 EXPORTS = (".json", ".jsonl", ".ndjson")  # a run that did not record it: a file target is guessed by its name
 
 
@@ -28,13 +32,45 @@ def location_root(target: str, is_file: bool | None = None) -> str:
     return str(PurePath(target).parent) if is_file else target.rstrip("/")
 
 
-def _occurrence(o: Occurrence, files: dict[str, bool]) -> dict:
-    """CycloneDX occurrence: file and line kept apart when the location is file:line."""
-    path, _, line = o.location.partition(" ")[0].rpartition(":")
-    # Only a path target has files and lines; host:443 is a port, not a line.
-    if o.target.startswith(("/", ".")) and path and line.isdigit():
-        return {"location": f"{location_root(o.target, files.get(o.target))}/{path}", "line": int(line),
-                "additionalContext": o.evidence}
+def _host(text: str) -> str | None:
+    """A host name or address as a URI writes it ([2001:db8::1] bracketed), or None if it is neither."""
+    try:
+        ip = ipaddress.ip_address(text.removeprefix("[").removesuffix("]"))
+    except ValueError:
+        return text if _HOSTNAME.fullmatch(text) else None
+    return f"[{ip}]" if ip.version == 6 else str(ip)
+
+
+def _endpoint(location: str, protocol: str | None) -> tuple[str, str] | None:
+    """A network location as host:port with the scheme its protocol names, and what was seen there:
+    ``host:443 (certificate key)`` over TLSv1.3 -> ("tls://host:443", "certificate key"). None when the
+    location is not a host or host:port (a load balancer's name), so it is shown as it is."""
+    place, _, what = location.partition(" (")
+    head, _, port = place.rpartition(":")
+    host = _host(head) if port.isdigit() and 0 < int(port) < 65536 else None
+    if host is None:  # no port: a bare host, an IPv6 address among them
+        host, port = _host(place), ""
+    if host is None:
+        return None
+    upper = (protocol or "").upper()
+    scheme = "ssh://" if upper.startswith("SSH") else "tls://" if upper.startswith(("TLS", "SSL")) else ""
+    return f"{scheme}{host}" + (f":{port}" if port else ""), what.removesuffix(")")
+
+
+def _occurrence(o: Occurrence, protocol: str | None, files: dict[str, bool]) -> dict:
+    """CycloneDX occurrence. A file position keeps file and line apart; a network location is host and port,
+    never a line; anything else is shown as it is. The kind is the one recorded at collect time, guessed from
+    the target only for a run from before that (see ``guess_location_kind``)."""
+    kind = o.location_kind or guess_location_kind(o.target)
+    if kind is LocationKind.FILE:
+        path, _, line = o.location.partition(" ")[0].rpartition(":")
+        if path and line.isdigit():
+            return {"location": f"{location_root(o.target, files.get(o.target))}/{path}", "line": int(line),
+                    "additionalContext": o.evidence}
+    elif kind is LocationKind.NETWORK and (endpoint := _endpoint(o.location, protocol)):
+        where, what = endpoint
+        return {"location": where,
+                "additionalContext": f"{o.target}: " + ", ".join(p for p in (protocol, what, o.evidence) if p)}
     return {"location": o.location, "additionalContext": f"{o.target}: {o.evidence}"}
 
 
@@ -54,7 +90,7 @@ def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] 
             "bom-ref": a.id,
             "name": a.algorithm,
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
-            "evidence": {"occurrences": [_occurrence(o, files) for o in a.occurrences]
+            "evidence": {"occurrences": [_occurrence(o, a.protocol, files) for o in a.occurrences]
                          or [{"location": loc} for loc in a.locations]},
             "properties": [p for p in [
                 {"name": "qsentinel:system", "value": a.system},

@@ -7,7 +7,7 @@ import ssl
 
 from cryptography import x509
 
-from ..models import Confidence, FixRoute, Observation, Usage
+from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import certificate_findings, suite_findings
 from .tls_probe import CLASSICAL, GROUPS, POST_QUANTUM, ProbeError, accepted_groups, probe
@@ -18,6 +18,7 @@ class TLSEndpointCollector(Collector):
     name = "tls_endpoint"
     kind = "host"
     fix_route = FixRoute.CONFIGURATION
+    location_kind = LocationKind.NETWORK
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         host, _, port_text = target.partition(":")

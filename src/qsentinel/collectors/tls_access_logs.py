@@ -12,7 +12,7 @@ import json
 import re
 from collections import Counter
 
-from ..models import FixRoute, Observation
+from ..models import FixRoute, LocationKind, Observation
 from . import Collector, register
 from .common import log_files, normalise_protocol, open_text, suite_findings
 
@@ -31,12 +31,13 @@ class TLSAccessLogsCollector(Collector):
     name = "tls_access_logs"
     kind = "path"
     fix_route = FixRoute.CONFIGURATION
+    location_kind = LocationKind.NETWORK
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         fields = {k: [options["fields"][k]] if k in options.get("fields", {}) else v for k, v in DEFAULT_FIELDS.items()}
         pattern = re.compile(options["pattern"]) if options.get("pattern") else None
 
-        seen: Counter = Counter()  # (host, protocol, cipher, group) -> connections
+        seen: Counter = Counter()  # (host, protocol, cipher, group, location kind) -> connections
         bad = no_tls = no_group = 0
         for path in log_files(target):
             with open_text(path) as f:
@@ -64,14 +65,17 @@ class TLSAccessLogsCollector(Collector):
                     protocol = normalise_protocol(str(protocol))
                     no_group += protocol.endswith("1.3") and not group
                     host = get("host")
-                    seen[(path.name if host in _UNSET else str(host), protocol, str(cipher), group)] += 1
+                    # Without a host, the log file's name stands in for it: a name, not an endpoint.
+                    where = (path.name, LocationKind.OTHER) if host in _UNSET else (str(host), None)
+                    seen[(where[0], protocol, str(cipher), group, where[1])] += 1
 
         out = [
             Observation(
                 collector=self.name, target=target, location=host, protocol=protocol, algorithm_raw=algorithm,
                 usage=usage, confidence=confidence, evidence=cipher + (f" group:{group}" if group else ""), count=count,
+                location_kind=kind,
             )
-            for (host, protocol, cipher, group), count in seen.items()
+            for (host, protocol, cipher, group, kind), count in seen.items()
             for algorithm, usage, confidence in suite_findings(cipher, protocol, group)
         ]
         limitations = ["Covers only connections logged during the period the files span."]

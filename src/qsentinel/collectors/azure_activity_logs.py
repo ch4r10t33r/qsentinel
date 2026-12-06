@@ -14,7 +14,7 @@ import json
 import re
 from collections import Counter
 
-from ..models import Confidence, FixRoute, Observation, Usage
+from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .common import log_files, open_text
 
@@ -76,6 +76,7 @@ class AzureActivityLogsCollector(Collector):
     name = "azure_activity_logs"
     kind = "path"
     fix_route = FixRoute.KEY_REPLACEMENT
+    location_kind = LocationKind.OTHER
 
     def collect(self, target: str, options: dict) -> tuple[list[Observation], list[str]]:
         calls: list[tuple[str, str, dict]] = []  # (key, operation, properties)
