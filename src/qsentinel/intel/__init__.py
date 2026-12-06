@@ -180,8 +180,19 @@ def _fetch(src: dict) -> list[IntelItem]:
         text = response.read().decode("utf-8", errors="replace")
     if src.get("kind", "feed") == "html":
         return parse_links(text, src["name"], src["url"], src["link_pattern"])
-    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False),
-                      src.get("max_items", MAX_ITEMS))
+    return parse_feed(text, src["name"], src.get("min_score", 2), src.get("drop_administrative", False))
+
+
+def _admit(new: list[IntelItem], cap: int) -> list[IntelItem]:
+    """The new items a sync keeps: every guidance item, then the best ranked others up to ``cap`` in all.
+
+    The cap counts only items not already in the pack, so items it holds back are not recorded as seen and
+    are offered again at the next sync while the feed still lists them; a feed's best items, already kept,
+    never crowd them out for good. Guidance is never held back.
+    """
+    guidance = [i for i in new if i.category == "guidance"]
+    rest = sorted((i for i in new if i.category != "guidance"), key=lambda i: -i.relevance)
+    return guidance + rest[:max(cap - len(guidance), 0)]
 
 
 def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:
@@ -195,9 +206,10 @@ def sync(out: Path, sources: list[dict] | None = None) -> dict[str, str]:
         except Exception as exc:  # one dead feed must not block the others, but must be visible
             status[src["name"]] = f"error: {exc}"
             continue
-        new = [i for i in found if i.url not in known]
+        new = _admit([i for i in found if i.url not in known], src.get("max_items", MAX_ITEMS))
         known.update({i.url: i for i in new})
-        status[src["name"]] = f"ok: {len(found)} relevant, {len(new)} new"
+        held = sum(i.url not in known for i in found)
+        status[src["name"]] = f"ok: {len(found)} relevant, {len(new)} new" + (f", {held} held back by max_items" if held else "")
     (out / "intel.jsonl").write_text("".join(i.model_dump_json() + "\n" for i in known.values()), encoding="utf-8")
     synced_at = datetime.now(UTC).isoformat(timespec="seconds")
     (out / "sync_status.json").write_text(json.dumps({"synced_at": synced_at, "sources": status}, indent=2), encoding="utf-8")

@@ -4,7 +4,8 @@
 # min_score (feeds): 2 keeps items naming a post-quantum term anywhere; 3 needs the title to name one,
 # or a supporting term (lattice, isogeny) that the summary confirms is post-quantum.
 # drop_administrative (feeds): drop meeting, agenda, minutes, chair and milestone notices.
-# max_items (feeds): keep at most this many items per sync, the highest ranked (default 25).
+# max_items (feeds): add at most this many new items per sync, the highest ranked (default 25); guidance items
+# are always added, and items held back are offered again at the next sync.
 # Every feed item is classified (guidance, research, administrative, off_topic) and ranked; items on other
 # fields that borrow post-quantum words (homomorphic encryption, zero knowledge, MPC) are never kept.
 sources:
