@@ -1,10 +1,12 @@
 """Knowledge-base proposals in the review/decide flow, and versioned knowledge-base releases (#17)."""
 
 import json
+import re
 import subprocess
 import sys
 
 import pytest
+import yaml
 from test_agent_gaps import pack
 
 from helpers import run, system
@@ -134,3 +136,46 @@ def test_cli_makes_a_release(tmp_path):
                 "-o", str(tmp_path / "rel")).stdout
     assert "with 2 accepted change(s)" in shown and "2 proposal(s) still pending" in shown
     assert load_kb((tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8")).lookup("HQC") is not None
+
+
+def _overlay_entry(directory, proposal_id, change, change_type="algorithm_status"):
+    path = directory / proposals.OVERLAY
+    overlay = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {"applied": []}
+    overlay["applied"].append({"id": proposal_id, "item_url": "https://example/x", "change_type": change_type,
+                               "change": change, "by": "Asha Rao", "at": "2026-12-01T00:00:00+00:00"})
+    path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["rejected", "never proposed", "pending", "changed after acceptance"])
+def test_only_changes_people_accepted_reach_a_release_or_an_assessment(tmp_path, case):
+    """The overlay is a plain file in the pack. An entry for a proposal that was rejected, never decided or never
+    made, or a change edited after it was accepted, is nobody's decision, and must not change every client's
+    scores through a release, nor one client's through `assess --intel`."""
+    directory, ids = accepted_pack(tmp_path / "pack")
+    safe = {"algorithm": "RSA", "set": {"exposure": "safe"}}
+    if case == "rejected":
+        proposals.decide(directory, ids[SAFE], False, "Asha Rao", "nonsense")
+        _overlay_entry(directory, ids[SAFE], safe)
+        problem = "not an applied acceptance (it is rejected)"
+    elif case == "never proposed":
+        _overlay_entry(directory, "ghost", safe)
+        problem = "not among the pack's proposals"
+    elif case == "pending":
+        _overlay_entry(directory, ids[SAFE], safe)
+        problem = "not an applied acceptance (it is pending)"
+    else:
+        overlay = yaml.safe_load((directory / proposals.OVERLAY).read_text(encoding="utf-8"))
+        overlay["applied"][0]["change"]["set"]["broken"]["max_bits"] = 4096
+        (directory / proposals.OVERLAY).write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
+        problem = "is not the proposal that was accepted"
+    with pytest.raises(ValueError, match=re.escape(problem)):
+        proposals.release(directory, next_version(), tmp_path / "rel", "Release Manager")
+    assert not (tmp_path / "rel").exists()
+    with pytest.raises(ValueError, match=re.escape(problem)):
+        proposals.with_overlay(load_kb(), directory)
+
+
+def test_a_version_equal_to_the_packaged_one_with_trailing_zeros_is_not_newer(tmp_path):
+    directory, _ = accepted_pack(tmp_path / "pack")
+    with pytest.raises(ValueError, match="must come after"):
+        proposals.release(directory, load_kb().version + ".0", tmp_path / "rel", "Release Manager")

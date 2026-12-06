@@ -10,6 +10,10 @@ a report shows that locally accepted changes shaped it.
 which proposals it includes and who accepted each; installing it is a reviewed edit of the packaged
 file. A release lists the proposals it includes, so an overlay that still holds them skips them.
 Proposals are also listed by ``qsentinel review --intel <pack>`` and decided by ``qsentinel decide``.
+
+A pack with enrolled reviewers (its own ``reviewers.yaml``, see ``reviewers``) takes decisions and releases only
+from a reviewer holding the ``knowledge`` role, each decision signed; a release includes only proposals whose
+acceptance is signed so, or was recorded before the first enrolment, and names who accepted each.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import reviewers
 from ..knowledge import Algorithm, KnowledgeBase, kb_text, load_kb
 
 PROPOSALS, DECISIONS, OVERLAY = "kb_proposals.json", "kb_decisions.jsonl", "kb_overlay.yaml"
@@ -60,7 +65,11 @@ def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
     pending = [e for e in yaml.safe_load(text)["applied"] if e["id"] not in kb.released]  # a release has the rest
     if not pending:
         return kb
+    by_id = {p["id"]: p for p in load(path.parent)}
     for entry in pending:
+        if problem := _unverified(by_id.get(entry["id"]), entry):
+            raise ValueError(f"{path}: entry {entry['id']} is not an accepted proposal's change ({problem}); "
+                             "remove it")
         try:
             kb = apply_change(kb, entry)
         except ValueError as exc:  # e.g. a newer release already made the change
@@ -76,29 +85,83 @@ def merge(directory: Path, found: list[dict]) -> None:
     path.write_text(json.dumps(list({p["id"]: p for p in old + found}.values()), indent=2), encoding="utf-8")
 
 
+_FIELDS = {"id", "accepted", "applied", "by", "reason", "at"}
+
+
+def _decisions(directory: Path) -> tuple[reviewers.Registry | None, list[dict]]:
+    """The pack's registry (None without enrolled reviewers) and its decisions as written, each with its line
+    number under ``_line``. Where reviewers are enrolled, raises on any line they did not sign (see reviewers)."""
+    path = Path(directory) / DECISIONS
+    lines = reviewers.read_log(path)
+    decisions = []
+    for n, line in enumerate(lines, 1):
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict) or not d.keys() >= _FIELDS:
+            raise ValueError(f"{path}, line {n}, is not a valid proposal decision; correct or remove that line")
+        decisions.append({**d, "_line": n})
+    registry = reviewers.load(directory, reviewers.PACK_LOG)
+    if registry is not None:
+        reviewers.check_log(directory, registry, lines, decisions)
+    return registry, decisions
+
+
 def load(directory: Path) -> list[dict]:
     """Every proposal with its status: pending, accepted or rejected, and who decided when."""
     path = Path(directory) / PROPOSALS
-    decisions_path = Path(directory) / DECISIONS
-    lines = decisions_path.read_text(encoding="utf-8").splitlines() if decisions_path.exists() else []
-    decided = {d["id"]: d for d in map(json.loads, lines)}
+    registry, decisions = _decisions(directory)
+    decided = {d["id"]: d for d in decisions}
     proposals = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-    return [p | _status(decided.get(p["id"])) for p in proposals]
+    return [p | _status(decided.get(p["id"]), registry) for p in proposals]
 
 
-def _status(decision: dict | None) -> dict:
+def _status(decision: dict | None, registry: reviewers.Registry | None) -> dict:
     if decision is None:
         return {"status": "pending"}
-    return {"status": "accepted" if decision["accepted"] else "rejected", "decided_by": decision["by"],
-            "decided_at": decision["at"], "reason": decision["reason"], "applied": decision["applied"]}
+    status = {"status": "accepted" if decision["accepted"] else "rejected", "decided_by": decision["by"],
+              "decided_at": decision["at"], "reason": decision["reason"], "applied": decision["applied"]}
+    if registry is not None:  # how the decision is authenticated; the log check has refused anything else
+        legacy = decision["_line"] <= registry.legacy.lines
+        status |= {"approval": "legacy" if legacy else "signed", "decided_by_reviewer": decision.get("reviewer"),
+                   "change_sha256": decision.get("change_sha256")}
+    return status
 
 
-def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str = "") -> dict:
+def change_digest(change_type: object, change: object) -> str:
+    """What a signed acceptance binds: the change itself, so an overlay edited afterwards is not released."""
+    text = json.dumps({"change_type": change_type, "change": change}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _authorise(directory: Path, signer: reviewers.Signer | None, action: str) -> reviewers.Registry | None:
+    """The pack's registry, after checking ``signer`` may record ``action`` (proposal or release) in it."""
+    registry = reviewers.load(directory, reviewers.PACK_LOG)
+    if registry is not None and signer is None:
+        raise ValueError("this intel pack authenticates its reviewers: act as an enrolled reviewer "
+                         "(--as <id> --key <file>), not with --by")
+    if signer is not None:
+        if registry is None or registry.engagement != signer.engagement:
+            raise ValueError("the signing key was loaded for another intel pack's or engagement's reviewers")
+        reviewers.refresh(registry, signer).require(action)
+    return registry
+
+
+def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str = "",
+           signer: reviewers.Signer | None = None) -> dict:
     """Record a person's decision; an accepted change is checked, then added to the overlay.
 
     A decision is final: changing a decided proposal would leave the overlay and the record of
     who decided out of step, so a changed mind needs a new proposal or a knowledge-base release.
+    Where the pack enrols reviewers, only ``signer`` (holding ``knowledge``) may decide, under their enrolled
+    name, and the line is signed over the decision and the change it accepts.
     """
+    registry = _authorise(directory, signer, "proposal")
+    if signer is not None:
+        by = signer.reviewer.name
     proposal = next((p for p in load(directory) if p["id"] == proposal_id), None)
     if proposal is None:
         raise ValueError(f"no knowledge-base proposal {proposal_id} in {directory}")
@@ -119,8 +182,14 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
         })
         path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
     decision = {"id": proposal_id, "accepted": accept, "applied": applied, "by": by, "reason": reason, "at": at}
+    if signer is not None:
+        decision |= {"change_sha256": change_digest(proposal.get("change_type"), proposal.get("change")),
+                     "reviewer": signer.reviewer.id, "role": "knowledge", **reviewers.chain(Path(directory) / DECISIONS)}
+        decision["sig"] = signer.sign(decision)
     with (Path(directory) / DECISIONS).open("a", encoding="utf-8") as f:
-        f.write(json.dumps(decision) + "\n")
+        f.write(json.dumps(decision, ensure_ascii=True) + "\n")  # a U+2028 in a reason cannot split the line
+    if registry is not None:
+        reviewers.record_anchor(directory, registry)
     return decision
 
 
@@ -133,26 +202,37 @@ RELEASE_NOTES = "kb_release.json"
 _VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
-def release(directory: Path, version: str, dest: Path, by: str) -> dict:
+def release(directory: Path, version: str, dest: Path, by: str, signer: reviewers.Signer | None = None) -> dict:
     """Fold the pack's accepted changes into a new knowledge-base release in ``dest``.
 
     Writes ``algorithms.yaml`` (the packaged file with each changed algorithm rewritten, new ones appended, the
     new version and the proposals it includes; comments elsewhere are kept) and ``kb_release.json`` (what changed,
     from which item, accepted by whom). The written file is read back and must equal the packaged knowledge base
     plus the overlay, or nothing is written. Returns the release notes.
+
+    Where the pack enrols reviewers, only ``signer`` (holding ``knowledge``) may release, and every included
+    proposal's acceptance must be pinned as legacy or signed by a reviewer holding ``knowledge``, for the change
+    the overlay holds; the notes name that approver.
     """
     directory, base = Path(directory), load_kb()
+    registry = _authorise(directory, signer, "release")
+    if signer is not None:
+        by = signer.reviewer.name
     if not by.strip():
         raise ValueError("a release needs the name of the person making it")
     if not _VERSION.fullmatch(version):
         raise ValueError(f"version {version!r} must be dotted numbers, such as 2026.12.7")
-    if [int(n) for n in version.split(".")] <= [int(n) for n in base.version.split(".")]:
+    if _order(version) <= _order(base.version):
         raise ValueError(f"version {version} must come after the packaged knowledge base's {base.version}")
     path = directory / OVERLAY
     entries = yaml.safe_load(path.read_text(encoding="utf-8"))["applied"] if path.exists() else []
     entries = [e for e in entries if e["id"] not in base.released]
     if not entries:
         raise ValueError(f"{directory} holds no accepted change that the packaged knowledge base does not already include")
+    by_id = {p["id"]: p for p in load(directory)}  # with reviewers enrolled, refuses a log with an unsigned line
+    for e in entries:  # with_overlay refuses these too; said here in a release's terms
+        if problem := _unverified(by_id.get(e["id"]), e):
+            raise ValueError(f"proposal {e['id']} cannot be released: {problem}. Nothing was written")
     target = with_overlay(base, directory)  # refuses an overlay that no longer applies
     released = [*base.released, *(e["id"] for e in entries)]
     text = _rewrite(kb_text(), base, target, version, released)
@@ -160,19 +240,53 @@ def release(directory: Path, version: str, dest: Path, by: str) -> dict:
     dump = lambda kb: [a.model_dump() for a in kb.algorithms]  # noqa: E731
     if dump(candidate) != dump(target) or candidate.version != version or candidate.released != released:
         raise ValueError("the rewritten algorithms.yaml does not read back as the accepted changes; edit it by hand")
-    by_id = {p["id"]: p for p in load(directory)}
+    changes = []
+    for e in entries:
+        change = {"id": e["id"], "change_type": e["change_type"], "detail": by_id.get(e["id"], {}).get("detail", ""),
+                  "item_url": e["item_url"], "accepted_by": e["by"], "accepted_at": e["at"]}
+        if registry is not None:  # the approver as the verified decision records them, not as the overlay says
+            p = by_id[e["id"]]
+            change |= {"accepted_by": p["decided_by"], "accepted_at": p["decided_at"],
+                       "accepted_by_reviewer": p["decided_by_reviewer"], "approval": p["approval"]}
+        changes.append(change)
     notes = {
         "version": version, "base_version": base.version, "released_by": by,
         "released_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "changes": [{"id": e["id"], "change_type": e["change_type"], "detail": by_id.get(e["id"], {}).get("detail", ""),
-                     "item_url": e["item_url"], "accepted_by": e["by"], "accepted_at": e["at"]} for e in entries],
+        "changes": changes,
         "pending_not_included": sum(p["status"] == "pending" for p in by_id.values()),
     }
+    if signer is not None:
+        notes["released_by_reviewer"] = signer.reviewer.id
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "algorithms.yaml").write_bytes(text.encode("utf-8"))  # LF on every platform, like the packaged file
     (dest / RELEASE_NOTES).write_text(json.dumps(notes, indent=2) + "\n", encoding="utf-8")
     return notes
+
+
+def _order(version: str) -> list[int]:
+    """A dotted version as numbers to compare, trailing zeros dropped: 2026.12.6.0 is 2026.12.6."""
+    numbers = [int(n) for n in version.split(".")]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return numbers
+
+
+def _unverified(proposal: dict | None, entry: dict) -> str | None:
+    """Why an overlay entry has no accepted decision behind it, or None: it must be one of the pack's proposals,
+    accepted and applied, for exactly the change the overlay holds. Where the pack enrols reviewers the log itself
+    has already been checked (every decision legacy-pinned or signed by an enrolled, unrevoked ``knowledge``
+    reviewer), and a signed acceptance must be for this change."""
+    if proposal is None:
+        return f"it is not among the pack's proposals ({PROPOSALS})"
+    if proposal["status"] != "accepted" or not proposal["applied"]:
+        return f"its recorded decision is not an applied acceptance (it is {proposal['status']})"
+    if (entry.get("change_type"), entry.get("change")) != (proposal.get("change_type"), proposal.get("change")):
+        return f"the change in {OVERLAY} is not the proposal that was accepted"
+    if proposal.get("approval") == "signed" and \
+            proposal.get("change_sha256") != change_digest(entry.get("change_type"), entry.get("change")):
+        return f"the change in {OVERLAY} is not the one {proposal['decided_by_reviewer']} signed for"
+    return None
 
 
 def _rewrite(text: str, base: KnowledgeBase, target: KnowledgeBase, version: str, released: list[str]) -> str:

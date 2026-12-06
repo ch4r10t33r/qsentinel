@@ -9,6 +9,7 @@ the server whatever the page offered.
 import http.client
 import json
 import re
+import socket
 import threading
 from urllib.parse import urlencode
 
@@ -64,6 +65,8 @@ class Client:
         return re.search(r'name="csrf" value="([^"]+)"', page).group(1)
 
     def post(self, path, fields, headers=None):
+        if path == "/decide":  # the page each form is on, as a browser would send it
+            fields = {"view": self.queue.view(), **fields}
         return self.request("POST", path, urlencode(fields),
                             {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})})
 
@@ -195,3 +198,54 @@ def test_the_queue_needs_enrolled_reviewers(tmp_path):
     with pytest.raises(ValueError, match="no enrolled reviewers"):
         reviewers.signer(out, "arao", tmp_path / "k")
     assert review.pending(out)[1]  # the engagement itself is fine
+
+
+def test_a_non_ascii_token_cookie_or_form_token_is_refused_not_a_crash(serve):
+    """Comparing secrets must not raise on what a client sends: a dropped connection is no refusal, and a token
+    that crashes the comparison never gets a clear answer."""
+    _, client = serve(["review"])
+    assert client.request("GET", "/login?token=%C3%A9")[0].status == 403
+    assert client.queue.login_token is not None  # the real link still works
+    client.cookie = "qsentinel_queue=\xe9"
+    assert client.request("GET", "/")[0].status == 401
+    client.cookie = ""
+    client.login()
+    assert client.post("/decide", {"id": "f1", "verdict": "approve", "csrf": "\xe9"})[0].status == 403
+
+
+def test_a_remote_queue_on_every_address_answers_the_machines_name_and_prints_a_usable_link(tmp_path):
+    out = engagement(tmp_path)
+    key = tmp_path / "k"
+    reviewers.enrol(out, "arao", "A", ["review"], reviewers.keygen(key))
+    signer = reviewers.signer(out, "arao", key)
+    queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True)
+    try:
+        assert {f"{socket.gethostname()}:{queue.port}", f"{socket.getfqdn()}:{queue.port}"} <= queue.hosts
+        assert not any("0.0.0.0" in h for h in queue.hosts)
+        assert queue.login_url.startswith(f"http://{socket.gethostname()}:{queue.port}/login?token=")
+    finally:
+        queue.server.server_close()
+    queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True, public_host="review.example")
+    try:
+        assert queue.hosts == {f"{h}:{queue.port}" for h in ("review.example", "localhost", "127.0.0.1", "[::1]")}
+        assert queue.login_url.startswith(f"http://review.example:{queue.port}/login?token=")
+    finally:
+        queue.server.server_close()
+
+
+def test_a_decision_made_on_a_page_older_than_the_assessment_is_refused(serve):
+    """An acceptance or rejection records the files the finding is seen in. Made from a page shown before assess
+    was re-run, it would cover files the reviewer never saw."""
+    out, client = serve(["review"])
+    client.login()
+    _, page = client.request("GET", "/")
+    shown = re.search(r'name="view" value="([^"]+)"', page).group(1)
+    inventory = json.loads((out / "inventory.json").read_text(encoding="utf-8"))
+    inventory[0]["occurrences"].append({"target": "repo", "location": "other.py:9", "evidence": "x"})
+    (out / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")  # assess re-ran meanwhile
+    client.post("/decide", {"id": "f1", "verdict": "reject", "reason": "", "csrf": client.csrf(), "view": shown})
+    _, page = client.request("GET", "/")
+    assert "The assessment changed since this page was shown" in page and decisions(out) == []
+    client.post("/decide", {"id": "f1", "verdict": "reject", "reason": "", "csrf": client.csrf(),
+                            "view": re.search(r'name="view" value="([^"]+)"', page).group(1)})
+    assert [d["files"] for d in decisions(out)] == [[["repo", "app.py"], ["repo", "other.py"]]]

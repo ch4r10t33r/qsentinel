@@ -113,6 +113,9 @@ def test_a_changed_signed_line_is_refused(engagement, tmp_path):
     signed = lines(out)[-1]
     (out / "decisions.jsonl").write_text("\n".join([*lines(out)[:-1], signed.replace('"approved":false', '"approved":true')]) + "\n",
                                          encoding="utf-8")
+    with pytest.raises(ValueError, match="pinned in reviewers_anchor.json, have been removed or changed"):
+        DecisionStore(out).latest("finding")
+    (out / reviewers.ANCHOR).unlink()  # the signature alone still refuses it
     with pytest.raises(ValueError, match="signature does not match"):
         DecisionStore(out).latest("finding")
 

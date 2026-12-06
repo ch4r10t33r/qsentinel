@@ -21,7 +21,7 @@ KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
     "proposals.json", "decisions.jsonl", "run.json", "inventory.json", "dependencies.json", "cbom.json", "report.md",
-    "collect_agent_log.jsonl", "intake_state.json", "reviewers.yaml",
+    "collect_agent_log.jsonl", "intake_state.json", "reviewers.yaml", "reviewers_anchor.json",
 }
 
 
@@ -141,12 +141,14 @@ def main() -> None:
         dest="reviewer_command", required=True)
     p = reviewer_sub.add_parser("keygen", help="create a reviewer's private key; prints the public key to enrol")
     p.add_argument("-o", "--file", type=Path, required=True, help="where to write the private key (kept by the reviewer)")
-    p = reviewer_sub.add_parser("add", help="enrol a reviewer in an engagement, with their public key and roles")
-    p.add_argument("out", type=Path)
+    p = reviewer_sub.add_parser("add", help="enrol a reviewer in an engagement or intel pack, with their public key "
+                                           "and roles")
+    p.add_argument("out", type=Path, help="engagement or intel pack directory")
     p.add_argument("--id", required=True, help="short id, e.g. arao")
     p.add_argument("--name", required=True, help="name recorded on each decision")
     p.add_argument("--role", action="append", choices=reviewers.ROLES, required=True,
-                   help="scope: approve targets; review: rule on findings, rate, cover; signoff: issue the report")
+                   help="scope: approve targets; review: rule on findings, rate, cover; signoff: issue the report; "
+                        "knowledge (intel packs only): decide knowledge-base proposals and release them")
     p.add_argument("--public-key", required=True, help="printed by `reviewer keygen`")
     p = reviewer_sub.add_parser("revoke", help="stop accepting decisions from a reviewer from now on")
     p.add_argument("out", type=Path)
@@ -160,6 +162,9 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1; any other address needs --allow-remote")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--allow-remote", action="store_true", help="serve on a non-loopback address (plain HTTP)")
+    p.add_argument("--public-host", metavar="NAME",
+                   help="with --allow-remote, the name reviewers browse to (default: this machine's name when "
+                        "listening on every address); only requests for it are answered")
 
     intel_sub = sub.add_parser("intel", help="guidance intelligence").add_subparsers(dest="intel_command", required=True)
     p = intel_sub.add_parser("sync", help="fetch new guidance and research items")
@@ -175,14 +180,17 @@ def main() -> None:
     p.add_argument("out", type=Path)
     p.add_argument("id")
     p.add_argument("verdict", choices=["accept", "reject"])
-    p.add_argument("--by", required=True, help="who is deciding")
     p.add_argument("--reason", default="")
     p = intel_sub.add_parser("release", help="fold the pack's accepted changes into a new versioned knowledge base")
     p.add_argument("out", type=Path, help="intel pack directory")
     p.add_argument("--version", required=True, dest="kb_version", help="the new knowledge-base version, e.g. 2026.12.7")
-    p.add_argument("--by", required=True, help="who is making the release")
     p.add_argument("-o", "--dest", type=Path, required=True,
                    help="directory to write algorithms.yaml and kb_release.json into")
+    for name in ("decide", "release"):
+        intel_sub.choices[name].add_argument("--by", help="who is acting, where the pack enrols no reviewers")
+        intel_sub.choices[name].add_argument("--as", dest="reviewer", metavar="ID",
+                                             help="enrolled knowledge reviewer id, where the pack enrols reviewers")
+        intel_sub.choices[name].add_argument("--key", type=Path, help="that reviewer's private key file")
 
     args = parser.parse_args()
     try:
@@ -191,20 +199,24 @@ def main() -> None:
         parser.exit(1, f"error: {exc}\n")
 
 
-def _who(args) -> tuple[str, reviewers.Signer | None]:
-    """Who records a decision: free text where no reviewers are enrolled, else an enrolled reviewer and key."""
-    if reviewers.load(args.out) is None:
+def _who(args, directory: Path | None = None) -> tuple[str, reviewers.Signer | None]:
+    """Who records a decision: free text where no reviewers are enrolled, else an enrolled reviewer and key.
+    ``directory`` is an intel pack, whose reviewers are its own; by default the engagement."""
+    log = reviewers.ENGAGEMENT_LOG if directory is None else reviewers.PACK_LOG
+    directory = args.out if directory is None else directory
+    what = "engagement" if log == reviewers.ENGAGEMENT_LOG else "intel pack"
+    if reviewers.load(directory, log) is None:
         if args.reviewer or args.key:
-            raise ValueError(f"{args.out} has no enrolled reviewers: give --by, or enrol reviewers first "
+            raise ValueError(f"{directory} has no enrolled reviewers: give --by, or enrol reviewers first "
                              "with `qsentinel reviewer add`")
         if not args.by:
             raise ValueError("--by is required: who is deciding")
         return args.by, None
     if args.by:
-        raise ValueError("this engagement authenticates its reviewers: use --as <id> --key <file> instead of --by")
+        raise ValueError(f"this {what} authenticates its reviewers: use --as <id> --key <file> instead of --by")
     if not (args.reviewer and args.key):
-        raise ValueError("this engagement authenticates its reviewers: give --as <id> and --key <file>")
-    signer = reviewers.signer(args.out, args.reviewer, args.key)
+        raise ValueError(f"this {what} authenticates its reviewers: give --as <id> and --key <file>")
+    signer = reviewers.signer(directory, args.reviewer, args.key)
     return signer.reviewer.name, signer
 
 
@@ -228,9 +240,11 @@ def _dispatch(args) -> None:
 
     elif args.command == "queue":
         me = reviewers.signer(args.out, args.reviewer, args.key)
-        queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote)
+        queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote, args.public_host)
         print(f"review queue for {me.reviewer.name} ({', '.join(me.reviewer.roles)}). Open this link to sign "
-              f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C.", flush=True)
+              f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C."
+              + ("\nIf that name does not reach this machine, restart with --public-host <name>."
+                 if args.allow_remote and not args.public_host else ""), flush=True)
         try:
             queue.serve()
         except KeyboardInterrupt:
@@ -251,13 +265,15 @@ def _dispatch(args) -> None:
         print(json.dumps(found[0], indent=2))
 
     elif args.command == "intel" and args.intel_command == "decide":
-        decision = proposals.decide(args.out, args.id, args.verdict == "accept", args.by, args.reason)
+        by, signer = _who(args, args.out)
+        decision = proposals.decide(args.out, args.id, args.verdict == "accept", by, args.reason, signer=signer)
         print(f"recorded: proposal {decision['id']} {args.verdict}ed by {decision['by']}"
               + ("; added to the pack's knowledge-base overlay, used by `assess --intel`" if decision["applied"]
                  else "; no change applied" + (" (apply it by hand)" if decision["accepted"] else "")))
 
     elif args.command == "intel" and args.intel_command == "release":
-        notes = proposals.release(args.out, args.kb_version, args.dest, args.by)
+        by, signer = _who(args, args.out)
+        notes = proposals.release(args.out, args.kb_version, args.dest, by, signer=signer)
         print(f"knowledge base {notes['version']} (from {notes['base_version']}) with {len(notes['changes'])} accepted "
               f"change(s): {args.dest / 'algorithms.yaml'}, notes in {args.dest / proposals.RELEASE_NOTES}")
         if notes["pending_not_included"]:
@@ -302,7 +318,8 @@ def _dispatch(args) -> None:
         print(reviewers.describe(args.out))
 
     elif args.command == "decide" and args.intel and proposals.find(args.intel, args.id):
-        decision = proposals.decide(args.intel, args.id, args.verdict != "reject", args.by, args.reason)
+        by, signer = _who(args, args.intel)
+        decision = proposals.decide(args.intel, args.id, args.verdict != "reject", by, args.reason, signer=signer)
         print(f"recorded: knowledge-base proposal {decision['id']} {'accepted' if decision['accepted'] else 'rejected'} "
               f"by {decision['by']}" + ("; added to the pack's overlay: re-run `assess --intel` to apply"
                                         if decision["applied"] else "; no change applied"))

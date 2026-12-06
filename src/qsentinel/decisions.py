@@ -40,6 +40,9 @@ class Decision(BaseModel):
     reviewer: str | None = None
     role: str | None = None
     sig: str | None = None
+    # A signed sign-off only: the registry and log head it was made against (reviewers.ANCHOR), so the issued
+    # report's own decision says which reviewers and which decisions stood behind it.
+    anchor: dict | None = None
 
     @property
     def ruling(self) -> Verdict:
@@ -104,32 +107,37 @@ class DecisionStore:
     def add(
         self, subject_type: SubjectType, subject_id: str, approved: bool, by: str, reason: str = "", level: int | None = None,
         verdict: Verdict | None = None, files: list[tuple[str, str]] | None = None,
-        signer: reviewers.Signer | None = None,
+        signer: reviewers.Signer | None = None, anchor: dict | None = None,
     ) -> Decision:
         """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
         one, under their enrolled name; elsewhere ``by`` is free text, as it always was."""
-        registry = reviewers.load(self.path.parent)
+        registry = reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)
         if registry is not None and signer is None:
             raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
                              "reviewer (--as <id> --key <file>), not with --by")
         if signer is not None:
             if registry is None or registry.engagement != signer.engagement:
                 raise ValueError("the signing key was loaded for another engagement's reviewers")
+            signer = reviewers.refresh(registry, signer)  # revoked or re-keyed since it was loaded: refused
             role, by = signer.require(subject_type), signer.reviewer.name
         decision = Decision(
             subject_type=subject_type, subject_id=subject_id, approved=approved, by=by, reason=reason, level=level,
             at=datetime.now(UTC).isoformat(timespec="seconds"), verdict=verdict, files=files,
-            reviewer=signer.reviewer.id if signer else None, role=role if signer else None,
+            reviewer=signer.reviewer.id if signer else None, role=role if signer else None, anchor=anchor,
         )
         # Older lines' shape: fields a decision does not use are left out, not written as null.
-        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig") if getattr(decision, name) is None}
-        line = decision.model_dump_json(exclude=unset)
+        unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
+                 if getattr(decision, name) is None}
+        fields = json.loads(decision.model_dump_json(exclude=unset))
         if signer is not None:
-            fields = json.loads(line)
+            fields |= reviewers.chain(self.path)  # its place in the log, signed with it
             decision.sig = fields["sig"] = signer.sign(fields)
-            line = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        # ASCII only: a line separator such as U+2028 in a reason is escaped, so it can never split the line.
+        line = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
         with self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
+        if registry is not None:
+            reviewers.record_anchor(self.path.parent, registry)
         return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
@@ -137,7 +145,7 @@ class DecisionStore:
         if not self.path.exists():
             return {}
         decisions, raw = [], []
-        lines = self.path.read_text(encoding="utf-8").splitlines()
+        lines = reviewers.read_log(self.path)
         for n, line in enumerate(lines, 1):
             if not line:
                 continue
@@ -148,6 +156,6 @@ class DecisionStore:
                 raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
                                  "correct or remove that line") from None
             raw.append({**json.loads(line), "_line": n})  # as written: a signature covers these fields
-        if (registry := reviewers.load(self.path.parent)) is not None:
+        if (registry := reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)) is not None:
             reviewers.check_log(self.path.parent, registry, lines, raw)  # raises on an unauthenticated line
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

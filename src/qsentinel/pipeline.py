@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from . import __version__, history, intel, review
+from . import __version__, history, intel, review, reviewers
 from .agents import LLM, AgentLog, AnthropicLLM, Cached, parse_json_list
 from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
@@ -221,6 +221,8 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
         "agent_transcripts": transcripts(out),
     }
+    if anchor := reviewers.read_anchor(out):  # a copy, so that removing the anchor file alone is noticed
+        run["reviewers_anchor"] = anchor
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
     changes = None

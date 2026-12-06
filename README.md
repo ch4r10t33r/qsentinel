@@ -319,9 +319,11 @@ Everything works offline. No identity provider is involved.
    ```
 
    The queue prints a sign-in link that works once. It serves only `127.0.0.1` unless you pass `--host`
-   with `--allow-remote`, and then it is plain HTTP, so put it behind TLS. Decisions made in the queue
+   with `--allow-remote`, and then it is plain HTTP, so put it behind TLS. It answers only requests for the
+   name it is reached by: the address given, or, listening on every address (`--host 0.0.0.0`), this
+   machine's name, or the name given with `--public-host`, which the printed link uses. Decisions made in the queue
    are signed with your key, exactly as with `decide`. Your roles are checked on the server for every
-   action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page.
+   action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page. A decision posted from a page shown before `assess` was re-run is refused, so a ruling never covers files the page did not show.
    Rubric ratings and coverage reviews are recorded with `rate` and `cover`. Stop the queue with Ctrl-C.
 
 **What happens to existing decisions.** An engagement without `reviewers.yaml` works as before. When the
@@ -335,16 +337,47 @@ Every later line must be signed by an enrolled reviewer, made under a role they 
 it was signed. `assess`, `backlog` and the dashboard refuse the log otherwise, and name the line, as they
 do for a malformed line.
 
-**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting decisions dated after
-that moment. Past decisions are checked against the roles held now, so to take a role away, revoke the
+Each signed line also carries its line number (`seq`) and the hash of the line above it (`prev`), inside
+the signature, so an old signed line appended again, lines reordered, or a line spliced in from a copy of
+the log is refused. Cutting lines off the end leaves the chain whole, so every decision also pins the log's
+length and hash in `reviewers_anchor.json`, and `assess` keeps a copy in `run.json`: a log that no longer
+starts with the pinned lines is refused. Lines are written in ASCII (a Unicode line separator pasted into
+a reason is escaped) and split on newlines only.
+
+**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting their decisions from
+that point in the log: the registry records how many lines the log had, and any line of theirs below that
+is refused whatever time it claims. Signed lines must also be dated no earlier than the signed line above. Past decisions are checked against the roles held now, so to take a role away, revoke the
 identity and enrol a new id.
+
+**Knowledge-base decisions.** An intel pack enrols reviewers of its own, with the same commands pointed
+at the pack, in the pack's own `reviewers.yaml`. Its reviewers hold the `knowledge` role (and a pack enrols
+no other role; an engagement never enrols `knowledge`):
+
+```bash
+qsentinel reviewer add intel/ --id arao --name "Asha Rao" --role knowledge --public-key <key>
+qsentinel intel decide intel/ 3f2a9c01b7de accept --as arao --key ~/.qsentinel/arao.key --reason "CIRG verified"
+qsentinel intel release intel/ --version 2026.12.7 --as arao --key ~/.qsentinel/arao.key -o release/
+```
+
+Once the pack enrols reviewers, `intel decide`, `decide … --intel` and `intel release` refuse `--by`. Each
+line of `kb_decisions.jsonl` is signed as an engagement decision is: over the decision, the change it
+accepts, the role and the pack's own random id, so a line signed in an engagement or another pack is
+refused. Decisions recorded before the first enrolment are pinned as legacy, stay in force and cannot be
+edited. `intel release` includes a proposal only if its acceptance is legacy or signed by a reviewer holding
+`knowledge` (and not revoked when it was made), for exactly the change in `kb_overlay.yaml`; otherwise it
+names the proposal or log line and writes nothing. `kb_release.json` names each verified approver
+(`accepted_by`, `accepted_by_reviewer`, `approval`: `signed` or `legacy`) and the releasing reviewer.
+A pack without `reviewers.yaml` works as before.
 
 **Limits.**
 
 - `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
-  directory writable only by the lead.
-- A revoked reviewer who still holds the key could backdate a line, because the time is taken from the
-  line itself.
+  directory writable only by the lead. `reviewers_anchor.json` records the registry's id and hash as
+  `reviewer add` and `revoke` last wrote it (and `assess` copies it into `run.json`; a signed sign-off
+  records it too), so a registry removed, which would bring back `--by`, or changed by hand, for example a
+  key swapped or a reviewer re-enrolled over a forged legacy line, is refused until restored. Someone who
+  can rewrite every file in the directory, `run.json` and the history included, can still start over: keep
+  a copy of the issued report and `run.json` outside it.
 
 ### Move evidence out of the client network
 
@@ -506,7 +539,10 @@ appears in the target.
    On TLS 1.3 it then sends its own ClientHellos, with no key shares, to learn which groups the server
    picks and accepts. It also enumerates, with hand-built ClientHellos, every suite the server accepts at
    TLS 1.0, 1.1, 1.2 and 1.3, the TLS 1.2 ECDHE groups, and the certificate chain the server sends (one
-   handshake per accepted suite or group). `ssh_endpoint` reads the server's algorithm list. For each
+   handshake per accepted suite or group). A server that refuses TLS 1.2 and 1.3, which Python's own
+   handshake cannot reach, is enumerated with the hand-built ClientHellos alone, its chain read from their
+   Certificate message, and reported with a Legacy TLS finding (a defect) rather than a collector error;
+   with `enumerate: false` the target fails with a message saying it offers only legacy TLS. `ssh_endpoint` reads the server's algorithm list. For each
    host-key type, one more connection sends a throwaway key to read the host key before authentication.
    It never logs in. `options: {probe_groups: false}` skips the TLS 1.3 group probes, and
    `options: {enumerate: false}` the suite enumeration.
@@ -721,9 +757,9 @@ and the collectors (the image has it).
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
 | `decide`, `rate`, `cover`, `signoff` with `--as <id> --key <file>` | Where reviewers are enrolled: records the decision as that reviewer, signed, if they hold the role (`scope` for targets, `review` for findings, ratings and coverage, `signoff` for the report). `--by` is refused there, and `--as` where nobody is enrolled. See [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue) |
 | `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
-| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff ... --public-key <key>` | Enrols a reviewer. The first enrolment pins the decisions recorded so far as legacy |
+| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... --public-key <key>` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment pins the decisions recorded so far as legacy |
 | `reviewer revoke <dir> <id>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
-| `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
+| `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote [--public-host <name>]]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
 | `dashboard <dir> -o <file>` | Writes one self-contained HTML page (no scripts, no network) from every recorded assessment: whether the report is issued (signed off for exactly this report and the latest assessment) or a draft, readiness and findings that need work by priority over time, change in those findings since the previous assessment, milestone levels and areas not examined. Findings whose target was not scanned stay counted, apart and at their last known priority, until a scan settles them; a coverage gap never shows as an improvement |
 | `diff <dir> [--from <run>] [--to <run>] [--json]` | Findings new, resolved (fixed, dismissed by a reviewer, or moved to test or example code), not re-examined (gone, but a target they were seen on or a collector that found them did not re-run cleanly, so not counted as resolved) or re-rated between two assessments; by default the previous and the latest. The report shows the same change since the last assessment that differed |
@@ -743,9 +779,9 @@ and the collectors (the image has it).
 | `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). Each feed item is classified as guidance (about post-quantum and naming a standard, deadline or deprecation), research, administrative (meetings, charters, liaison statements: dropped for the IETF and IRTF feeds) or off-topic (another field's paper that borrows the words, such as zero knowledge or homomorphic encryption: always dropped), and ranked. Each sync adds every new guidance item and, beyond those, the best ranked new items up to the source's `max_items` (default 25, set in `sources.yaml`); the cap counts only items not yet in the pack, and items it holds back are offered again at the next sync while the feed still lists them. The pack records each item's category and score. `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
 | `intel proposals <pack>` | Lists the analyst's knowledge-base proposals and whether each is accepted, rejected or open |
 | `intel show <pack> <id>` | Prints one proposal in full, with the change it would make |
-| `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited |
-| `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding |
-| `intel release <pack> --version <v> --by <name> -o <dir>` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes |
+| `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by` |
+| `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding. Where the pack enrols reviewers, give `--as <id> --key <file>` of a pack reviewer |
+| `intel release <pack> --version <v> --by <name> -o <dir>` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Every overlay entry must be one of the pack's proposals, accepted and applied, for exactly the change the overlay holds: an entry for a rejected, pending or unknown proposal, or a change edited after acceptance, is refused here and by `assess --intel`. A version equal to the packaged one with trailing zeros (`2026.12.6.0`) does not count as newer. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by`, and only verified acceptances are released (see [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue)) |
 
 ### Environment variables
 
