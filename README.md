@@ -295,11 +295,24 @@ Everything works offline. No identity provider is involved.
    qsentinel reviewer keygen -o ~/.qsentinel/arao.key   # encrypted if QSENTINEL_REVIEWER_PASSPHRASE is set
    ```
 
-2. The lead enrols them. This writes `reviewers.yaml` in the engagement directory:
+2. The lead enrols themselves first, with their own key. That enrolment is the engagement's *root of
+   trust*: its line in `decisions.jsonl` is signed by the key it enrols, and the command prints the key's
+   fingerprint (`Root of trust: ed25519:…`). Agree that fingerprint with the client.
 
    ```bash
-   qsentinel reviewer add runs/acme --id arao --name "Asha Rao" --role review --role signoff --public-key <key>
+   qsentinel reviewer add runs/acme --id lead --name "The Lead" --role signoff --key ~/.qsentinel/lead.key
    ```
+
+   Every later enrolment and revocation is a line in `decisions.jsonl` signed by a reviewer holding
+   `signoff` (in an intel pack, `knowledge`):
+
+   ```bash
+   qsentinel reviewer add runs/acme --id arao --name "Asha Rao" --role review --public-key <key> \
+     --as lead --key ~/.qsentinel/lead.key
+   ```
+
+   `reviewers.yaml` is a copy of what the log says, rewritten by each `reviewer` command. A copy edited by
+   hand is refused; a missing one changes nothing.
 
 3. From then on, record every decision as an enrolled reviewer. `--by` is refused:
 
@@ -326,7 +339,7 @@ Everything works offline. No identity provider is involved.
    action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page. A decision posted from a page shown before `assess` was re-run is refused, so a ruling never covers files the page did not show.
    Rubric ratings and coverage reviews are recorded with `rate` and `cover`. Stop the queue with Ctrl-C.
 
-**What happens to existing decisions.** An engagement without `reviewers.yaml` works as before. When the
+**What happens to existing decisions.** An engagement that never enrolled reviewers works as before. When the
 first reviewer is enrolled, the decisions already in `decisions.jsonl` are pinned by count and hash as
 *legacy*:
 
@@ -344,17 +357,17 @@ length and hash in `reviewers_anchor.json`, and `assess` keeps a copy in `run.js
 starts with the pinned lines is refused. Lines are written in ASCII (a Unicode line separator pasted into
 a reason is escaped) and split on newlines only.
 
-**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao` stops accepting their decisions from
-that point in the log: the registry records how many lines the log had, and any line of theirs below that
-is refused whatever time it claims. Signed lines must also be dated no earlier than the signed line above. Past decisions are checked against the roles held now, so to take a role away, revoke the
+**Revoking a reviewer.** `qsentinel reviewer revoke runs/acme arao --as lead --key ~/.qsentinel/lead.key`
+stops accepting their decisions from that point in the log: the revocation is a signed line, and any line of
+theirs below it is refused whatever time it claims. Signed lines must also be dated no earlier than the signed line above. Past decisions are checked against the roles held now, so to take a role away, revoke the
 identity and enrol a new id.
 
 **Knowledge-base decisions.** An intel pack enrols reviewers of its own, with the same commands pointed
-at the pack, in the pack's own `reviewers.yaml`. Its reviewers hold the `knowledge` role (and a pack enrols
+at the pack, recorded in the pack's `kb_decisions.jsonl` and copied to its `reviewers.yaml`. Its reviewers hold the `knowledge` role (and a pack enrols
 no other role; an engagement never enrols `knowledge`):
 
 ```bash
-qsentinel reviewer add intel/ --id arao --name "Asha Rao" --role knowledge --public-key <key>
+qsentinel reviewer add intel/ --id arao --name "Asha Rao" --role knowledge --key ~/.qsentinel/arao.key
 qsentinel intel decide intel/ 3f2a9c01b7de accept --as arao --key ~/.qsentinel/arao.key --reason "CIRG verified"
 qsentinel intel release intel/ --version 2026.12.7 --as arao --key ~/.qsentinel/arao.key -o release/
 ```
@@ -367,17 +380,22 @@ edited. `intel release` includes a proposal only if its acceptance is legacy or 
 `knowledge` (and not revoked when it was made), for exactly the change in `kb_overlay.yaml`; otherwise it
 names the proposal or log line and writes nothing. `kb_release.json` names each verified approver
 (`accepted_by`, `accepted_by_reviewer`, `approval`: `signed` or `legacy`) and the releasing reviewer.
-A pack without `reviewers.yaml` works as before.
+A pack that never enrolled reviewers works as before.
 
 **Limits.**
 
-- `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
-  directory writable only by the lead. `reviewers_anchor.json` records the registry's id and hash as
-  `reviewer add` and `revoke` last wrote it (and `assess` copies it into `run.json`; a signed sign-off
-  records it too), so a registry removed, which would bring back `--by`, or changed by hand, for example a
-  key swapped or a reviewer re-enrolled over a forged legacy line, is refused until restored. Someone who
-  can rewrite every file in the directory, `run.json` and the history included, can still start over: keep
-  a copy of the issued report and `run.json` outside it.
+- **Without a pinned root, someone who can rewrite the whole directory can start over.** They can delete the
+  log, `reviewers_anchor.json`, `run.json` and `history/`, enrol themselves as a new first reviewer and sign
+  whatever they like; every check passes, because the new registry is consistent with itself. What changes is
+  the root of trust. The issued report, its sign-off line and the dashboard print the root's fingerprint, and
+  `run.json` records it (`reviewers_root`): **clients check the printed fingerprint against the one agreed
+  with the assessor.**
+- To have qsentinel refuse any other root, pin it: `reviewers: {root: ed25519:…}` in the engagement's
+  `manifest.yaml`, or in an intel pack's `pack.yaml`. Once pinned, a registry with another root is refused,
+  and so is a log whose enrolments were cut out. Keep the pin where the people who can write the directory
+  cannot change it (for example, under review in version control).
+- Short of rewriting everything, removing the enrolments is noticed: a log that no longer starts with the
+  lines pinned in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused.
 
 ### Move evidence out of the client network
 
@@ -757,8 +775,8 @@ and the collectors (the image has it).
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
 | `decide`, `rate`, `cover`, `signoff` with `--as <id> --key <file>` | Where reviewers are enrolled: records the decision as that reviewer, signed, if they hold the role (`scope` for targets, `review` for findings, ratings and coverage, `signoff` for the report). `--by` is refused there, and `--as` where nobody is enrolled. See [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue) |
 | `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
-| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... --public-key <key>` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment pins the decisions recorded so far as legacy |
-| `reviewer revoke <dir> <id>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
+| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... (--key <own key> \| --public-key <key> --as <id> --key <file>)` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment is signed with the new reviewer's own key, becomes the root of trust (its fingerprint is printed) and pins the decisions recorded so far as legacy; later ones are signed by a reviewer holding `signoff` (in a pack, `knowledge`) |
+| `reviewer revoke <dir> <id> --as <id> --key <file>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
 | `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote [--public-host <name>]]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
 | `dashboard <dir> -o <file>` | Writes one self-contained HTML page (no scripts, no network) from every recorded assessment: whether the report is issued (signed off for exactly this report and the latest assessment) or a draft, readiness and findings that need work by priority over time, change in those findings since the previous assessment, milestone levels and areas not examined. Findings whose target was not scanned stay counted, apart and at their last known priority, until a scan settles them; a coverage gap never shows as an improvement |

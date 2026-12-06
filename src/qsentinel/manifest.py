@@ -158,6 +158,12 @@ class BundleConfig(BaseModel):
     include_agent_transcripts: bool = False
 
 
+class ReviewersConfig(BaseModel):
+    # The fingerprint of the key that roots this engagement's reviewer registry (printed in the issued report).
+    # Pinned, a registry rooted in any other key is refused, and so is one whose enrolments were cut out.
+    root: str | None = Field(default=None, pattern=r"^ed25519:[0-9a-f]{64}$")
+
+
 class Manifest(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)  # errors may be about an option holding a credential
 
@@ -171,6 +177,7 @@ class Manifest(BaseModel):
     components: list[Component] = []
     llm: LLMConfig = LLMConfig()
     bundle: BundleConfig = BundleConfig()
+    reviewers: ReviewersConfig = ReviewersConfig()
 
     @model_validator(mode="after")
     def _known_systems(self) -> Manifest:

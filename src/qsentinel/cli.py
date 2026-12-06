@@ -149,10 +149,18 @@ def main() -> None:
     p.add_argument("--role", action="append", choices=reviewers.ROLES, required=True,
                    help="scope: approve targets; review: rule on findings, rate, cover; signoff: issue the report; "
                         "knowledge (intel packs only): decide knowledge-base proposals and release them")
-    p.add_argument("--public-key", required=True, help="printed by `reviewer keygen`")
+    p.add_argument("--public-key", help="printed by `reviewer keygen`; for the first reviewer, read from --key")
+    p.add_argument("--as", dest="reviewer", metavar="ID",
+                   help="after the first: the enrolled reviewer enrolling them (signoff; in an intel pack, knowledge)")
+    p.add_argument("--key", type=Path,
+                   help="with --as, that reviewer's private key; for the first reviewer, the new reviewer's own "
+                        "private key, which signs the enrolment and becomes the root of trust")
     p = reviewer_sub.add_parser("revoke", help="stop accepting decisions from a reviewer from now on")
     p.add_argument("out", type=Path)
     p.add_argument("id")
+    p.add_argument("--as", dest="reviewer", metavar="ID", required=True,
+                   help="the enrolled reviewer revoking them (signoff; in an intel pack, knowledge)")
+    p.add_argument("--key", type=Path, required=True, help="that reviewer's private key")
     p = reviewer_sub.add_parser("list", help="list an engagement's reviewers")
     p.add_argument("out", type=Path)
     p = sub.add_parser("queue", help="serve the review queue in a local browser, as one enrolled reviewer")
@@ -226,11 +234,18 @@ def _dispatch(args) -> None:
             print(f"private key written to {args.file}; keep it to yourself. Public key to enrol:\n"
                   f"{reviewers.keygen(args.file)}")
         elif args.reviewer_command == "add":
-            r = reviewers.enrol(args.out, args.id, args.name, args.role, args.public_key)
+            admin = reviewers.signer(args.out, args.reviewer, args.key) if args.reviewer else None
+            own_key = None if args.reviewer else args.key
+            public = args.public_key or (reviewers.public_key_of(own_key) if own_key else None)
+            if not public:
+                raise ValueError("give --public-key (printed by `qsentinel reviewer keygen`)")
+            r = reviewers.enrol(args.out, args.id, args.name, args.role, public, signer=admin, key=own_key)
+            registry = reviewers.load(args.out)
+            assert registry is not None
             print(f"enrolled {r.id} ({r.name}) with roles {', '.join(r.roles)}; from now on every decision in "
-                  f"{args.out} must be signed by an enrolled reviewer")
+                  f"{args.out} must be signed by an enrolled reviewer. Root of trust: {registry.root}")
         elif args.reviewer_command == "revoke":
-            r = reviewers.revoke(args.out, args.id)
+            r = reviewers.revoke(args.out, args.id, reviewers.signer(args.out, args.reviewer, args.key))
             print(f"revoked {r.id} from {r.revoked}")
         else:
             registry = reviewers.load(args.out)

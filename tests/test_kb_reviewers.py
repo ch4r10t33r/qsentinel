@@ -14,6 +14,7 @@ import yaml
 from test_agent_gaps import pack
 from test_kb_release import BREAK, HQC, cli, next_version
 
+from helpers import enrol_reviewer, lead, revoke_reviewer
 from qsentinel import reviewers
 from qsentinel.intel import proposals
 
@@ -29,12 +30,20 @@ def enrol(directory, tmp_path, reviewer_id="arao", name="Asha Rao", roles=("know
     if key is None:
         key = tmp_path / f"{reviewer_id}.key"
         public = reviewers.keygen(key)
-    reviewers.enrol(directory, reviewer_id, name, list(roles), public)
-    return reviewers.signer(directory, reviewer_id, key)
+    return enrol_reviewer(directory, tmp_path, reviewer_id, roles, name, key=key, public=public)
 
 
 def log(directory):
     return (directory / proposals.DECISIONS).read_text(encoding="utf-8").splitlines()
+
+
+def decisions_in(directory):
+    """The log's decision lines, leaving out the enrolments recorded in it."""
+    return [line for line in log(directory) if "event" not in json.loads(line)]
+
+
+def rewrite(directory, lines):
+    (directory / proposals.DECISIONS).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
 
 
 def append(directory, line):
@@ -78,19 +87,20 @@ def test_a_pack_enrols_only_knowledge_reviewers_and_an_engagement_never_does(kb_
         enrol(engagement, tmp_path, "brao", roles=("knowledge",))
     enrol(directory, tmp_path)
     assert reviewers.load(directory).log == proposals.DECISIONS
-    # A registry edited by hand to give a pack reviewer another role still cannot decide or release.
+    # A registry edited by hand to give a pack reviewer another role is refused: the log says what they hold.
     path = directory / reviewers.FILE
     path.write_text(path.read_text(encoding="utf-8").replace("- knowledge", "- review"), encoding="utf-8")
-    with pytest.raises(ValueError, match="changed other than by `qsentinel reviewer add` or `revoke`"):
+    with pytest.raises(ValueError, match="does not match the enrolments signed"):
         reviewers.signer(directory, "arao", tmp_path / "arao.key")
-    # Even with the anchor rewritten to match, the role is checked.
-    reviewers.record_anchor(directory, reviewers.Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8"))),
-                            keep_head=True)
-    me = reviewers.signer(directory, "arao", tmp_path / "arao.key")
-    with pytest.raises(reviewers.RoleError, match="does not hold the knowledge role"):
-        proposals.decide(directory, ids[BREAK], True, "", signer=me)
-    with pytest.raises(reviewers.RoleError, match="does not hold the knowledge role"):
-        proposals.release(directory, next_version(), tmp_path / "rel", "", signer=me)
+    path.unlink()
+    # Nor can a signed enrolment give a pack reviewer a role a pack does not have.
+    boss = lead(directory, tmp_path)
+    entry = {"id": "crao", "name": "C", "roles": ["review"], "public_key": reviewers.keygen(tmp_path / "c.key")}
+    reviewers.write(directory, reviewers.PACK_LOG, None, {"event": "enrol", "enrol": entry, "reviewer": "lead",
+                                                         "role": "knowledge", "by": boss.reviewer.name,
+                                                         "at": "2999-01-01T00:00:00+00:00"}, boss)
+    with pytest.raises(ValueError, match="line 3: enrols roles an intel pack does not have"):
+        proposals.load(directory)
 
 
 def test_enrolment_keeps_earlier_decisions_in_force_but_refuses_free_text_and_edits(kb_pack, tmp_path):
@@ -102,11 +112,13 @@ def test_enrolment_keeps_earlier_decisions_in_force_but_refuses_free_text_and_ed
 
     with pytest.raises(ValueError, match="authenticates its reviewers"):
         proposals.decide(directory, ids[HQC], True, "Anyone At All")
-    assert len(log(directory)) == 1 and not any(e["id"] == ids[HQC] for e in yaml.safe_load(
+    assert len(decisions_in(directory)) == 1 and not any(e["id"] == ids[HQC] for e in yaml.safe_load(
         (directory / proposals.OVERLAY).read_text(encoding="utf-8"))["applied"])  # nothing written when refused
 
-    (directory / proposals.DECISIONS).write_text(log(directory)[0].replace("CIRG verified", "anything") + "\n",
-                                                 encoding="utf-8")
+    rewrite(directory, [log(directory)[0].replace("CIRG verified", "anything"), *log(directory)[1:]])
+    with pytest.raises(ValueError, match="pinned in reviewers_anchor.json, have been removed or changed"):
+        proposals.load(directory)
+    (directory / reviewers.ANCHOR).unlink()
     with pytest.raises(ValueError, match="recorded before reviewers were enrolled have been changed"):
         proposals.load(directory)
 
@@ -115,7 +127,7 @@ def test_a_signed_decision_names_the_reviewer_and_is_accepted(kb_pack, tmp_path)
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
     decision = proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
-    line = json.loads(log(directory)[0])
+    line = json.loads(log(directory)[-1])
     assert (line["by"], line["reviewer"], line["role"]) == ("Asha Rao", "arao", "knowledge") and line["sig"]
     assert decision["by"] == "Asha Rao"
     status = {p["id"]: p for p in proposals.load(directory)}[ids[BREAK]]
@@ -125,22 +137,22 @@ def test_a_signed_decision_names_the_reviewer_and_is_accepted(kb_pack, tmp_path)
 # --- lines the log refuses, each named ---
 
 @pytest.mark.parametrize("tamper, problem", [
-    ("forged", "line 2: the signature does not match arao's key"),
-    ("edited", "line 1: the signature does not match arao's key"),
-    ("unsigned", "line 2: not signed by an enrolled reviewer"),
-    ("wrong role", "line 2: arao does not hold the knowledge role"),
-    ("not enrolled", "line 2: signed as mallory, who is not enrolled"),
-    ("renamed", "line 2: recorded under the name 'Someone Else'"),
+    ("forged", "line 4: the signature does not match arao's key"),
+    ("edited", "line 3: the signature does not match arao's key"),
+    ("unsigned", "line 4: not signed by an enrolled reviewer"),
+    ("wrong role", "line 4: arao does not hold the knowledge role"),
+    ("not enrolled", "line 4: signed as mallory, who is not enrolled"),
+    ("renamed", "line 4: recorded under the name 'Someone Else'"),
 ])
 def test_a_line_not_signed_by_a_knowledge_reviewer_is_refused_and_named(kb_pack, tmp_path, tamper, problem):
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
     proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
-    first = json.loads(log(directory)[0])
+    first = json.loads(log(directory)[-1])
     if tamper == "forged":
         append(directory, json.dumps(first | {"id": ids[HQC], "sig": first["sig"]}))
     elif tamper == "edited":
-        (directory / proposals.DECISIONS).write_text(json.dumps(first | {"reason": "edited"}) + "\n", encoding="utf-8")
+        rewrite(directory, [*log(directory)[:-1], json.dumps(first | {"reason": "edited"})])
         (directory / reviewers.ANCHOR).unlink()  # caught by the anchor too; here, by the signature
     elif tamper == "unsigned":
         append(directory, json.dumps({"id": ids[HQC], "accepted": False, "applied": False, "by": "Asha Rao",
@@ -159,12 +171,12 @@ def test_a_revoked_reviewer_decisions_before_revocation_stand_and_later_ones_are
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
     proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
-    reviewers.revoke(directory, "arao")
+    revoke_reviewer(directory, tmp_path, "arao")
     assert {p["id"]: p["status"] for p in proposals.load(directory)}[ids[BREAK]] == "accepted"
     with pytest.raises(ValueError, match="revoked"):
         reviewers.signer(directory, "arao", tmp_path / "arao.key")
     append(directory, signed_line(me, ids[HQC], directory, at="2999-01-01T00:00:00+00:00"))  # a key kept after revocation
-    with pytest.raises(ValueError, match="line 2: recorded after arao was revoked"):
+    with pytest.raises(ValueError, match="line 5: recorded after arao was revoked"):
         proposals.load(directory)
 
 
@@ -185,12 +197,14 @@ def test_a_line_signed_for_an_engagement_or_another_pack_is_refused_here(kb_pack
 
     with pytest.raises(ValueError, match="another intel pack's or engagement's"):
         proposals.decide(directory, ids[BREAK], True, "", signer=there)
-    for replayed in (signed_line(there, ids[BREAK]), signed_line(elsewhere, ids[BREAK])):
-        (directory / proposals.DECISIONS).write_text(replayed + "\n", encoding="utf-8")
-        with pytest.raises(ValueError, match="line 1: the signature does not match arao's key"):
+    original = log(directory)
+    for replayed in (signed_line(there, ids[BREAK], directory), signed_line(elsewhere, ids[BREAK], directory)):
+        append(directory, replayed)
+        with pytest.raises(ValueError, match="line 3: the signature does not match arao's key"):
             proposals.load(directory)
+        rewrite(directory, original)
     # The same fields signed for this pack are accepted: only the binding differs.
-    (directory / proposals.DECISIONS).write_text(signed_line(here, ids[BREAK]) + "\n", encoding="utf-8")
+    append(directory, signed_line(here, ids[BREAK], directory, at="2999-01-01T00:00:00+00:00"))
     assert {p["id"]: p["status"] for p in proposals.load(directory)}[ids[BREAK]] == "rejected"
 
 
@@ -221,7 +235,7 @@ def test_a_release_refuses_an_approval_appended_unsigned_after_enrolment(kb_pack
     overlay["applied"].append({"id": ids[HQC], "item_url": proposal["item_url"], "change_type": proposal["change_type"],
                                "change": proposal["change"], "by": "Mallory", "at": "2026-12-06T00:00:00+00:00"})
     (directory / proposals.OVERLAY).write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
-    with pytest.raises(ValueError, match="line 2: not signed by an enrolled reviewer"):
+    with pytest.raises(ValueError, match="line 4: not signed by an enrolled reviewer"):
         proposals.release(directory, next_version(), tmp_path / "rel", "", signer=me)
     assert not (tmp_path / "rel").exists()
 
@@ -268,8 +282,9 @@ def test_the_cli_enrols_pack_reviewers_and_decides_and_releases_signed(kb_pack, 
     directory, ids = kb_pack
     key = tmp_path / "arao.key"
     public = cli("reviewer", "keygen", "-o", str(key)).stdout.strip().splitlines()[-1]
-    cli("reviewer", "add", str(directory), "--id", "arao", "--name", "Asha Rao", "--role", "knowledge",
-        "--public-key", public)
+    added = cli("reviewer", "add", str(directory), "--id", "arao", "--name", "Asha Rao", "--role", "knowledge",
+                "--public-key", public, "--key", str(key)).stdout  # the first reviewer signs with their own key
+    assert f"Root of trust: {reviewers.fingerprint(public)}" in added
 
     refused = cli("intel", "decide", str(directory), ids[BREAK], "accept", "--by", "Asha Rao", check=False)
     assert refused.returncode == 1 and "use --as <id> --key <file> instead of --by" in refused.stderr
@@ -280,7 +295,7 @@ def test_the_cli_enrols_pack_reviewers_and_decides_and_releases_signed(kb_pack, 
                   check=False)
     assert refused.returncode == 1 and "this intel pack authenticates its reviewers" in refused.stderr
     cli("decide", str(tmp_path / "eng"), ids[HQC], "approve", "--intel", str(directory), "--as", "arao", "--key", str(key))
-    assert [json.loads(line)["reviewer"] for line in log(directory)] == ["arao", "arao"]
+    assert [json.loads(line)["reviewer"] for line in decisions_in(directory)] == ["arao", "arao"]
 
     refused = cli("intel", "release", str(directory), "--version", next_version(), "--by", "Release Manager",
                   "-o", str(tmp_path / "rel"), check=False)
@@ -311,11 +326,11 @@ def test_a_pack_log_is_chained_and_its_head_pinned_like_an_engagements(kb_pack, 
     me = enrol(directory, tmp_path)
     proposals.decide(directory, ids[HQC], False, "", "draft", signer=me)
     proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
-    first, second = log(directory)
+    *enrolments, first, second = log(directory)
     append(directory, first)
-    with pytest.raises(ValueError, match="line 3: out of sequence"):
+    with pytest.raises(ValueError, match="line 5: out of sequence"):
         proposals.load(directory)
-    (directory / proposals.DECISIONS).write_text(first + "\n", encoding="utf-8")  # the acceptance cut off
+    rewrite(directory, [*enrolments, first])  # the acceptance cut off
     with pytest.raises(ValueError, match="pinned in reviewers_anchor.json"):
         proposals.load(directory)
 
@@ -333,16 +348,17 @@ def test_a_line_from_a_forked_copy_of_the_log_breaks_the_chain(kb_pack, tmp_path
     shows that the next line was not written after it."""
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
+    enrolments = log(directory)
     proposals.decide(directory, ids[HQC], True, "", "in one copy", signer=me)
-    forked = log(directory)[0]
-    (directory / proposals.DECISIONS).write_text("", encoding="utf-8")
+    forked = log(directory)[-1]
+    rewrite(directory, enrolments)
     (directory / reviewers.ANCHOR).unlink()
     (directory / proposals.OVERLAY).unlink()
     proposals.decide(directory, ids[HQC], False, "", "in the other", signer=me)
     proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
-    (directory / proposals.DECISIONS).write_text("\n".join([forked, log(directory)[1]]) + "\n", encoding="utf-8")
+    rewrite(directory, [*enrolments, forked, log(directory)[-1]])
     (directory / reviewers.ANCHOR).unlink()  # caught by the anchor too; here, by the chain alone
-    with pytest.raises(ValueError, match="line 2: out of sequence"):
+    with pytest.raises(ValueError, match="line 4: out of sequence"):
         proposals.load(directory)
 
 
@@ -350,19 +366,20 @@ def test_a_line_pushed_down_by_an_inserted_blank_line_is_out_of_sequence(kb_pack
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
     proposals.decide(directory, ids[HQC], False, "", "draft", signer=me)
-    (directory / proposals.DECISIONS).write_text("\n" + log(directory)[0] + "\n", encoding="utf-8")
+    *enrolments, decision = log(directory)
+    rewrite(directory, [*enrolments, "", decision])
     (directory / reviewers.ANCHOR).unlink()
-    with pytest.raises(ValueError, match="line 2: out of sequence"):
+    with pytest.raises(ValueError, match="line 4: out of sequence"):
         proposals.load(directory)
 
 
 def test_a_pack_signer_loaded_before_revocation_records_nothing_after_it(kb_pack, tmp_path):
     directory, ids = kb_pack
     me = enrol(directory, tmp_path)
-    reviewers.revoke(directory, "arao")
+    revoke_reviewer(directory, tmp_path, "arao")
     with pytest.raises(ValueError, match="arao was revoked on .*; nothing was recorded"):
         proposals.decide(directory, ids[BREAK], True, "", signer=me)
-    assert not (directory / proposals.DECISIONS).exists() and not (directory / proposals.OVERLAY).exists()
+    assert decisions_in(directory) == [] and not (directory / proposals.OVERLAY).exists()
 
 
 def test_deciding_a_proposal_with_a_key_where_the_pack_enrols_nobody_is_a_clear_error(kb_pack, tmp_path):
@@ -372,3 +389,25 @@ def test_deciding_a_proposal_with_a_key_where_the_pack_enrols_nobody_is_a_clear_
                   "--as", "arao", "--key", str(tmp_path / "none.key"), check=False)
     assert refused.returncode == 1 and "has no enrolled reviewers" in refused.stderr
     assert "Traceback" not in refused.stderr
+
+
+def test_a_pack_root_pinned_in_pack_yaml_refuses_a_restarted_registry(kb_pack, tmp_path):
+    """A pack directory is as easy to rewrite as an engagement's: pinned in pack.yaml, its root is the only one
+    accepted, and cutting out its enrolments is noticed even with every other record removed too."""
+    directory, ids = kb_pack
+    me = enrol(directory, tmp_path)
+    root = reviewers.load(directory).root
+    (directory / reviewers.PACK_CONFIG).write_text(f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    proposals.decide(directory, ids[BREAK], True, "", "CIRG verified", signer=me)
+    for name in (proposals.DECISIONS, reviewers.FILE, reviewers.ANCHOR, proposals.OVERLAY):
+        (directory / name).unlink()
+    with pytest.raises(ValueError, match=f"the pinned root {root}"):
+        proposals.load(directory)
+    key = tmp_path / "m.key"
+    with pytest.raises(ValueError, match=f"the pinned root {root}"):  # nor can a new registry be started
+        reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.keygen(key), key=key)
+    (directory / reviewers.PACK_CONFIG).unlink()
+    reviewers.enrol(directory, "mallory", "M", ["knowledge"], reviewers.public_key_of(key), key=key)
+    (directory / reviewers.PACK_CONFIG).write_text(f"reviewers:\n  root: '{root}'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="but the pinned root is"):
+        proposals.load(directory)

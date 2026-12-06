@@ -110,8 +110,9 @@ class DecisionStore:
         signer: reviewers.Signer | None = None, anchor: dict | None = None,
     ) -> Decision:
         """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
-        one, under their enrolled name; elsewhere ``by`` is free text, as it always was."""
-        registry = reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)
+        one, under their enrolled name; elsewhere ``by`` is free text, as it always was. The whole log is checked
+        first: a line is never appended to a log that was cut short or changed, which would launder it."""
+        registry = reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).registry
         if registry is not None and signer is None:
             raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
                              "reviewer (--as <id> --key <file>), not with --by")
@@ -128,34 +129,19 @@ class DecisionStore:
         # Older lines' shape: fields a decision does not use are left out, not written as null.
         unset = {name for name in ("verdict", "files", "reviewer", "role", "sig", "anchor")
                  if getattr(decision, name) is None}
-        fields = json.loads(decision.model_dump_json(exclude=unset))
-        if signer is not None:
-            fields |= reviewers.chain(self.path)  # its place in the log, signed with it
-            decision.sig = fields["sig"] = signer.sign(fields)
-        # ASCII only: a line separator such as U+2028 in a reason is escaped, so it can never split the line.
-        line = json.dumps(fields, ensure_ascii=True, separators=(",", ":"))
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
-        if registry is not None:
-            reviewers.record_anchor(self.path.parent, registry)
+        fields = reviewers.write(self.path.parent, reviewers.ENGAGEMENT_LOG, registry,
+                                 json.loads(decision.model_dump_json(exclude=unset)), signer)
+        decision.sig = fields.get("sig")
         return decision
 
     def latest(self, subject_type: SubjectType) -> dict[str, Decision]:
-        """The most recent decision per subject."""
-        if not self.path.exists():
-            return {}
-        decisions, raw = [], []
-        lines = reviewers.read_log(self.path)
-        for n, line in enumerate(lines, 1):
-            if not line:
-                continue
+        """The most recent decision per subject, after checking the whole log (see reviewers.verify)."""
+        decisions = []
+        for entry in reviewers.verify(self.path.parent, reviewers.ENGAGEMENT_LOG).entries:
             try:
-                decisions.append(Decision.model_validate_json(line))
+                decisions.append(Decision.model_validate({k: v for k, v in entry.items() if k != "_line"}))
             except ValidationError as exc:
                 problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'line'}: {e['msg']}" for e in exc.errors())
-                raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
+                raise ValueError(f"{self.path}, line {entry['_line']}, is not a valid decision ({problems}); "
                                  "correct or remove that line") from None
-            raw.append({**json.loads(line), "_line": n})  # as written: a signature covers these fields
-        if (registry := reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)) is not None:
-            reviewers.check_log(self.path.parent, registry, lines, raw)  # raises on an unauthenticated line
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

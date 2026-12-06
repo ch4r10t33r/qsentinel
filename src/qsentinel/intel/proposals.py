@@ -91,23 +91,12 @@ _FIELDS = {"id", "accepted", "applied", "by", "reason", "at"}
 def _decisions(directory: Path) -> tuple[reviewers.Registry | None, list[dict]]:
     """The pack's registry (None without enrolled reviewers) and its decisions as written, each with its line
     number under ``_line``. Where reviewers are enrolled, raises on any line they did not sign (see reviewers)."""
-    path = Path(directory) / DECISIONS
-    lines = reviewers.read_log(path)
-    decisions = []
-    for n, line in enumerate(lines, 1):
-        if not line:
-            continue
-        try:
-            d = json.loads(line)
-        except ValueError:
-            d = None
-        if not isinstance(d, dict) or not d.keys() >= _FIELDS:
-            raise ValueError(f"{path}, line {n}, is not a valid proposal decision; correct or remove that line")
-        decisions.append({**d, "_line": n})
-    registry = reviewers.load(directory, reviewers.PACK_LOG)
-    if registry is not None:
-        reviewers.check_log(directory, registry, lines, decisions)
-    return registry, decisions
+    verified = reviewers.verify(directory, reviewers.PACK_LOG)
+    for d in verified.entries:
+        if not d.keys() >= _FIELDS:
+            raise ValueError(f"{Path(directory) / DECISIONS}, line {d['_line']}, is not a valid proposal decision; "
+                             "correct or remove that line")
+    return verified.registry, verified.entries
 
 
 def load(directory: Path) -> list[dict]:
@@ -137,8 +126,10 @@ def change_digest(change_type: object, change: object) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _authorise(directory: Path, signer: reviewers.Signer | None, action: str) -> reviewers.Registry | None:
-    """The pack's registry, after checking ``signer`` may record ``action`` (proposal or release) in it."""
+def _authorise(directory: Path, signer: reviewers.Signer | None,
+               action: str) -> tuple[reviewers.Registry | None, reviewers.Signer | None]:
+    """The pack's registry, after checking the whole log, and ``signer`` as the registry stands now, after
+    checking they may record ``action`` (proposal or release) in it."""
     registry = reviewers.load(directory, reviewers.PACK_LOG)
     if registry is not None and signer is None:
         raise ValueError("this intel pack authenticates its reviewers: act as an enrolled reviewer "
@@ -146,8 +137,9 @@ def _authorise(directory: Path, signer: reviewers.Signer | None, action: str) ->
     if signer is not None:
         if registry is None or registry.engagement != signer.engagement:
             raise ValueError("the signing key was loaded for another intel pack's or engagement's reviewers")
-        reviewers.refresh(registry, signer).require(action)
-    return registry
+        signer = reviewers.refresh(registry, signer)
+        signer.require(action)
+    return registry, signer
 
 
 def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str = "",
@@ -159,7 +151,7 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
     Where the pack enrols reviewers, only ``signer`` (holding ``knowledge``) may decide, under their enrolled
     name, and the line is signed over the decision and the change it accepts.
     """
-    registry = _authorise(directory, signer, "proposal")
+    registry, signer = _authorise(directory, signer, "proposal")
     if signer is not None:
         by = signer.reviewer.name
     proposal = next((p for p in load(directory) if p["id"] == proposal_id), None)
@@ -184,13 +176,8 @@ def decide(directory: Path, proposal_id: str, accept: bool, by: str, reason: str
     decision = {"id": proposal_id, "accepted": accept, "applied": applied, "by": by, "reason": reason, "at": at}
     if signer is not None:
         decision |= {"change_sha256": change_digest(proposal.get("change_type"), proposal.get("change")),
-                     "reviewer": signer.reviewer.id, "role": "knowledge", **reviewers.chain(Path(directory) / DECISIONS)}
-        decision["sig"] = signer.sign(decision)
-    with (Path(directory) / DECISIONS).open("a", encoding="utf-8") as f:
-        f.write(json.dumps(decision, ensure_ascii=True) + "\n")  # a U+2028 in a reason cannot split the line
-    if registry is not None:
-        reviewers.record_anchor(directory, registry)
-    return decision
+                     "reviewer": signer.reviewer.id, "role": "knowledge"}
+    return reviewers.write(directory, reviewers.PACK_LOG, registry, decision, signer)
 
 
 def find(directory: Path, proposal_id: str) -> dict | None:
@@ -215,7 +202,7 @@ def release(directory: Path, version: str, dest: Path, by: str, signer: reviewer
     the overlay holds; the notes name that approver.
     """
     directory, base = Path(directory), load_kb()
-    registry = _authorise(directory, signer, "release")
+    registry, signer = _authorise(directory, signer, "release")
     if signer is not None:
         by = signer.reviewer.name
     if not by.strip():

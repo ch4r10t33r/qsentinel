@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from helpers import enrol_reviewer
 from qsentinel import review, reviewers
 from qsentinel.models import Confidence, CryptoAsset, Exposure, Occurrence, Usage
 from qsentinel.review_queue import Queue
@@ -78,7 +79,7 @@ def serve(tmp_path):
     def start(roles, reviewer_id="arao"):
         out = engagement(tmp_path) if not (tmp_path / "out").exists() else tmp_path / "out"
         key = tmp_path / f"{reviewer_id}.key"
-        reviewers.enrol(out, reviewer_id, f"Reviewer {reviewer_id}", roles, reviewers.keygen(key))
+        enrol_reviewer(out, tmp_path, reviewer_id, roles, f"Reviewer {reviewer_id}", key=key)
         queue = Queue(out, reviewers.signer(out, reviewer_id, key), port=0)
         threading.Thread(target=queue.serve, daemon=True).start()
         started.append(queue)
@@ -91,7 +92,8 @@ def serve(tmp_path):
 
 def decisions(out):
     path = out / "decisions.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    found = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    return [d for d in found if "event" not in d]  # enrolments are lines of the log too
 
 
 def test_nothing_is_served_before_sign_in_and_the_link_works_once(serve):
@@ -181,13 +183,13 @@ def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait
     [d] = decisions(out)
     assert d["subject_type"] == "report" and d["reviewer"] == "arao"
     assert (out / "report.md").read_text(encoding="utf-8").startswith(
-        "> **ISSUED** Signed off by Reviewer arao (reviewer arao, signed)")
+        f"> **ISSUED** Signed off by Reviewer arao (reviewer arao, signed under root {reviewers.load(out).root})")
 
 
 def test_the_queue_is_local_only_unless_remote_is_asked_for(tmp_path):
     out = engagement(tmp_path)
     key = tmp_path / "k"
-    reviewers.enrol(out, "arao", "A", ["review"], reviewers.keygen(key))
+    enrol_reviewer(out, tmp_path, "arao", ["review"], "A", key=key)
     signer = reviewers.signer(out, "arao", key)
     with pytest.raises(ValueError, match="local-only"):
         Queue(out, signer, host="0.0.0.0", port=0)
@@ -216,7 +218,7 @@ def test_a_non_ascii_token_cookie_or_form_token_is_refused_not_a_crash(serve):
 def test_a_remote_queue_on_every_address_answers_the_machines_name_and_prints_a_usable_link(tmp_path):
     out = engagement(tmp_path)
     key = tmp_path / "k"
-    reviewers.enrol(out, "arao", "A", ["review"], reviewers.keygen(key))
+    enrol_reviewer(out, tmp_path, "arao", ["review"], "A", key=key)
     signer = reviewers.signer(out, "arao", key)
     queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True)
     try:

@@ -271,6 +271,8 @@ def render(out: Path) -> str:
     warning = (f'<p class="status draft"><b>Coverage gap.</b> {sum(gone.values())} finding(s) that need work were '
                f"{UNEXAMINED} in the latest assessment because their target was not scanned. They are counted at "
                "their last known priority, not as fixed.</p>" if gone else "")
+    root = (f" Reviewer decisions are signed under root of trust <code>{escape(r['fingerprint'])}</code> (engagement "
+            f"{escape(r['engagement'])})." if (r := run.get("reviewers_root")) else "")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>qsentinel: {escape(run['client_id'])}</title><style>{CSS}</style></head><body>
@@ -278,7 +280,7 @@ def render(out: Path) -> str:
 {_status(out, run["generated"], run.get("pending_reviews", 0))}{warning}
 <p class="muted">{len(snaps)} assessment(s), latest recorded {escape(run['generated'])} (a re-assessment that
 changed nothing is not recorded again). Profile {escape(run['profile'])},
-knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.</p>
+knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen])}
 <h2>Findings that need work, by priority</h2>

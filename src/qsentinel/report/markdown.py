@@ -78,6 +78,9 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
         f"_{freshness}_",
+        *([f"_Reviewer decisions are signed under root of trust `{root['fingerprint']}` (engagement "
+           f"{root['engagement']}): check it against the fingerprint agreed with the assessor._"]
+          if (root := run.get("reviewers_root")) else []),
     ]
 
 
