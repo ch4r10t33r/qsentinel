@@ -1,7 +1,8 @@
 # Passive sensor for clients with no network monitoring of their own.
 # Run on a host whose interface receives mirrored traffic (SPAN port, TAP, or cloud traffic mirroring).
 #
-#   CAPTURE_INTERFACE=eth1 docker compose up -d                # capture handshake metadata, expire old logs
+#   printf 'CAPTURE_INTERFACE=eth1\n' > .env                   # every compose command needs it
+#   docker compose up -d                                       # capture handshake metadata, expire old logs
 #   docker compose run --rm collector                          # later: turn the logs into evidence
 #
 # Zeek rotates its logs hourly; the expire service deletes rotated logs older than RETENTION_DAYS
@@ -11,18 +12,19 @@
 # and include /logs/zeek under scope.paths.
 services:
   sensor:
-    image: zeek/zeek:latest          # pin to a tested version for an engagement
+    image: zeek/zeek@sha256:3e411089767bdcb3c5e6c07c1326d8bbad95a7a5515c7fc345ca48373ca66366  # Zeek 9.0.2 (latest on 2026-12-06); re-pin deliberately
     network_mode: host               # must see the capture interface
     cap_add: [NET_RAW, NET_ADMIN]    # packet capture only
     working_dir: /logs
-    command: ["zeek", "-i", "${CAPTURE_INTERFACE:?set CAPTURE_INTERFACE to the mirrored interface}", "/config/qsentinel.zeek"]
+    command: ["sh", "-c", "echo \"qsentinel sensor: capturing on $$0\" && exec zeek -i \"$$0\" /config/qsentinel.zeek",
+              "${CAPTURE_INTERFACE:?set CAPTURE_INTERFACE to the mirrored interface}"]
     volumes:
       - ./qsentinel.zeek:/config/qsentinel.zeek:ro
       - zeek-logs:/logs
     restart: unless-stopped
 
   expire:
-    image: busybox:1.36
+    image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662  # re-pin deliberately
     network_mode: none               # deletes files; needs no network
     environment:
       RETENTION_DAYS: ${RETENTION_DAYS:-30}
@@ -33,7 +35,7 @@ services:
     restart: unless-stopped
 
   collector:
-    image: qsentinel:0.1.0
+    image: qsentinel:0.2.0
     profiles: [collect]              # not started by `up`; run on demand
     command: ["collect", "engagement.yaml", "-o", "out"]
     volumes:

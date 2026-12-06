@@ -11,3 +11,8 @@ uv.lock
 /intel/
 build/
 *.spec
+
+# Sensor settings and output on the host that runs it.
+/deploy/sensor/.env
+/deploy/sensor/engagement.yaml
+/deploy/sensor/out/

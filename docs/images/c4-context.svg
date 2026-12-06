@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="660" viewBox="0 0 960 660" role="img" aria-labelledby="t d">
+<title id="t">qsentinel system context (C4 level 1)</title>
+<desc id="d">Consultant and reviewer use qsentinel, which scans client systems read-only, optionally calls an LLM provider, fetches guidance feeds and exports files for client trackers.</desc>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+.bg { fill: #ffffff; }
+.title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+.n { font-size: 14px; font-weight: 600; fill: #1f2328; }
+.k { font-size: 12px; fill: #59636e; }
+.d { font-size: 12px; fill: #1f2328; }
+.l { font-size: 12px; fill: #31373d; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+.bl { font-size: 12px; font-weight: 600; fill: #bc4c00; }
+.bls { font-size: 12px; font-weight: 600; fill: #59636e; }
+.person { fill: #dbe7fb; stroke: #2f5fb3; stroke-width: 1.5; }
+.sys { fill: #e3edfb; stroke: #2f5fb3; stroke-width: 1.5; }
+.comp { fill: #f2f6fd; stroke: #2f5fb3; stroke-width: 1.2; }
+.llm { fill: #f2f6fd; stroke: #8250df; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.human { fill: #fdf1e3; stroke: #bc4c00; stroke-width: 1.5; }
+.ext { fill: #eef0f2; stroke: #6e7781; stroke-width: 1.5; }
+.node { fill: none; stroke: #6e7781; stroke-width: 1.5; }
+.trust { fill: none; stroke: #bc4c00; stroke-width: 2; stroke-dasharray: 8 5; }
+.bnd { fill: none; stroke: #6e7781; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.a { fill: none; stroke: #57606a; stroke-width: 1.5; }
+.ah { fill: #57606a; }
+@media (prefers-color-scheme: dark) {
+  .bg { fill: #0d1117; }
+  .title, .n, .d { fill: #e6edf3; }
+  .k { fill: #9198a1; }
+  .l { fill: #d1d7e0; stroke: #0d1117; }
+  .bl { fill: #f0883e; }
+  .bls { fill: #9198a1; }
+  .person { fill: #1b2b45; stroke: #6ea8fe; }
+  .sys { fill: #172338; stroke: #6ea8fe; }
+  .comp { fill: #121c2c; stroke: #6ea8fe; }
+  .llm { fill: #121c2c; stroke: #b083f0; }
+  .human { fill: #2d2013; stroke: #f0883e; }
+  .ext { fill: #21262d; stroke: #8b949e; }
+  .node { stroke: #8b949e; }
+  .trust { stroke: #f0883e; }
+  .bnd { stroke: #8b949e; }
+  .a { stroke: #9198a1; }
+  .ah { fill: #9198a1; }
+}
+</style>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker><marker id="ahs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" orient="auto" markerUnits="userSpaceOnUse"><path d="M10,0 L0,5 L10,10 z" class="ah"/></marker></defs>
+<rect x="0" y="0" width="960" height="660" class="bg"/>
+<text x="40" y="32" class="title" text-anchor="start">System context: qsentinel</text>
+<rect x="150" y="70" width="240" height="92" rx="18" class="person"/>
+<circle cx="270.0" cy="70" r="13" class="person"/>
+<text x="270.0" y="100" class="n" text-anchor="middle">Consultant / operator</text>
+<text x="270.0" y="117" class="k" text-anchor="middle">[Person]</text>
+<text x="270.0" y="137" class="d" text-anchor="middle">Writes the manifest, runs scans</text>
+<text x="270.0" y="153" class="d" text-anchor="middle">and assessments</text>
+<rect x="570" y="70" width="240" height="92" rx="18" class="person"/>
+<circle cx="690.0" cy="70" r="13" class="person"/>
+<text x="690.0" y="100" class="n" text-anchor="middle">Reviewer</text>
+<text x="690.0" y="117" class="k" text-anchor="middle">[Person]</text>
+<text x="690.0" y="137" class="d" text-anchor="middle">Rules on findings, rates the</text>
+<text x="690.0" y="153" class="d" text-anchor="middle">rubric, signs off the report</text>
+<rect x="40" y="250" width="880" height="92" rx="6" class="sys"/>
+<text x="480.0" y="272" class="n" text-anchor="middle">qsentinel</text>
+<text x="480.0" y="289" class="k" text-anchor="middle">[Software system]</text>
+<text x="480.0" y="309" class="d" text-anchor="middle">Inventories an organisation's cryptography and produces a post-quantum readiness assessment:</text>
+<text x="480.0" y="325" class="d" text-anchor="middle">report, CycloneDX CBOM, migration backlog and dashboard. Works fully without an LLM.</text>
+<polyline points="270,162 270,248" class="a" marker-end="url(#ah)"/>
+<text x="280" y="210" class="l" text-anchor="start">Manifest, CLI commands</text>
+<polyline points="690,162 690,248" class="a" marker-end="url(#ah)"/>
+<text x="700" y="210" class="l" text-anchor="start">Rulings, ratings, sign-off</text>
+<rect x="40" y="470" width="200" height="100" rx="6" class="ext"/>
+<text x="140.0" y="492" class="n" text-anchor="middle">Client systems</text>
+<text x="140.0" y="509" class="k" text-anchor="middle">[External system]</text>
+<text x="140.0" y="529" class="d" text-anchor="middle">Repositories, TLS and SSH</text>
+<text x="140.0" y="545" class="d" text-anchor="middle">endpoints, logs, KMS exports</text>
+<polyline points="90,342 90,468" class="a" marker-end="url(#ah)"/>
+<text x="100" y="372" class="l" text-anchor="start">Read-only scans:</text>
+<text x="100" y="387" class="l" text-anchor="start">files, handshakes,</text>
+<text x="100" y="402" class="l" text-anchor="start">log exports</text>
+<rect x="267" y="470" width="200" height="100" rx="6" class="ext"/>
+<text x="367.0" y="492" class="n" text-anchor="middle">LLM provider</text>
+<text x="367.0" y="509" class="k" text-anchor="middle">[External system, optional]</text>
+<text x="367.0" y="529" class="d" text-anchor="middle">Claude on Anthropic API,</text>
+<text x="367.0" y="545" class="d" text-anchor="middle">Bedrock or Vertex; off by default</text>
+<polyline points="317,342 317,468" class="a" marker-end="url(#ah)"/>
+<text x="327" y="372" class="l" text-anchor="start">HTTPS, opt-in:</text>
+<text x="327" y="387" class="l" text-anchor="start">source code,</text>
+<text x="327" y="402" class="l" text-anchor="start">client documents,</text>
+<text x="327" y="417" class="l" text-anchor="start">finding metadata,</text>
+<text x="327" y="432" class="l" text-anchor="start">feed text</text>
+<rect x="493" y="470" width="200" height="100" rx="6" class="ext"/>
+<text x="593.0" y="492" class="n" text-anchor="middle">Guidance feeds</text>
+<text x="593.0" y="509" class="k" text-anchor="middle">[External system]</text>
+<text x="593.0" y="529" class="d" text-anchor="middle">NCSC, NIST, NSA, IETF/IRTF</text>
+<text x="593.0" y="545" class="d" text-anchor="middle">and research publishers</text>
+<polyline points="543,342 543,468" class="a" marker-end="url(#ah)"/>
+<text x="553" y="372" class="l" text-anchor="start">Fetches guidance:</text>
+<text x="553" y="387" class="l" text-anchor="start">RSS or HTML</text>
+<text x="553" y="402" class="l" text-anchor="start">over HTTPS</text>
+<rect x="720" y="470" width="200" height="100" rx="6" class="ext"/>
+<text x="820.0" y="492" class="n" text-anchor="middle">Client trackers, GRC</text>
+<text x="820.0" y="509" class="k" text-anchor="middle">[External system]</text>
+<text x="820.0" y="529" class="d" text-anchor="middle">Jira, Azure DevOps, CMDB</text>
+<text x="820.0" y="545" class="d" text-anchor="middle">and GRC tools</text>
+<polyline points="770,342 770,468" class="a" marker-end="url(#ah)"/>
+<text x="780" y="372" class="l" text-anchor="start">Files to import:</text>
+<text x="780" y="387" class="l" text-anchor="start">CBOM, backlog</text>
+<text x="780" y="402" class="l" text-anchor="start">CSV or ADO</text>
+<text x="40" y="630" class="n" text-anchor="start">Key</text>
+<rect x="84" y="617" width="30" height="16" rx="8" class="person"/>
+<text x="122" y="630" class="d" text-anchor="start">Person</text>
+<rect x="183" y="617" width="30" height="16" rx="3" class="sys"/>
+<text x="221" y="630" class="d" text-anchor="start">qsentinel</text>
+<rect x="302" y="617" width="30" height="16" rx="3" class="ext"/>
+<text x="340" y="630" class="d" text-anchor="start">External system</text>
+<polyline points="461,626 491,626" class="a" marker-end="url(#ah)"/>
+<text x="499" y="630" class="d" text-anchor="start">Uses / sends</text>
+</svg>
