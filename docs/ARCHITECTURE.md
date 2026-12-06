@@ -21,9 +21,9 @@ Guidance feeds keep the knowledge base current.
 | File | Holds |
 |---|---|
 | `manifest.yaml` | Scope, systems, owners, criticality |
-| `observations.jsonl` | Per finding: algorithm, key size, file and line or host and port, the rule that matched. Declared package names and versions, and Socket alerts. Never key material. The only source text is the reason on a `describes-crypto` marker, up to 160 characters |
+| `observations.jsonl` | Per finding: algorithm, key size, file and line or host and port, the rule that matched and the text it matched (at most 40 characters, the API or algorithm name the pattern looks for). Declared package names and versions, and Socket alerts. Never key material. The only other source text is the reason on a `describes-crypto` marker, up to 160 characters. A `code_analyst` finding's purpose is withheld if it copies the file |
 | `coverage.json` | What each collector ran on, its limitations, and the marked and comment-only matches |
-| `agent_log.jsonl` | Only when `code_analyst` ran: every model call, including its raw output, which quotes source lines. Issue [#54](https://github.com/ch4r10t33r/qsentinel/issues/54) tracks removing them |
+| `agent_log.jsonl` | Only when an agent ran in the collect directory, redacted: per model call the agent, model, time, hashes and lengths of the prompt and reply, the file asked about, and per claim the line, algorithm, usage, key size and verdict. The model's words stay in the full log in the collect directory. `bundle.include_agent_transcripts: true` in the manifest ships the full log instead; the signed index records which, and the report's coverage table says so |
 
 With the LLM enabled, data also goes to the model provider; see [LLM use](../README.md#llm-use).
 
@@ -54,8 +54,11 @@ Numbers are stable, because code and tests cite them.
    Out-of-scope targets are reported as not scanned.
 4. **Collectors are plugins behind a one-method contract.** `collect(target, options)` returns observations
    and limitations. Third parties register through the `qsentinel.collectors` entry-point group.
-5. **Observations are metadata only.** No key material, and no source text beyond marker reasons. This is
-   tested. The collect-side agent log is the current exception (#54).
+5. **Only metadata leaves the client network.** No key material, and no source text beyond marker reasons and
+   the short text a rule matched. The model's replies to `code_analyst` quote source, so the bundle carries the
+   agent log redacted to hashes and references, and the full log stays where it was written. Shipping it whole
+   takes an explicit manifest setting, which the report shows. A test scans every file of a bundle made with a
+   model that quotes everything it can, for every line of the scanned repository.
 6. **Every collector reports its limitations, and the report prints them.** A score without a coverage
    statement invites false assurance. Failed, skipped and unread targets are listed, never hidden.
 7. **Classification and scoring are deterministic; an LLM never sets a risk level.** A board or a regulator
@@ -157,6 +160,8 @@ Numbers are stable, because code and tests cite them.
   The intake warns about a non-ML-DSA certificate whether or not `--allow-classical-tls` is set; the flag adds
   its own warning, and the group of each delivery is then not logged.
 - The intake has no per-address rate limit, and `inbox/` is never pruned.
+- The redacted agent log has no token counts: the model port returns text only. A `code_analyst` purpose is
+  withheld when it shares 12 characters in a row with the file, which also catches some ordinary phrases.
 - Replay protection trusts the collector's clock, within 10 minutes. A crash between the final renames could
   mix two deliveries.
 - Outbound TLS from `collect --ship`, the feeds and model APIs uses OpenSSL's default groups (X25519MLKEM768

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1170" height="1110" viewBox="0 0 1170 1110" role="img" aria-labelledby="t d">
 <title id="t">qsentinel containers (C4 level 2)</title>
-<desc id="d">Inside the client network the collector and optional Zeek sensor produce evidence: metadata, plus the code_analyst agent log, which quotes source lines, when it runs. A signed bundle crosses the trust boundary to the intake server or is carried out by hand. The assessment CLI classifies and scores it against the knowledge base and writes reports.</desc>
+<desc id="d">Inside the client network the collector and optional Zeek sensor produce evidence: metadata only; the agent log travels redacted to hashes and references unless the manifest opts in. A signed bundle crosses the trust boundary to the intake server or is carried out by hand. The assessment CLI classifies and scores it against the knowledge base and writes reports.</desc>
 <style>
 text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
 .bg { fill: #ffffff; }
@@ -80,8 +80,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <text x="210" y="340" class="l" text-anchor="start">Bundle file carried out, then unpack</text>
 <text x="590" y="368" class="l" text-anchor="start">The bundle holds metadata: algorithm, location,</text>
 <text x="590" y="383" class="l" text-anchor="start">rule, package names and versions, never keys.</text>
-<text x="590" y="398" class="l" text-anchor="start">If code_analyst ran, its agent_log.jsonl quotes</text>
-<text x="590" y="413" class="l" text-anchor="start">source lines (issue #54).</text>
+<text x="590" y="398" class="l" text-anchor="start">The agent log travels redacted: hashes, files</text>
+<text x="590" y="413" class="l" text-anchor="start">and lines, not the model's words.</text>
 <polyline points="260,110 260,84 1140,84 1140,1000 662,1000" class="a" marker-end="url(#ah)"/>
 <text x="700" y="972" class="l" text-anchor="start">Source files (code_analyst</text>
 <text x="700" y="987" class="l" text-anchor="start">in collect), opt-in</text>
