@@ -141,7 +141,8 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
     A source file referenced from an import line contributes the lines that give a value to a name
     this file uses (constants, settings) and the functions this file calls whose bodies touch
     cryptography (wrappers); a configuration file named in the code contributes its opening lines.
-    Certificates and keys are never sent.
+    Certificates and keys are never sent, and every quoted value is withheld unless it only names an
+    algorithm (see ``mask_literals``).
     """
     imported = set(re.findall(r"\w+", " ".join(IMPORT.findall(text))))
     used = set(re.findall(r"\w+", text))
@@ -153,7 +154,7 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
         if not (other.name in text if config else other.stem in imported):
             continue
         try:
-            lines = readable(other, other.read_text(encoding="utf-8", errors="ignore"))[0].splitlines()
+            lines = mask_literals(readable(other, other.read_text(encoding="utf-8", errors="ignore"))[0]).splitlines()
         except NotRead:
             continue
         if config:
@@ -193,6 +194,50 @@ def _wrappers(lines: list[str], used: set[str]) -> set[int]:
         if HINT.search("\n".join(lines[k] for k in [i, *body])):
             picked |= {k + 1 for k in [i, *body]}
     return picked
+
+
+# A quoted literal in any language read: a Rust raw string, a triple-quoted string, a backtick string (JS template,
+# Go raw), then a double- or single-quoted one, each with an optional Python prefix (r, b, f, u). Multi-line forms
+# match across lines. The "b" groups hold what is between the quotes.
+_PREFIX = r"(?:(?<!\w)[rRbBuUfF]{1,3})?"
+LITERAL = re.compile(
+    r'(?<!\w)r(?P<hashes>#+)"(?P<b1>[\s\S]*?)"(?P=hashes)'
+    + "|" + _PREFIX + r"(?P<q3>\"\"\"|''')(?P<b2>[\s\S]*?)(?P=q3)"
+    + r"|`(?P<b3>[^`]*)`"
+    + "|" + _PREFIX + r'"(?P<b4>(?:\\.|[^"\\\n])*)"'
+    + "|" + _PREFIX + r"'(?P<b5>(?:\\.|[^'\\\n])*)'"
+)
+# Algorithm identifiers that are not knowledge-base names but can name nothing else: JOSE algorithm names, and a
+# cipher the knowledge base knows followed by modes from a closed list (aes-128-cbc).
+JOSE = re.compile(r"(?:HS|RS|PS|ES)(?:256|384|512)|ES256K|EdDSA")
+_NAME = re.compile(r"[A-Za-z0-9][\w.+/-]{0,39}")
+MODES = {"cbc", "gcm", "ctr", "ecb", "cfb", "ofb", "ccm", "xts", "wrap", "siv", "ocb", "poly1305"}
+
+
+def _algorithm_name(value: str) -> bool:
+    """Whether a quoted value only names an algorithm, and so may travel as context."""
+    if not _NAME.fullmatch(value):  # the knowledge base's lookup ignores spaces and punctuation; this does not
+        return False
+    if JOSE.fullmatch(value) or known_name(value):
+        return True
+    parts = value.split("-")
+    return any(known_name("-".join(parts[:n])) is not None and all(p.lower() in MODES for p in parts[n:])
+               for n in range(1, len(parts)))
+
+
+def mask_literals(text: str) -> str:
+    """``text`` with every quoted literal replaced by ``<withheld>``, unless it only names an algorithm.
+
+    Context goes to the model provider, and a wrapper's body or a settings file holds keys, passwords and
+    connection strings in literals whatever the variable is called. Line breaks inside a literal are kept, so
+    line numbers do not move.
+    """
+    def replace(m: re.Match[str]) -> str:
+        body = next(b for b in m.group("b1", "b2", "b3", "b4", "b5") if b is not None)
+        if "\n" not in body and _algorithm_name(body):
+            return m.group(0)
+        return "<withheld>" + "\n" * m.group(0).count("\n")
+    return LITERAL.sub(replace, text)
 
 
 def _withhold(line: str) -> str:
