@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 
 from ..agents import parse_json_list
-from ..knowledge import UNRECOGNISED, known_name
+from ..knowledge import UNRECOGNISED, known_name, load_kb
 from ..models import FixRoute, Observation, Usage
 from . import Collector, register
 from .source_code import CERTIFICATES, CONFIG, NotRead, iter_source_files, readable
@@ -141,8 +142,8 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
     A source file referenced from an import line contributes the lines that give a value to a name
     this file uses (constants, settings) and the functions this file calls whose bodies touch
     cryptography (wrappers); a configuration file named in the code contributes its opening lines.
-    Certificates and keys are never sent, and every quoted value is withheld unless it only names an
-    algorithm (see ``mask_literals``).
+    Certificates and keys are never sent. Every line goes through ``sanitise``: strings, numbers, comments and
+    configuration values are withheld unless they name an algorithm or a key size.
     """
     imported = set(re.findall(r"\w+", " ".join(IMPORT.findall(text))))
     used = set(re.findall(r"\w+", text))
@@ -154,7 +155,7 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
         if not (other.name in text if config else other.stem in imported):
             continue
         try:
-            lines = mask_literals(readable(other, other.read_text(encoding="utf-8", errors="ignore"))[0]).splitlines()
+            lines = sanitise(readable(other, other.read_text(encoding="utf-8", errors="ignore"))[0], other.suffix, config)
         except NotRead:
             continue
         if config:
@@ -165,7 +166,8 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
             picked = [(n, lines[n - 1]) for n in sorted(chosen | _wrappers(lines, used))]
         if not picked:
             continue
-        block = f"--- {other.relative_to(root).as_posix()}\n" + "\n".join(f"{n}: {_withhold(line)}" for n, line in picked)
+        block = f"--- {other.relative_to(root).as_posix()}\n" + "\n".join(
+            f"{n}: {_withhold(line)}" for n, line in picked if line.strip())
         parts.append(block[:budget])
         budget -= len(parts[-1])
     return "\n".join(parts)
@@ -196,48 +198,179 @@ def _wrappers(lines: list[str], used: set[str]) -> set[int]:
     return picked
 
 
-# A quoted literal in any language read: a Rust raw string, a triple-quoted string, a backtick string (JS template,
-# Go raw), then a double- or single-quoted one, each with an optional Python prefix (r, b, f, u). Multi-line forms
-# match across lines. The "b" groups hold what is between the quotes.
-_PREFIX = r"(?:(?<!\w)[rRbBuUfF]{1,3})?"
-LITERAL = re.compile(
-    r'(?<!\w)r(?P<hashes>#+)"(?P<b1>[\s\S]*?)"(?P=hashes)'
-    + "|" + _PREFIX + r"(?P<q3>\"\"\"|''')(?P<b2>[\s\S]*?)(?P=q3)"
-    + r"|`(?P<b3>[^`]*)`"
-    + "|" + _PREFIX + r'"(?P<b4>(?:\\.|[^"\\\n])*)"'
-    + "|" + _PREFIX + r"'(?P<b5>(?:\\.|[^'\\\n])*)'"
-)
+# Context lines are sanitised by allow-list: the model sees code structure, names, algorithm identifiers and key
+# sizes, and nothing that could be a secret. Strings, numbers, comments, heredoc and YAML block bodies, XML element
+# text and configuration values are withheld unless they only name an algorithm (or, for a number, a key size).
+WITHHELD = "<withheld>"
+HASH_COMMENTS = {".py", ".pyx", ".pxd", ".pxi", ".ipynb", ".rb", ".sh", ".bash", ".zsh", ".pl", ".ex", ".exs", ".ps1",
+                 ".php", ".yaml", ".yml", ".toml", ".conf", ".cnf", ".cfg", ".ini", ".tf", ".tfvars", ".hcl",
+                 ".properties", ""}
+SLASHLESS = HASH_COMMENTS - {".php", ".tf", ".tfvars", ".hcl"} | {".xml", ".plist", ".lua", ".erl"}
+HEREDOCS = {".sh", ".bash", ".zsh", ".rb", ".php", ".pl", ".tf", ".tfvars", ".hcl", ""}
+HEREDOC = re.compile(r"<<<?[-~]?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+XML = {".xml", ".plist"}
+SPACE_SEPARATED = {".conf", ".cnf", ".cfg", ""}  # sshd_config, nginx: "Ciphers aes256-ctr"
+SHELL = {".sh", ".bash", ".zsh", ""}  # values are unquoted words (PASSWORD=Hunter2), so read like configuration
 # Algorithm identifiers that are not knowledge-base names but can name nothing else: JOSE algorithm names, and a
 # cipher the knowledge base knows followed by modes from a closed list (aes-128-cbc).
-JOSE = re.compile(r"(?:HS|RS|PS|ES)(?:256|384|512)|ES256K|EdDSA")
-_NAME = re.compile(r"[A-Za-z0-9][\w.+/-]{0,39}")
+JOSE = {"hs256", "hs384", "hs512", "rs256", "rs384", "rs512", "ps256", "ps384", "ps512", "es256", "es384", "es512",
+        "es256k", "eddsa"}
 MODES = {"cbc", "gcm", "ctr", "ecb", "cfb", "ofb", "ccm", "xts", "wrap", "siv", "ocb", "poly1305"}
+CLOSED = {"true", "false", "yes", "no", "on", "off", "null", "none", "nil"}
+# A key size is a decimal integer up to this, given to a name that says it is a size: key_size=2048, RSA_BITS = 4096.
+MAX_SIZE = 16384
+SIZE_NAME = re.compile(r"size|bits|length", re.IGNORECASE)
+NUMBER = re.compile(r"(?<![\w.$])(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)"
+                    r"[uUlLfFnmM]*(?![\w.])")
+NAMED = re.compile(r"([A-Za-z_]\w*)[\"']?\s*(?::=|=>|[:=]|\s)\s*$")
+RUN = re.compile(rf"{WITHHELD}(?:\s*,\s*{WITHHELD})+")
+
+
+@cache
+def _names() -> frozenset[str]:
+    """Every knowledge-base name and alias, in lower case, as written and without its hyphens (SHA-256, sha256)."""
+    forms = set()
+    for algorithm in load_kb().algorithms:
+        for name in [algorithm.name, *algorithm.aliases]:
+            low = name.lower()
+            forms |= {low, low.replace("-", ""), low.replace("-", "_")}
+    return frozenset(forms)
 
 
 def _algorithm_name(value: str) -> bool:
-    """Whether a quoted value only names an algorithm, and so may travel as context."""
-    if not _NAME.fullmatch(value):  # the knowledge base's lookup ignores spaces and punctuation; this does not
-        return False
-    if JOSE.fullmatch(value) or known_name(value):
+    """Whether ``value`` is exactly an algorithm identifier (case aside): a knowledge-base name or alias, a JOSE
+    name, or a cipher with modes from the closed list. Nothing may be added, so it cannot carry other data."""
+    low = value.lower()
+    if low in _names() or low in JOSE:
         return True
-    parts = value.split("-")
-    return any(known_name("-".join(parts[:n])) is not None and all(p.lower() in MODES for p in parts[n:])
-               for n in range(1, len(parts)))
+    parts = low.split("-")
+    return any("-".join(parts[:n]) in _names() and all(p in MODES for p in parts[n:]) for n in range(1, len(parts)))
 
 
-def mask_literals(text: str) -> str:
-    """``text`` with every quoted literal replaced by ``<withheld>``, unless it only names an algorithm.
+def _lexer(suffix: str) -> re.Pattern[str]:
+    """Comments and literals for one language, leftmost first, so a quote in a comment or a comment marker in a
+    string is read as what it is. An unterminated literal runs to the end of its line (or, for multi-line forms,
+    of the text): withholding too much is the safe way to lose sync."""
+    alternatives = []
+    if suffix in XML:
+        alternatives += [r"<!--[\s\S]*?(?:-->|\Z)", r"<!\[CDATA\[[\s\S]*?(?:\]\]>|\Z)"]
+    if suffix not in SLASHLESS:
+        alternatives += [r"/\*[\s\S]*?(?:\*/|\Z)", r"//[^\n]*"]
+    if suffix in HASH_COMMENTS:
+        alternatives.append(r"(?<![^\s;(])#[^\n]*")
+    if suffix in {".ini", ".cfg", ".conf", ".cnf"}:
+        alternatives.append(r"(?m:^[ \t]*;[^\n]*)")
+    if suffix == ".lua":
+        alternatives.append(r"--[^\n]*")
+    if suffix == ".erl":
+        alternatives.append(r"%[^\n]*")
+    if suffix == ".rs":  # raw strings have no escapes: r"C:\dir\" ends at its quote
+        alternatives += [r"(?<!\w)b?r(?P<hashes>#*)\"[\s\S]*?(?:\"(?P=hashes)|\Z)", r"'(?:\\.|[^'\\\n])'"]
+    if suffix == ".cs":  # verbatim strings double a quote to escape it and have no backslash escapes
+        alternatives.append(r"(?:\$@|@\$?)\"(?:[^\"]|\"\")*(?:\"|\Z)")
+    prefix = r"(?:(?<!\w)[rRbBuUfF]{1,3})?"
+    alternatives += [prefix + r"(?P<q3>\"\"\"|''')[\s\S]*?(?:(?P=q3)|\Z)", r"`(?:\\[\s\S]|[^`\\])*(?:`|\Z)",
+                     prefix + r"\"(?:\\[\s\S]|[^\"\\\n])*(?:\"|$)"]
+    if suffix != ".rs":
+        alternatives.append(prefix + r"'(?:\\[\s\S]|[^'\\\n])*(?:'|$)")
+    alternatives.append(f"(?P<number>{NUMBER.pattern})")  # last, so a digit inside a literal stays in it
+    return re.compile("|".join(alternatives), re.MULTILINE)
 
-    Context goes to the model provider, and a wrapper's body or a settings file holds keys, passwords and
-    connection strings in literals whatever the variable is called. Line breaks inside a literal are kept, so
-    line numbers do not move.
-    """
-    def replace(m: re.Match[str]) -> str:
-        body = next(b for b in m.group("b1", "b2", "b3", "b4", "b5") if b is not None)
-        if "\n" not in body and _algorithm_name(body):
-            return m.group(0)
-        return "<withheld>" + "\n" * m.group(0).count("\n")
-    return LITERAL.sub(replace, text)
+
+def _drop_heredocs(lines: list[str]) -> list[str]:
+    out, end = [], None
+    for line in lines:
+        if end is not None:
+            out.append("")
+            end = None if line.strip() == end else end
+            continue
+        out.append(line)
+        if m := HEREDOC.search(line):
+            end = m.group(2)
+    return out
+
+
+def _number(m: re.Match[str]) -> str:
+    named = NAMED.search(m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()])
+    keep = (m.group(0).isdigit() and 0 < int(m.group(0)) <= MAX_SIZE and named is not None
+            and SIZE_NAME.search(named.group(1)) is not None)
+    return m.group(0) if keep else WITHHELD
+
+
+def _value_token(token: str, key: str) -> str:
+    core = token.strip("\"'[](){}<>|,;")
+    if not core or core == WITHHELD.strip("<>") or token.strip() == WITHHELD or core.lower() in CLOSED \
+            or _algorithm_name(core) or (core.isdigit() and 0 < int(core) <= MAX_SIZE and SIZE_NAME.search(key)):
+        return token
+    return WITHHELD
+
+
+def _config_lines(lines: list[str], suffix: str) -> list[str]:
+    """Configuration: a key stays, its value is withheld unless every part of it names an algorithm, is a closed
+    word (true, off) or a key size; XML element text and YAML block-scalar bodies likewise."""
+    sep = r"\s*[:=]\s*|\s+" if suffix in SPACE_SEPARATED else r"\s*[:=]\s*"
+    entry = re.compile(rf"^(\s*(?:-\s+|export\s+)?)(?:([\"']?[A-Za-z_][\w.\-\[\]/@]*[\"']?)({sep}))?(.*)$")
+    out, block, continued = [], None, False
+    for line in lines:
+        indent = len(line) - len(line.lstrip())
+        if continued:  # the rest of a value whose line ended in a backslash
+            continued = line.endswith("\\")
+            out.append(" " * indent + WITHHELD if line.strip() else line)
+            continue
+        continued = line.endswith("\\")
+        if block is not None:
+            if not line.strip():
+                out.append(line)
+                continue
+            if indent > block:
+                out.append(" " * indent + WITHHELD)
+                continue
+            block = None
+        if suffix in XML:
+            out.append("".join(part if part.startswith("<") or not part.strip()
+                               else part[:len(part) - len(part.lstrip())] + (part.strip() if _algorithm_name(part.strip())
+                                                                              else WITHHELD)
+                               for part in re.split(r"(<[^>]*>)", line)))
+            continue
+        m = entry.match(line)
+        assert m is not None  # every part is optional
+        lead, key, separator, value = m.group(1), m.group(2) or "", m.group(3) or "", m.group(4)
+        if re.fullmatch(r"[|>][-+0-9]*\s*", value):
+            block = indent
+            out.append(line)
+            continue
+        out.append(lead + key + separator + "".join(
+            part if re.fullmatch(r"[\s,;]*", part) else _value_token(part, key) for part in re.split(r"([\s,;]+)", value)))
+    return out
+
+
+def sanitise(text: str, suffix: str, config: bool) -> list[str]:
+    """``text`` as context lines, one per line of the file so line numbers hold, with everything that could be a
+    secret withheld (see the comment above ``WITHHELD``). A line that was only a comment comes back empty."""
+    suffix = suffix.lower()
+    config = config or suffix in SHELL
+    lines = text.split("\n")
+    if suffix in HEREDOCS:
+        lines = _drop_heredocs(lines)
+
+    def literal(m: re.Match[str]) -> str:
+        found = m.group(0)
+        if m.group("number") is not None:  # configuration values are judged whole, by ``_config_lines``
+            return found if config else _number(m)
+        if config and re.fullmatch(r"([\"'])[A-Za-z_][\w.\-]{0,63}\1", found) and m.string[m.end():].lstrip(" \t")[:1] == ":":
+            return found  # a mapping key in JSON or YAML: a name, not a value
+        breaks = "\n" * found.count("\n")
+        if found.startswith(("#", "//", "/*", "<!--", "--", "%")) or found.lstrip().startswith(";"):
+            return breaks  # a comment
+        body = re.sub(r"^(?:\$@|@\$?|b?r#*|[rRbBuUfF]{0,3})(\"\"\"|'''|[\"'`])", "", found)
+        body = re.sub(r"(\"\"\"|'''|[\"'`])#*$", "", body)
+        return found if _algorithm_name(body) else WITHHELD + breaks
+
+    masked = _lexer(suffix).sub(literal, "\n".join(lines))
+    lines = masked.split("\n")
+    if config:
+        lines = _config_lines(lines, suffix)
+    return [RUN.sub(WITHHELD, line) for line in lines]
 
 
 def _withhold(line: str) -> str:

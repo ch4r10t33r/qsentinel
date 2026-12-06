@@ -202,7 +202,9 @@ Numbers are stable, because code and tests cite them.
   every string form (JSX text, for one).
 - Non-production code is recognised by path and dev-dependency flags only. `code_analyst` sees only
   same-repository definitions: constants it uses and wrapper functions it calls (Python, JavaScript/TypeScript,
-  Go, Rust; Java and C# methods are not recognised), one import away, within a budget.
+  Go, Rust; Java and C# methods are not recognised), one import away, within a budget. Its values pass an
+  allow-list (exact algorithm names, named key sizes up to 16,384), so a name it does not know, such as
+  `RSA_4096`, an unnamed size, or a shell command's words, reach the model as `<withheld>`.
 - Dependencies are matched by name and version, with no call graph. Of 52 libraries in the knowledge base,
   27 were researched and have no post-quantum version, and 4 are not yet researched. npm, pnpm and Yarn monorepos are not split per workspace.
 - The TLS probe tries only the groups it knows. The SSH collector lists what the server offers, not what each
