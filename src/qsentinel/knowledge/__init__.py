@@ -62,9 +62,11 @@ class Algorithm(BaseModel):
 class KnowledgeBase:
     def __init__(
         self, version: str, algorithms: list[Algorithm], as_of: str = "", nsa_basis: str = "",
-        containment: list[str] | None = None,
+        containment: list[str] | None = None, released: list[str] | None = None,
     ):
         self.version = version
+        # Knowledge-base proposals (intel/proposals.py) folded into this release: an intel pack's overlay skips them.
+        self.released = released or []
         self.as_of = as_of  # date the classifications were last checked against published guidance
         self.nsa_basis = nsa_basis
         self.containment = containment or []
@@ -237,11 +239,18 @@ def known_name(raw: object) -> str | None:
     return algo.name if algo else None
 
 
-def load_kb() -> KnowledgeBase:
-    data = yaml.safe_load(resources.files(__package__).joinpath("algorithms.yaml").read_text(encoding="utf-8"))
+def kb_text() -> str:
+    """The packaged ``algorithms.yaml``, as text."""
+    return resources.files(__package__).joinpath("algorithms.yaml").read_text(encoding="utf-8")
+
+
+def load_kb(text: str | None = None) -> KnowledgeBase:
+    """The packaged knowledge base, or the one in ``text`` (an ``algorithms.yaml``, such as a release candidate)."""
+    data = yaml.safe_load(kb_text() if text is None else text)
     return KnowledgeBase(
         data["version"], [Algorithm(**a) for a in data["algorithms"]], as_of=data.get("as_of", ""),
         nsa_basis=data.get("nsa_basis", ""), containment=data.get("containment", []),
+        released=data.get("released_proposals", []),
     )
 
 

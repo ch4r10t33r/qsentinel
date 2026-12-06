@@ -93,7 +93,9 @@ Numbers are stable, because code and tests cite them.
       `vertex`, because some clients will not let source code leave their estate.
 11. **Guidance intelligence is central and reaches the knowledge base only through review.** Feed text is
     untrusted and the knowledge base moves every client's scores. So `intel sync` builds a pack, the analyst
-    agent drafts proposals, and only accepted changes apply, as a marked overlay.
+    agent drafts proposals, and only accepted changes apply, as a marked overlay. Proposals are decided in the
+    same review flow as findings (`review --intel`, `decide --intel`), and `intel release` folds accepted ones
+    into a new versioned knowledge base that records which proposals it includes.
 12. **Output is a CycloneDX 1.6 CBOM.** A standard format removes lock-in and feeds CMDB and GRC tools.
     A file:line location is made absolute against its target: a folder, or a file target's folder (a Socket
     export names lockfiles beside it). Whether a path target is a file is recorded in coverage when it is

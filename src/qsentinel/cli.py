@@ -82,6 +82,7 @@ def main() -> None:
 
     p = sub.add_parser("review", help="list proposed targets and findings waiting for a person")
     p.add_argument("out", type=Path)
+    p.add_argument("--intel", type=Path, help="also list the knowledge-base proposals open in this intel pack")
     p = sub.add_parser("decide", help="approve or reject a proposed target or a finding, or accept a finding's risk")
     p.add_argument("out", type=Path)
     p.add_argument("id")
@@ -89,6 +90,8 @@ def main() -> None:
                    help="accept: the finding is real but its risk is accepted; it stays listed, apart from open work")
     p.add_argument("--by", required=True, help="who is deciding")
     p.add_argument("--reason", default="", help="why; required for accept")
+    p.add_argument("--intel", type=Path,
+                   help="intel pack holding the knowledge-base proposal to decide (approve or accept takes the change)")
     p = sub.add_parser("rate", help="record a reviewer's level (0-4) for a rubric dimension")
     p.add_argument("out", type=Path)
     p.add_argument("dimension")
@@ -149,6 +152,12 @@ def main() -> None:
     p.add_argument("verdict", choices=["accept", "reject"])
     p.add_argument("--by", required=True, help="who is deciding")
     p.add_argument("--reason", default="")
+    p = intel_sub.add_parser("release", help="fold the pack's accepted changes into a new versioned knowledge base")
+    p.add_argument("out", type=Path, help="intel pack directory")
+    p.add_argument("--version", required=True, dest="kb_version", help="the new knowledge-base version, e.g. 2026.12.7")
+    p.add_argument("--by", required=True, help="who is making the release")
+    p.add_argument("-o", "--dest", type=Path, required=True,
+                   help="directory to write algorithms.yaml and kb_release.json into")
 
     args = parser.parse_args()
     try:
@@ -176,6 +185,14 @@ def _dispatch(args) -> None:
               + ("; added to the pack's knowledge-base overlay, used by `assess --intel`" if decision["applied"]
                  else "; no change applied" + (" (apply it by hand)" if decision["accepted"] else "")))
 
+    elif args.command == "intel" and args.intel_command == "release":
+        notes = proposals.release(args.out, args.kb_version, args.dest, args.by)
+        print(f"knowledge base {notes['version']} (from {notes['base_version']}) with {len(notes['changes'])} accepted "
+              f"change(s): {args.dest / 'algorithms.yaml'}, notes in {args.dest / proposals.RELEASE_NOTES}")
+        if notes["pending_not_included"]:
+            print(f"{notes['pending_not_included']} proposal(s) still pending are not included")
+        print("install it by replacing src/qsentinel/knowledge/algorithms.yaml in a reviewed change")
+
     elif args.command == "intel":
         for source, status in intel.sync(args.out).items():
             print(f"{source}: {status}")
@@ -202,9 +219,21 @@ def _dispatch(args) -> None:
         for a in findings:
             print(f"  {a['id']}  {a['system']} / {a['algorithm']} ({a['usage']}) at {a['locations'][0]}"
                   f"\n      found by {', '.join(a['discovery_methods'])}. {a['review_note']}")
+        if args.intel:
+            kb_pending = [p for p in proposals.load(args.intel) if p["status"] == "pending"]
+            print(f"Knowledge-base proposals awaiting a decision: {len(kb_pending)}")
+            for p in kb_pending:
+                how = "applied on acceptance" if p.get("change") is not None else "apply by hand once accepted"
+                print(f"  {p['id']}  {p['change_type']}: {p['detail']} ({how})\n      {p['item_url']}")
         unrated = review.unrated(args.out)
         print(f"Rubric dimensions not yet rated: {', '.join(unrated) or 'none'}")
         print(f"Coverage areas not examined: {', '.join(review.uncovered(args.out)) or 'none'}")
+
+    elif args.command == "decide" and args.intel and proposals.find(args.intel, args.id):
+        decision = proposals.decide(args.intel, args.id, args.verdict != "reject", args.by, args.reason)
+        print(f"recorded: knowledge-base proposal {decision['id']} {'accepted' if decision['accepted'] else 'rejected'} "
+              f"by {decision['by']}" + ("; added to the pack's overlay: re-run `assess --intel` to apply"
+                                        if decision["applied"] else "; no change applied"))
 
     elif args.command == "decide":
         if args.verdict == "accept":
