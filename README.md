@@ -633,7 +633,7 @@ and the collectors (the image has it).
 | Command | What it does |
 |---|---|
 | `review <dir>` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas |
-| `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding |
+| `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding. A finding rejected as a false positive is rejected for the files it is seen in now: if it later appears in another file, the rejection lapses and the finding waits for a new ruling, so a new real use is never dismissed unseen. A rejection recorded before this (with no files) still covers every place, and its note says so; reject again to scope it |
 | `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |

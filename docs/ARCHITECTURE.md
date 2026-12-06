@@ -134,7 +134,9 @@ Numbers are stable, because code and tests cite them.
     - **13m. An accepted risk is a third ruling, neither a fix nor a false positive.** `decide ... accept`
       needs a person and a reason; no agent may propose it. A tolerated risk must stay visible without
       dragging the readiness score, so it is reported apart, and it covers only the files it was seen in,
-      so new uses are ruled on afresh. Runtime items (13k) cannot be accepted. A qsentinel older than
+      so new uses are ruled on afresh. A rejection (false positive) is scoped to its files the same way, so a
+      new genuine use is never dismissed with an old one; one recorded before that has no files and keeps
+      covering every place, with a note. Runtime items (13k) cannot be accepted. A qsentinel older than
       `accept` cannot read a run directory that holds an accepted finding. What it does in the report is in
       the [command reference](../README.md#review-and-sign-off).
 14. **Python.** The scanning tools, cloud SDKs and LLM SDKs are there, and consultants can read it. If a

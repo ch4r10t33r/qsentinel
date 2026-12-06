@@ -412,3 +412,75 @@ def test_the_dashboard_says_readiness_excludes_accepted_risks(tmp_path):
     _, _, out = _accept_rsa(tmp_path)
     assert re.search(r'<span class="muted">Readiness</span><b>[^<]*</b><small>excludes 1 accepted risk',
                      dashboard.render(out))
+
+
+# --- A rejection (false positive) is scoped to the files seen, like an acceptance ---
+
+BILLING = ("from cryptography.hazmat.primitives.asymmetric import rsa\n"
+           "key = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n")
+
+
+def _reject_rsa(tmp_path):
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    review.decide(out, rsa["id"], False, "Asha Rao", "example code only")
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "false_positive"
+    return repo, rsa, out
+
+
+def test_a_location_nobody_ruled_on_never_inherits_a_rejection(tmp_path):
+    """A finding id covers every place with the same algorithm and usage. Calling the sample's RSA a false
+    positive must not dismiss real RSA added later in another file: that would hide a new genuine use."""
+    repo, rsa, out = _reject_rsa(tmp_path)
+    dismissed_readiness = _readiness(out)
+    (repo / "billing.py").write_text(BILLING)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["id"] == rsa["id"] and any(loc.startswith("billing.py") for loc in after["locations"])
+    assert after["review"] == "needs_human" and after["awaiting_review"] and after["decided_by"] == ""
+    assert "Rejected as a false positive by Asha Rao" in after["review_note"] and "billing.py" in after["review_note"]
+    assert _readiness(out) < dismissed_readiness  # it counts again
+    report = (out / "report.md").read_text()
+    assert "billing.py" in _section(report, "Findings awaiting human review")
+    assert "RSA" in _section(report, "Principal risks")
+    current = [CryptoAsset(**a) for a in json.loads((out / "inventory.json").read_text())]
+    assert backlog.unapplied(current, DecisionStore(out).latest("finding")) == []  # re-assessing cannot change it
+
+    review.decide(out, rsa["id"], False, "Asha Rao", "both are examples")  # a new ruling covers both files
+    pipeline.assess(out, today=TODAY)
+    assert inventory(out)[("RSA", "unknown")]["review"] == "false_positive"
+
+
+def test_a_rejection_holds_while_the_finding_stays_in_the_files_ruled_on(tmp_path):
+    """The other half: code moving within a file it was rejected in keeps the ruling."""
+    repo, _, out = _reject_rsa(tmp_path)
+    (repo / "payments.py").write_text("\n\n" + (repo / "payments.py").read_text())
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["locations"] == ["payments.py:15"] and after["review"] == "false_positive"
+
+
+def test_a_rejection_records_the_files_and_an_approval_does_not(tmp_path):
+    _, assets, out = _copied(tmp_path)
+    rejected = review.decide(out, assets[("RSA", "unknown")]["id"], False, "Asha Rao", "example")
+    approved = review.decide(out, assets[("MD5", "hash")]["id"], True, "Asha Rao", "real")
+    assert rejected.files == [(str(tmp_path / "repo"), "payments.py")] and approved.files is None
+
+
+def test_an_older_rejection_without_files_still_covers_every_place_and_says_so(tmp_path):
+    """Backward compatible: a store written before rejections were scoped keeps its effect, with a note."""
+    repo, assets, out = _copied(tmp_path)
+    rsa = assets[("RSA", "unknown")]
+    line = {"subject_type": "finding", "subject_id": rsa["id"], "approved": False, "level": None, "by": "Asha Rao",
+            "reason": "example code only", "at": "2026-11-01T10:00:00+00:00"}
+    with (out / "decisions.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+    (repo / "billing.py").write_text(BILLING)
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+    after = inventory(out)[("RSA", "unknown")]
+    assert after["review"] == "false_positive" and after["decided_by"] == "Asha Rao"
+    assert "recorded before a rejection named its files" in after["review_note"]
