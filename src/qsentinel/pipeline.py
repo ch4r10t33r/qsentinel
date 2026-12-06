@@ -25,6 +25,7 @@ from .engine.areas import area_statuses
 from .engine.context import apply_context
 from .engine.dependencies import expand
 from .engine.inventory import build_inventory
+from .engine.migration import plan as migration_plan
 from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import accepted, dismissed, readiness_score, score
 from .intel.proposals import with_overlay
@@ -152,6 +153,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         d.finding_ids = [a.id for a in mine]
         d.used_in_code = any(a.used_in_code for a in mine)
     alerted = [x for x in declared if x.package.alerts]
+    migration = migration_plan(manifest, dependencies, assets)
     readiness = readiness_score(assets, manifest)
     shipped = [a for a in assets if not a.non_production]
     # Rated findings only: TLS set up in code is counted on its own, below.
@@ -210,6 +212,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         "intel_items": len(items),
         "pending_reviews": waiting,
         "readiness_score": readiness,
+        "migration": migration,
         "observations_sha256": hashlib.sha256(bundle.encode()).hexdigest(),
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
         "agent_transcripts": transcripts(out),
@@ -237,7 +240,7 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
-        dependencies=dependencies, alerted=alerted, changes=changes,
+        dependencies=dependencies, alerted=alerted, changes=changes, migration=migration,
     ), encoding="utf-8")
     history.snapshot(out)
     return report

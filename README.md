@@ -832,7 +832,7 @@ In order: a containment section if any algorithm in use has a recorded public br
 summary and readiness score; status against the NCSC milestones (2028, 2031, 2035); principal risks,
 each saying what an attacker gains; defects; quantum exposure in the system's own code; cryptographic
 dependencies; supply-chain alerts; supplier-owned exposure; tests, examples and scripts; remediation
-routes; findings awaiting review; coverage and blind spots; assumptions and scoring method; new
+routes; migration order; findings awaiting review; coverage and blind spots; assumptions and scoring method; new
 guidance; and an appendix listing every location of every finding.
 
 - **References.** Each finding has a reference (F1, F2, ...) used in the tables and principal risks.
@@ -842,6 +842,24 @@ guidance; and an appendix listing every location of every finding.
   dependencies, key management, long-lived data, VPN, code signing, identity, DNSSEC, messaging,
   hardware keys, suppliers) are each marked examined, examined manually, not applicable, or
   NOT EXAMINED. Source files in languages `source_code` does not read are listed as NOT READ.
+- **Migration order.** Systems are listed in waves. A system comes after every system it waits on, and
+  each lists what blocks it. A blocker is a library, protocol, HSM or key service, or vendor with no
+  post-quantum path (*blocked*) or with none established (*unknown*). A blocker held by another system
+  it depends on is named too, with the system it comes through. Edges are taken from the evidence:
+  dependencies, protocols and key services in findings, and vendor-managed systems. Add what the scan
+  cannot see in the manifest:
+
+  ```yaml
+  systems:
+    - name: payments
+      depends_on: ["system:ledger", "hsm:Luna 7"]   # kind:name; kind is system, library, protocol, hsm or vendor
+  components:                                      # a status overrides what the evidence suggested
+    - {id: "hsm:Luna 7", ready: false, note: "vendor letter 2026-11-02: no ML-DSA firmware planned"}
+    - {id: "vendor:Example Hosting", ready: true, note: "hybrid TLS from Q2 2027 (contract schedule 4)"}
+  ```
+
+  Systems that depend on each other are reported as a cycle and planned in one wave. The order is also
+  written to `run.json` under `migration`.
 - **Rubric.** Eight activities from the NCSC migration timeline are scored 0 to 4. Four are computed
   from the scan; the others are rated by a named reviewer with `rate`. A milestone's status is its
   weakest activity, and an unrated activity is never credited. The rubric is data:

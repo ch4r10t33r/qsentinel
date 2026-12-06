@@ -365,6 +365,39 @@ def _routes(scored: list[CryptoAsset]) -> list[str]:
     ]
 
 
+def _migration(migration: dict | None) -> list[str]:
+    if not migration or not migration["systems"]:
+        return []
+
+    def name(ref: str) -> str:
+        return ref.removeprefix("system:")
+
+    rows = []
+    for s in migration["systems"]:
+        blockers = "; ".join(
+            f"{b['id']} ({b['state']}" + (f", through {', '.join(name(v) for v in b['via'])}" if b["via"] else "") + ")"
+            for b in s["blockers"])
+        rows.append([s["wave"], s["system"], ", ".join(name(w) for w in s["waits_on"]) or "-",
+                     ", ".join(s["upgrades"]) or "-", blockers or "nothing recorded"])
+    held = {n["id"]: [s["system"] for s in migration["systems"] if any(b["id"] == n["id"] for b in s["blockers"])]
+            for n in migration["nodes"] if n["kind"] != "system"}
+    blocking = [n for n in migration["nodes"] if held.get(n["id"])]
+    return [
+        "## Migration order",
+        "Systems in the order to migrate them. A system comes after every system it waits on; systems in the same "
+        "wave can move in parallel. *Blocked*: the component has no post-quantum path. *Unknown*: nobody has "
+        "established one yet. Either holds up every system that depends on it, directly or through another system, "
+        "until it is resolved or recorded in the manifest's `components`. Upgrades have a known path: they are work "
+        "to schedule first, not blockers. Dependencies come from lockfiles and SBOMs, protocols and key services from "
+        "the findings, vendors from vendor-managed systems, and the rest from the manifest's `depends_on`.",
+        _table(["Wave", "System", "Migrate after", "Upgrade first", "Blocked by"], rows),
+        *([_table(["Blocker", "State", "Why", "Holds up"],
+                  [[n["id"], n["state"], n["reason"], ", ".join(held[n["id"]])] for n in blocking])] if blocking else []),
+        *([("Cycles: these depend on each other, so each cycle is planned as one wave until a dependency is broken: "
+            + "; ".join(" -> ".join(c) for c in migration["cycles"]) + ".")] if migration["cycles"] else []),
+    ]
+
+
 def _review(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]:
     return [
         "## Findings awaiting human review",
@@ -591,7 +624,7 @@ def render(
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
     rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
     dependencies: list[DependencyStatus] | None = None, alerted: list | None = None,
-    changes: dict | None = None,
+    changes: dict | None = None, migration: dict | None = None,
 ) -> str:
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
@@ -625,6 +658,7 @@ def render(
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),
         *_routes(scored),
+        *_migration(migration),
         *_review(waiting, cleared),
         *_accepted(risks, refs),
         *_coverage(areas, coverage, proposals, _unexamined(assets), run.get("agent_transcripts")),
