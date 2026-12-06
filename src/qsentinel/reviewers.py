@@ -202,7 +202,21 @@ def verify(out: Path, log: Log, *, start: bool = False, cache: bool = True) -> V
     """Read ``out``'s log and check it whole. Raises, naming the line, on anything a reviewer did not sign after
     the first enrolment, on lines replayed, moved, removed or cut off, and on a registry, root, engagement or
     anchor that does not match the log. ``start``: the caller is about to make the first enrolment, which a pin
-    alone does not refuse. ``cache=False`` leaves ``reviewers.yaml`` unchecked, for the caller rewriting it."""
+    alone does not refuse. ``cache=False`` leaves ``reviewers.yaml`` unchecked, for the caller rewriting it.
+
+    Readers do not take the lock, so a writer can append to the log between this reading the log and reading its
+    anchor or registry copy, and the two then disagree. On any mismatch read once more under the lock, when no
+    writer is part way through: a log that was really tampered with fails that read too."""
+    try:
+        return _verify(out, log, start=start, cache=cache)
+    except ValueError:
+        if (Path(out) / LOCK).resolve() in _held.__dict__.get("paths", ()):
+            raise  # this thread holds the lock already, so nothing was mid-write: the mismatch is real
+        with locked(out):
+            return _verify(out, log, start=start, cache=cache)
+
+
+def _verify(out: Path, log: Log, *, start: bool, cache: bool) -> Verified:
     out, path = Path(out), Path(out) / log
     _check_kind(out, log)
     lines = read_log(path)
@@ -239,14 +253,7 @@ def verify(out: Path, log: Log, *, start: bool = False, cache: bool = True) -> V
                 raise ValueError(f"{path}: {where} records another registry (root {anchor.get('root')}) than the "
                                  f"log's ({registry.root}); restore the log")
     if cache:
-        try:
-            _check_cache(out, log, registry)
-        except ValueError:
-            # A writer appends to the log before it rewrites the copy: read again once it has finished.
-            if (Path(out) / LOCK).resolve() in _held.__dict__.get("paths", ()):
-                raise
-            with locked(out):
-                return verify(out, log, start=start)
+        _check_cache(out, log, registry)
     return Verified(registry, [d for d in parsed if "event" not in d], lines)
 
 
