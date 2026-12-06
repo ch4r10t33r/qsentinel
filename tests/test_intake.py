@@ -27,7 +27,7 @@ from helpers import TODAY, run, system
 from qsentinel import bundle, cli, history, intake, pipeline
 from qsentinel.decisions import DecisionStore
 
-KEYS = {"test": "key-for-test", "other": "key-for-other"}
+KEYS = {"test": "key-for-test-0123456789abcdefghijk", "other": "key-for-other-0123456789abcdefghij"}  # 32+ bytes
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +115,7 @@ def test_a_signed_bundle_lands_in_its_engagement_and_keeps_earlier_decisions(tmp
     pipeline.assess(engagement, today=TODAY)  # the received evidence is assessable as it is
 
 
-@pytest.mark.parametrize("key", [None, "wrong-key", KEYS["other"]])
+@pytest.mark.parametrize("key", [None, "wrong-key-0123456789abcdefghijklm", KEYS["other"]])
 def test_unsigned_altered_or_foreign_bundles_are_refused_and_nothing_is_written(tmp_path, collected, assessing, key):
     root, base, assessed = assessing
     assert _status(_bundle(tmp_path, collected, key), f"{base}/test/nightly.tar.gz") == 400
@@ -166,7 +166,8 @@ def _self_signed(tmp_path):
 
 def test_a_client_that_never_finishes_the_tls_handshake_does_not_stall_the_others(tmp_path):
     cert, key = _self_signed(tmp_path)
-    httpd = intake.make_server(tmp_path / "intake", KEYS, "127.0.0.1", 0, cert, key, timeout=30)
+    # allow_classical: this is about stalled handshakes, so it also runs where OpenSSL predates ML-KEM.
+    httpd = intake.make_server(tmp_path / "intake", KEYS, "127.0.0.1", 0, cert, key, timeout=30, allow_classical=True)
     threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True).start()
     port = httpd.server_address[1]
     context = ssl.create_default_context(cafile=cert)

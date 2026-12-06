@@ -52,7 +52,7 @@ def propose_targets(manifest: Manifest, documents: dict[str, str], llm: LLM, log
             continue
         seen.add(key)
         proposals.append({
-            "id": hashlib.sha1("|".join(key).encode()).hexdigest()[:10],
+            "id": hashlib.sha1("|".join(key).encode(), usedforsecurity=False).hexdigest()[:10],
             "system": system, "collector": collector, "target": target,
             "rationale": str(p.get("rationale", ""))[:300],
             "in_scope": manifest.scope.allows(kind, target),

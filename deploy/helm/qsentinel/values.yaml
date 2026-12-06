@@ -13,7 +13,8 @@ schedule: ""
 # What the container runs. The manifest is mounted at /config and the engagement directory
 # at /work/out. Use ["run", ...] to assess in-cluster as well as collect.
 # Append "--ship" to upload the evidence bundle after collecting; the Secret named in
-# envFromSecret must then provide QSENTINEL_SHIP_URL and should provide QSENTINEL_BUNDLE_KEY.
+# envFromSecret must then provide QSENTINEL_SHIP_URL and should provide QSENTINEL_BUNDLE_KEY (at least
+# 32 bytes, e.g. python -c "import secrets; print(secrets.token_urlsafe(32))"); the URL must serve TLS 1.3.
 args: ["collect", "/config/engagement.yaml", "-o", "/work/out"]
 
 # The engagement manifest, exactly as you would write engagement.yaml. Required.

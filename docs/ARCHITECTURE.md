@@ -242,7 +242,14 @@ usage), not by line, because a `-begin` or `-file` marker adds a line above the 
 matches are not assets, so they are not in the CBOM. The reason is the one piece of
 source text copied into the evidence (5), because its author wrote it to be read there; it is cut at
 160 characters and escaped wherever it is rendered. A real use that is not a risk, such as SHA-1 for an
-identifier, is not a description and is left to a reviewer's ruling.
+identifier, is not a description and is left to a reviewer's ruling, unless the call itself says so: MD5 or
+SHA-1 with `usedforsecurity=False`, Python's declaration that a digest protects nothing (FIPS builds
+require it), is handled like a marker with that keyword as its reason. It is a claim in code like a
+marker, so it gets the same treatment: listed, not scored, and visible in the change history. The keyword
+must be an argument of that call (followed across lines, outside strings) with the literal value `False`,
+ending at a comma or the call's closing parenthesis; an expression, a variable or no keyword is a finding.
+Counts and the change history keep "declared not used for security" apart from "marked as describing
+cryptography": the claims differ.
 
 **13k. TLS set up in code is listed to confirm at run time, not scored.**
 Code that sets up TLS (Python's `ssl` and server settings, Go's `crypto/tls`, Node's `tls` and `https`,
@@ -282,6 +289,34 @@ the next line), the role told at the same place fills in, else server if the fil
 that also makes one outbound call would read as a client needing no scan. Role is part of the item's id,
 so this also keeps an added outbound call from changing a server's id. Both code collectors report the
 same line for the same thing, a multi-line setting on its value's line, so a context both see counts once.
+
+**13l. qsentinel's own channel is post-quantum where qsentinel decides.**
+The intake serves TLS 1.3 only with the hybrid ML-KEM groups only (X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024), because evidence recorded in transit today is exactly the harvest-now risk the
+tool reports on. Python's ssl module cannot set a server's groups before 3.15
+(`set_ecdh_curve("X25519MLKEM768")` is refused), and OpenSSL reads its configuration once, when `_ssl`
+loads. So `qsentinel intake` re-executes itself (`os.execve`, `python -P -m qsentinel`, or the
+PyInstaller binary itself) with `OPENSSL_CONF` set to the bundled `knowledge/openssl-pq.cnf`. The `-P`
+keeps the working directory off `sys.path`: `-m` alone would put it there, and a module planted in a
+writable `/work` would run as the intake. A ctypes call into
+libssl would avoid the restart but depend on how each Python build links OpenSSL. Python cannot report
+the groups in effect either, so at startup the intake tests its own context with the TLS probe,
+differentially. A ClientHello offering only classical groups must be refused, and one offering hybrid
+groups must be answered. A server also refuses a probe whose signature schemes its certificate cannot
+use, whatever its groups, so a classical refusal counts only when the hybrid probe succeeds. Anything
+else, a probe error included, is inconclusive, and the intake refuses to start. An operator's own `OPENSSL_CONF` is used only if the same check passes and the file can be
+read. An environment variable that a base image or a typo can set must not become a second, silent
+escape hatch; an empty one counts as unset. TLS 1.3 is also set in code, so a replaced
+configuration cannot bring back TLS 1.2. OpenSSL older than 3.5 is refused. `--allow-classical-tls` allows
+classical groups and older OpenSSL, with a warning on every start, for estates whose collectors cannot
+negotiate ML-KEM yet. The certificate key is the operator's choice; the intake names it and warns
+unless it is ML-DSA. The probe offers the ML-DSA, rsa_pss_pss and brainpool signature schemes besides
+the common ones. A server holding only such a certificate refuses a ClientHello without them, so the
+`tls_endpoint` collector would otherwise read it as a server that refuses every group. With
+`--allow-classical-tls`, the group of each delivery is not logged: Python's `SSLSocket` does not expose
+the negotiated group before 3.15. Bundle keys
+must be 256 bits, so that HMAC-SHA256 keeps 128-bit security against Grover's search. Older bundles
+with shorter keys still verify, with a warning, so that earlier evidence stays readable.
 
 **14. Python.**
 The scanning tools, cloud SDKs, cryptography parsers and LLM SDKs are all there, and consultants
@@ -324,7 +359,13 @@ judgment, to refit against signed-off engagements. `default` holds uncalibrated 
   it can run permanently. It was tested as a container beside live traffic, not on a mirror port.
 - Bundle shipping uses a shared-secret signature and a single HTTPS PUT. A scheduled collector ships
   to `qsentinel intake`, which holds one key per client; keys are a YAML file the operator protects,
-  not a secrets manager. The intake caps connections (16), times each out after 60s idle and cuts any
+  not a secrets manager, and each must be at least 32 bytes. The hybrid-only groups apply to every TLS
+  connection the intake process makes, including model calls under `--assess --allow-llm`; a provider
+  without ML-KEM, or a TLS-inspecting egress proxy, is unreachable from it (the supported providers offer
+  ML-KEM today; login.microsoftonline.com, for one, does not). The 32-byte minimum is length, not
+  entropy: the docs recommend `secrets.token_urlsafe(32)`. Outbound TLS elsewhere (`collect --ship`, intel feeds,
+  model APIs) offers X25519MLKEM768 first on OpenSSL 3.5 or later, but the server chooses. Releases and
+  the image are not signed, only checksummed; cosign or Sigstore signing would be ECDSA today. The intake caps connections (16), times each out after 60s idle and cuts any
   request still running after 300s, bounds a bundle to 64 MiB as sent and 256 MiB inflated, and
   inflates nothing beyond the index before the signature checks. It has no per-address or per-client
   rate limit, so 16 connections from one address can still keep everyone else waiting for up to the

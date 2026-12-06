@@ -14,6 +14,7 @@ import shutil
 import warnings
 from pathlib import Path
 
+from .collectors.source_code import NOT_FOR_SECURITY
 from .engine.scoring import dismissed
 from .models import Coverage, CryptoAsset, FindingKind
 
@@ -21,6 +22,19 @@ HISTORY = "history"
 REQUIRED = ("inventory.json", "run.json")
 FILES = (*REQUIRED, "coverage.json")  # snapshots from before coverage was kept lack the last
 RUN_ID = re.compile(r"^\d{8}T\d{6}Z(-\d{3})?$")
+DESCRIBED, DECLARED = "marked as describing cryptography", "declared not used for security"
+
+
+def marked_counts(reasons: list[str]) -> str:
+    """How many of the "marked" changes (their reasons) a marker covers, and how many usedforsecurity=False
+    declares: two different claims, so they are counted apart."""
+    declared = sum(r.startswith(DECLARED) for r in reasons)
+    return f"{len(reasons) - declared} {DESCRIBED}" + (f", {declared} {DECLARED}" if declared else "")
+
+
+def suppressed_counts(suppressed: list[str | None]) -> str:
+    """The same, for the reasons on a scan's suppressed matches."""
+    return marked_counts([DECLARED if why == NOT_FOR_SECURITY else DESCRIBED for why in suppressed])
 
 
 def _run_id(generated: str) -> str:
@@ -214,7 +228,8 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
         elif gap := _unscanned(a, coverage):
             unexamined.append(row(a, reason=f"not re-examined ({gap})"))
         elif why := marked_reason(a):
-            marked.append(row(a, reason=f"marked as describing cryptography ({why})"))
+            marked.append(row(a, reason=f"{DECLARED} (usedforsecurity=False)" if why == NOT_FOR_SECURITY
+                              else f"{DESCRIBED} ({why})"))
         elif moved(a):
             resolved.append(row(a, reason="moved to test or example code"))
         else:

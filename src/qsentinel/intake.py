@@ -25,6 +25,13 @@ a proxy that has one.
 
 While a client's engagement is being assessed (or written), a delivery for it gets 503 with Retry-After
 rather than waiting, and ``bundle.ship`` retries.
+
+TLS is post-quantum by default. The intake needs OpenSSL 3.5 or later, accepts only TLS 1.3, and accepts
+only the hybrid ML-KEM key-exchange groups, so traffic recorded today cannot be decrypted by a future
+quantum computer. Python's ssl module cannot restrict a server's groups, so ``qsentinel intake`` restarts
+itself under the OpenSSL configuration in ``knowledge/openssl-pq.cnf`` (see ``cli``), and ``serve``
+checks at startup, with a classical-only handshake against its own context, that it is refused. The
+certificate's key should be ML-DSA; ``serve`` says what it is.
 """
 
 from __future__ import annotations
@@ -50,8 +57,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 import yaml
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from . import bundle
+from .collectors import tls_probe
 from .manifest import Manifest
 
 _CLIENT = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
@@ -70,6 +80,11 @@ COLLECT_LOG = "collect_agent_log.jsonl"
 # never replace the assessment's append-only audit log.
 _STORED_AS = {"manifest.yaml": "manifest.yaml", "observations.jsonl": "observations.jsonl",
               "coverage.json": "coverage.json", "agent_log.jsonl": COLLECT_LOG}
+PQ_CONF = Path(__file__).parent / "knowledge" / "openssl-pq.cnf"  # hybrid-only groups, TLS 1.3 only
+ML_DSA = {"2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+          "2.16.840.1.101.3.4.3.19": "ML-DSA-87"}  # by OID, so older cryptography releases still name them
+MAKE_CERT = ("openssl req -x509 -newkey mldsa65 -days 365 -nodes -subj /CN=<host> "
+             "-addext subjectAltName=DNS:<host> -keyout key.pem -out cert.pem   # OpenSSL 3.5 or later")
 
 
 class UnknownClient(Exception):
@@ -100,6 +115,10 @@ def load_keys(path: Path) -> dict[str, str]:
     bad = [k for k in keys if not re.fullmatch(_CLIENT, str(k))]
     if bad:  # such a client could never be addressed in a URL
         raise ValueError(f"{path}: client ids must be letters, digits, '-' or '_' (not {bad})")
+    weak = sorted(str(k) for k, v in keys.items() if bundle.key_problem(v))
+    if weak:
+        raise ValueError(f"{path}: the keys for {', '.join(weak)} are shorter than {bundle.MIN_KEY_BYTES} bytes; "
+                         f"generate a new key for each with: {bundle.MAKE_KEY}")
     return {str(k): v for k, v in keys.items()}
 
 
@@ -359,25 +378,152 @@ def _cut(sock: socket.socket) -> None:
         sock.shutdown(socket.SHUT_RDWR)
 
 
+def tls_context(cert: Path, key: Path | None, allow_classical: bool = False) -> ssl.SSLContext:
+    """TLS 1.3 only. Refuses an OpenSSL too old for post-quantum key exchange unless ``allow_classical``."""
+    if ssl.OPENSSL_VERSION_INFO < bundle.PQ_OPENSSL and not allow_classical:
+        raise ValueError(f"{ssl.OPENSSL_VERSION} cannot offer post-quantum key exchange: run the intake on a Python "
+                         "linked against OpenSSL 3.5 or later (the container image is), or pass --allow-classical-tls "
+                         "to accept classical key exchange, which a future quantum computer could decrypt")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3  # TLS 1.2 has no hybrid key exchange
+    context.load_cert_chain(cert, key)
+    return context
+
+
 def make_server(root: Path, keys: dict[str, str], host: str, port: int, cert: Path | None = None,
                 key: Path | None = None, on_received: Callable[[Path], None] | None = None,
                 max_bytes: int = MAX_BYTES, max_expanded: int = MAX_EXPANDED, timeout: float = TIMEOUT,
-                max_connections: int = MAX_CONNECTIONS, deadline: float = DEADLINE) -> Server:
+                max_connections: int = MAX_CONNECTIONS, deadline: float = DEADLINE,
+                allow_classical: bool = False) -> Server:
     if not cert and host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("refusing plain HTTP on a non-local address: give --cert and --key, "
                          "or bind to 127.0.0.1 behind a TLS-terminating proxy")
-    context = None
-    if cert:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(cert, key)
+    context = tls_context(cert, key, allow_classical) if cert else None
     handler = make_handler(root, keys, on_received, max_bytes, max_expanded, timeout)
     return Server((host, port), handler, context, max_connections, timeout, deadline)
 
 
+def certificate_key(cert: Path) -> str:
+    """The algorithm of the (first) certificate's key: ML-DSA-65, ECDSA secp256r1, RSA-2048 and so on."""
+    leaf = x509.load_pem_x509_certificate(Path(cert).read_bytes())
+    oid = leaf.public_key_algorithm_oid
+    # qsentinel: describes-crypto-begin names the operator's certificate key for the startup log; uses none
+    if oid.dotted_string in ML_DSA:
+        return ML_DSA[oid.dotted_string]
+    with contextlib.suppress(Exception):  # a key type this cryptography release cannot load: name the OID
+        public = leaf.public_key()
+        if isinstance(public, ec.EllipticCurvePublicKey):
+            return f"ECDSA {public.curve.name}"
+        if isinstance(public, rsa.RSAPublicKey):
+            return f"{'RSA-PSS' if oid.dotted_string == '1.2.840.113549.1.1.10' else 'RSA'}-{public.key_size}"
+    # qsentinel: describes-crypto-end
+    return oid._name if oid._name != "Unknown OID" else oid.dotted_string
+
+
+def key_exchange(context: ssl.SSLContext, timeout: float = 5.0) -> str:
+    """Which key exchanges ``context`` agrees: "hybrid-only", "classical" or "inconclusive".
+
+    Python cannot read the groups OpenSSL was configured with, so this tests the behaviour, over loopback,
+    and differentially: a refusal of classical groups proves nothing unless the same probe is answered when
+    it offers hybrid groups. A server can refuse a probe for other reasons, such as a certificate whose
+    signature scheme the probe does not offer, and would then look hybrid-only whatever its groups.
+    So a classical probe answered with a group means "classical"; a classical probe refused with an alert
+    means "hybrid-only" only if the hybrid probe was answered with a group; anything else, including an
+    answer that cannot be read, is "inconclusive".
+    """
+    classical = _probe_self(context, tls_probe.CLASSICAL, timeout)
+    if classical is not None and classical.selected is not None:
+        return "classical"
+    hybrid = _probe_self(context, tls_probe.POST_QUANTUM, timeout)
+    if classical is not None and classical.alert is not None and hybrid is not None and hybrid.selected is not None:
+        return "hybrid-only"
+    return "inconclusive"
+
+
+def _probe_self(context: ssl.SSLContext, groups: list[int], timeout: float) -> tls_probe.ProbeResult | None:
+    """Send ``context`` one ClientHello offering ``groups``; None if no TLS answer could be read."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(timeout)
+
+        def answer() -> None:
+            with contextlib.suppress(OSError):
+                conn, _ = listener.accept()
+                conn.settimeout(timeout)
+                with context.wrap_socket(conn, server_side=True):
+                    pass
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        try:
+            return tls_probe.probe("127.0.0.1", listener.getsockname()[1], groups, timeout)
+        except (OSError, tls_probe.ProbeError):
+            return None
+        finally:
+            thread.join(timeout)
+
+
+def _warn(message: str) -> None:
+    sys.stderr.write(f"WARNING: {message}\n")
+
+
+def check_tls(context: ssl.SSLContext, cert: Path, allow_classical: bool = False) -> None:
+    """Say what the intake's TLS protects against, and refuse to start if it accepts a classical key
+    exchange without ``allow_classical``. An OPENSSL_CONF the operator set is used only if it is readable and
+    the check finds it hybrid-only: an environment variable must not be a second, silent escape hatch."""
+    algorithm = certificate_key(cert)
+    print(f"intake TLS: TLS 1.3 only; {ssl.OPENSSL_VERSION}; certificate key {algorithm}", file=sys.stderr)
+    if not algorithm.startswith("ML-DSA"):
+        _warn(f"the certificate key is {algorithm}, not ML-DSA, so a future quantum computer could impersonate "
+              f"the intake. Make an ML-DSA certificate with:\n    {MAKE_CERT}")
+    if allow_classical:
+        _warn("--allow-classical-tls: classical key exchange is accepted, so a delivery recorded today could be "
+              "decrypted by a future quantum computer. Remove the flag once clients and OpenSSL support ML-KEM.")
+        return
+    configured = os.environ.get("OPENSSL_CONF") or None  # empty is unset to OpenSSL too
+    ours = configured is not None and Path(configured).resolve() == PQ_CONF.resolve()
+    if configured and not ours:
+        try:
+            Path(configured).read_bytes()
+        except OSError as exc:  # OpenSSL then quietly falls back to defaults that allow classical groups
+            raise ValueError(f"OPENSSL_CONF={configured} cannot be read ({exc.strerror}): fix it, unset it to use "
+                             "the bundled hybrid-only configuration, or pass --allow-classical-tls") from None
+    verdict = key_exchange(context)
+    if verdict == "inconclusive":
+        source = f"OPENSSL_CONF={configured}" if configured and not ours else "the OpenSSL configuration"
+        raise ValueError(
+            f"the startup check could not complete a hybrid ML-KEM handshake with this intake, so it cannot tell "
+            f"whether classical key exchange is refused. Either {source} allows no hybrid ML-KEM group, or the "
+            f"certificate ({algorithm}) needs a signature scheme the check does not offer, or a SignatureAlgorithms "
+            "setting excludes them. Use an ML-DSA, ECDSA (P-256, P-384, P-521 or brainpool), Ed25519, Ed448 or RSA "
+            "certificate, or pass --allow-classical-tls")
+    classical = verdict == "classical"
+    if configured and not ours:
+        if classical:
+            raise ValueError(f"OPENSSL_CONF={configured} lets the intake accept a classical key exchange: allow only "
+                             f"the hybrid ML-KEM groups there (as {PQ_CONF} does), unset it to use that file, or pass "
+                             "--allow-classical-tls")
+        print(f"intake TLS: OPENSSL_CONF is {configured}, so the key-exchange groups are your responsibility; "
+              "a classical-only handshake was refused", file=sys.stderr)
+        return
+    if classical:
+        raise ValueError("this intake would accept a classical key exchange: start it with `qsentinel intake`, which "
+                         f"restarts itself under {PQ_CONF}, or set OPENSSL_CONF to that file, "
+                         "or pass --allow-classical-tls")
+    print("intake TLS: hybrid post-quantum key exchange only (X25519MLKEM768, SecP256r1MLKEM768, "
+          "SecP384r1MLKEM1024); a classical-only handshake was refused", file=sys.stderr)
+
+
 def serve(root: Path, keys: dict[str, str], host: str, port: int, cert: Path | None = None,
-          key: Path | None = None, on_received: Callable[[Path], None] | None = None) -> None:
-    server = make_server(root, keys, host, port, cert, key, on_received)
+          key: Path | None = None, on_received: Callable[[Path], None] | None = None,
+          allow_classical: bool = False) -> None:
+    server = make_server(root, keys, host, port, cert, key, on_received, allow_classical=allow_classical)
+    if cert and server.context:
+        try:
+            check_tls(server.context, cert, allow_classical)
+        except Exception:
+            server.server_close()
+            raise
     shown = f"[{host}]" if ":" in host else host
-    print(f"intake listening on {'https' if cert else 'http'}://{shown}:{port}/<client_id>/<name>.tar.gz")
+    print(f"intake listening on {'https' if cert else 'http'}://{shown}:{server.server_address[1]}"
+          "/<client_id>/<name>.tar.gz", flush=True)  # the bound port, which differs from `port` when that is 0
     server.serve_forever()
