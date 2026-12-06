@@ -407,6 +407,7 @@ def certificate_key(cert: Path) -> str:
     """The algorithm of the (first) certificate's key: ML-DSA-65, ECDSA secp256r1, RSA-2048 and so on."""
     leaf = x509.load_pem_x509_certificate(Path(cert).read_bytes())
     oid = leaf.public_key_algorithm_oid
+    # qsentinel: describes-crypto-begin names the operator's certificate key for the startup log; uses none
     if oid.dotted_string in ML_DSA:
         return ML_DSA[oid.dotted_string]
     with contextlib.suppress(Exception):  # a key type this cryptography release cannot load: name the OID
@@ -415,6 +416,7 @@ def certificate_key(cert: Path) -> str:
             return f"ECDSA {public.curve.name}"
         if isinstance(public, rsa.RSAPublicKey):
             return f"{'RSA-PSS' if oid.dotted_string == '1.2.840.113549.1.1.10' else 'RSA'}-{public.key_size}"
+    # qsentinel: describes-crypto-end
     return oid._name if oid._name != "Unknown OID" else oid.dotted_string
 
 

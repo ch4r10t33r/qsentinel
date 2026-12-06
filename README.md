@@ -303,7 +303,10 @@ and `hashlib.sha1(...)` with `usedforsecurity=False` (the same for `hashlib.new(
 under Semgrep) state that the digest protects nothing, and FIPS builds require that keyword. Such calls
 are treated like a marker, with the reason `usedforsecurity=False`: they are not findings, they are
 listed in the coverage section, and they are counted in the collector's limitations. The keyword must be
-an argument of that call, on any of its lines; a call without it is still reported.
+an argument of that call, on any of its lines, and its value the literal `False`: an expression such as
+`False if flag else True`, or a variable, is not followed, so the call is still reported, as is a call
+without it. Counts and the change history show these as "declared not used for security", apart from
+what markers cover.
 
 ---
 

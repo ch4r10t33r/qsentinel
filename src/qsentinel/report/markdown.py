@@ -15,6 +15,7 @@ from ..engine.scoring import (
     PREVALENCE_SATURATION,
     dismissed,
 )
+from ..history import marked_counts, suppressed_counts
 from ..knowledge import KnowledgeBase, Profile, Rubric
 from ..models import (
     AreaStatus,
@@ -389,7 +390,7 @@ def _coverage(areas: list[AreaStatus], coverage: list[Coverage], proposals: list
             ["System", "Collector", "Target", "Result", "Limitations"],
             [[c.system, c.collector, c.target,
               (f"{c.observations} observation(s)"
-               + (f", {len(c.suppressed)} marked as describing cryptography" if c.suppressed else "")
+               + (f", {suppressed_counts([o.suppressed for o in c.suppressed])}" if c.suppressed else "")
                + (f", {len(c.in_comments)} mentioned in comments" if c.in_comments else ""))
               if c.ok else f"NOT SCANNED: {c.error}",
               " ".join(c.limitations)] for c in coverage],
@@ -451,7 +452,7 @@ def _changes(changes: dict | None) -> list[str]:
            "resolved)" if unexamined else "")
     head = (f"## Changes since the previous assessment\n\nCompared with assessment `history/{changes['snapshot']}` "
             f"of {changes['since'][:10]}, kept in this assessment directory: {len(new)} new, {len(resolved)} "
-            f"resolved{gap}, {len(marked)} marked as describing cryptography (not resolved), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
+            f"resolved{gap}, {marked_counts([c['reason'] for c in marked])} (not resolved), {len(changed)} re-rated. Tests, examples and scripts are left out. List every change "
             "with `qsentinel diff <dir>`.")
     if not (new or resolved or marked or unexamined or changed):
         return [head]

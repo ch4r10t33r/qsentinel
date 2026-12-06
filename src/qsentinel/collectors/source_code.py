@@ -297,7 +297,9 @@ RULES: list[Rule | ListRule] = [
 # marker, so it is handled the same way: not a finding, but listed with this reason where a reviewer sees it.
 NOT_FOR_SECURITY = "usedforsecurity=False: the code declares this hash is not used for security"
 _DECLARABLE = re.compile(r"\bhashlib\.(?:md5|sha1)\s*\(")
-_KEYWORD = re.compile(r"\busedforsecurity\s*=\s*False\b")
+# The value must be exactly False, ending at a comma or the call's closing parenthesis: `False if f else True`
+# and `False or True` are True at run time, and a name (`=flag`) is not followed, so those stay findings.
+_KEYWORD = re.compile(r"\busedforsecurity\s*=\s*False\s*(?:,|\Z)")
 _CALL_LINES = 20  # how far a call's arguments are followed over later lines
 
 

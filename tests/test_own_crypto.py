@@ -8,6 +8,7 @@ must be marked as such (FIPS builds refuse SHA-1 otherwise), and must never chan
 on them."""
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -29,8 +30,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from helpers import FakeLLM, run, system
-from qsentinel import bundle, cli, intake
+from helpers import TODAY, FakeLLM, run, system
+from qsentinel import bundle, cli, history, intake, pipeline
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
 from qsentinel.agents.planner import propose_targets
@@ -525,8 +526,11 @@ HASHES = (
     "e = hashlib.sha1(')', usedforsecurity=False)\n"  # 9: a parenthesis inside a string
     "g = hashlib.sha1(x, usedforsecurity=True)\n"  # 10
     "h = hashlib.new('sha1', x, usedforsecurity=False)\n"  # 11: Semgrep only; source_code does not read new()
+    "p = hashlib.sha1(x, usedforsecurity=False if flag else True)\n"  # 12: True at run time
+    "q = hashlib.sha1(x, usedforsecurity=False or True)\n"  # 13: True at run time
+    "r = hashlib.sha1(x, usedforsecurity=flag)\n"  # 14: a name is not followed
 )
-DECLARED, FLAGGED = {3, 4, 9}, {2, 8, 10}
+DECLARED, FLAGGED = {3, 4, 9}, {2, 8, 10, 12, 13, 14}
 
 
 def _hash_lines(found) -> dict[int, str | None]:
@@ -576,3 +580,32 @@ def test_a_self_scan_does_not_report_qsentinels_own_sha1_ids_as_findings(tmp_pat
               for o in c["suppressed"] if o["suppressed"].startswith("usedforsecurity=False")}
     assert listed == ID_SITES
     assert "declared not used for security" in (out / "report.md").read_text()
+    # certificate_key names the operator's certificate algorithm for the startup log; it uses no RSA
+    body, first = inspect.getsourcelines(intake.certificate_key)
+    naming = {f"intake.py:{n}" for n in range(first, first + len(body))}
+    assert [place for a in assets for place in a["locations"] if place in naming] == []
+
+
+def test_a_hash_declared_not_for_security_is_not_counted_as_marked_as_describing_cryptography(
+        tmp_path, monkeypatch, capsys):
+    """A marker says code names cryptography; usedforsecurity=False says a hash protects nothing. A reader
+    checking the reasons must know which claim was made, so the counts keep them apart."""
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "ids.py").write_text("import hashlib\nk = hashlib.sha1(x)\n")
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])],
+                    scope_paths=[root])
+    (root / "ids.py").write_text("import hashlib\nk = hashlib.sha1(x, usedforsecurity=False)\n")
+    pipeline.collect(out / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+
+    _, _, changed = history.compare(out)
+    assert changed["resolved"] == []
+    assert [c["reason"] for c in changed["marked"]] == ["declared not used for security (usedforsecurity=False)"]
+    report = (out / "report.md").read_text()
+    assert "0 marked as describing cryptography, 1 declared not used for security (not resolved)" in report
+    assert "0 observation(s), 0 marked as describing cryptography, 1 declared not used for security" in report
+    monkeypatch.setattr(sys, "argv", ["qsentinel", "diff", str(out)])
+    cli.main()
+    assert "0 marked as describing cryptography, 1 declared not used for security (not resolved)" in \
+        capsys.readouterr().out

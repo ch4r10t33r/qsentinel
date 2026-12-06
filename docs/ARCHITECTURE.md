@@ -246,7 +246,10 @@ identifier, is not a description and is left to a reviewer's ruling, unless the 
 SHA-1 with `usedforsecurity=False`, Python's declaration that a digest protects nothing (FIPS builds
 require it), is handled like a marker with that keyword as its reason. It is a claim in code like a
 marker, so it gets the same treatment: listed, not scored, and visible in the change history. The keyword
-must be an argument of that call (followed across lines, outside strings); a call without it is a finding.
+must be an argument of that call (followed across lines, outside strings) with the literal value `False`,
+ending at a comma or the call's closing parenthesis; an expression, a variable or no keyword is a finding.
+Counts and the change history keep "declared not used for security" apart from "marked as describing
+cryptography": the claims differ.
 
 **13k. TLS set up in code is listed to confirm at run time, not scored.**
 Code that sets up TLS (Python's `ssl` and server settings, Go's `crypto/tls`, Node's `tls` and `https`,

@@ -15,6 +15,7 @@ from html import escape
 from pathlib import Path
 
 from .. import history
+from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
 from ..engine.scoring import dismissed
 from ..models import CryptoAsset, Priority
@@ -208,8 +209,8 @@ def _changes(before: list[CryptoAsset], after: list[CryptoAsset], coverage, sinc
             + [["not re-examined", c["priority"], c["system"], c["algorithm"], c["reason"]] for c in unexamined]
             + [["re-rated", c["priority"], c["system"], c["algorithm"], c["change"]] for c in changed])
     return (f"<p>Among findings that need work: {len(new)} new, {len(resolved)} resolved, {len(unexamined)} not "
-            f"re-examined because their target was not scanned (not counted as resolved), {len(marked)} marked as "
-            f"describing cryptography (not counted as resolved), {len(changed)} re-rated "
+            f"re-examined because their target was not scanned (not counted as resolved), "
+            f"{history.marked_counts([c['reason'] for c in marked])} (not counted as resolved), {len(changed)} re-rated "
             f"since {escape(since)}. Findings with no quantum risk are left out; the report lists every change.</p>"
             + (_table(["Change", "Priority", "System", "Algorithm", "Detail"], rows) if rows else ""))
 
@@ -241,6 +242,8 @@ def render(out: Path) -> str:
     latest, gone = counts[-1], unseen[-1]
     score = readiness[-1]
     severe_gone = gone[Priority.CRITICAL] + gone[Priority.HIGH]
+    marks = [o.suppressed for c in coverage or [] for o in c.suppressed]
+    declared = marks.count(NOT_FOR_SECURITY)
     tiles = "".join(f'<div class="tile"><span class="muted">{escape(k)}</span><b>{escape(str(v))}</b>'
                     f'{f"<small>{escape(note)}</small>" if note else ""}</div>' for k, v, note in [
         ("Readiness", "n/a" if score is None else f"{score}/100",
@@ -249,8 +252,9 @@ def render(out: Path) -> str:
          f"incl. {severe_gone} {UNEXAMINED}" if severe_gone else ""),
         ("Awaiting review", run.get("pending_reviews", 0), ""),
         ("Areas not examined", len(gaps), ""),
-        ("Marked as describing crypto", sum(len(c.suppressed) for c in coverage or []),
-         f"{sum(len(c.in_comments) for c in coverage or [])} more mentioned in comments; listed in the report"),
+        ("Marked as describing crypto", len(marks) - declared,
+         (f"{declared} more declared not used for security; " if declared else "")
+         + f"{sum(len(c.in_comments) for c in coverage or [])} more mentioned in comments; listed in the report"),
     ])
     warning = (f'<p class="status draft"><b>Coverage gap.</b> {sum(gone.values())} finding(s) that need work were '
                f"{UNEXAMINED} in the latest assessment because their target was not scanned. They are counted at "
