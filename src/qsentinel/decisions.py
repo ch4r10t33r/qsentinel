@@ -108,7 +108,7 @@ class DecisionStore:
     ) -> Decision:
         """Append a decision. Where reviewers are enrolled, only a signer holding the subject's role may record
         one, under their enrolled name; elsewhere ``by`` is free text, as it always was."""
-        registry = reviewers.load(self.path.parent)
+        registry = reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)
         if registry is not None and signer is None:
             raise ValueError("this engagement authenticates its reviewers: record decisions as an enrolled "
                              "reviewer (--as <id> --key <file>), not with --by")
@@ -148,6 +148,6 @@ class DecisionStore:
                 raise ValueError(f"{self.path}, line {n}, is not a valid decision ({problems}); "
                                  "correct or remove that line") from None
             raw.append({**json.loads(line), "_line": n})  # as written: a signature covers these fields
-        if (registry := reviewers.load(self.path.parent)) is not None:
+        if (registry := reviewers.load(self.path.parent, reviewers.ENGAGEMENT_LOG)) is not None:
             reviewers.check_log(self.path.parent, registry, lines, raw)  # raises on an unauthenticated line
         return {d.subject_id: d for d in decisions if d.subject_type == subject_type}

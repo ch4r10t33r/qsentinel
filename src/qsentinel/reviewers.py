@@ -9,6 +9,10 @@ Roles separate the three gates: ``scope`` approves or rejects proposed targets, 
 (approve, reject, accept), rates rubric activities and records manual coverage, and ``signoff`` issues the
 report. A reviewer may hold any of them.
 
+An intel pack has a ``reviewers.yaml`` of its own, in the same format and enrolled with the same commands, whose
+reviewers hold the fourth role, ``knowledge``: deciding knowledge-base proposals and releasing the knowledge base.
+Its log is the pack's ``kb_decisions.jsonl``, signed and pinned exactly as an engagement's ``decisions.jsonl``.
+
 Older engagements have no ``reviewers.yaml`` and keep working exactly as before, with free-text ``--by``. Once
 the first reviewer is enrolled, the decisions already in the log are pinned by count and hash as *legacy*: they
 stay in force (they were valid when made) and are shown as unauthenticated. Every line after them must be
@@ -35,10 +39,17 @@ from pydantic import BaseModel, Field, field_validator
 
 FILE = "reviewers.yaml"
 PASSPHRASE_ENV = "QSENTINEL_REVIEWER_PASSPHRASE"  # decrypts (and, at keygen, encrypts) a reviewer's private key
-Role = Literal["scope", "review", "signoff"]
-ROLES: tuple[Role, ...] = ("scope", "review", "signoff")
+Role = Literal["scope", "review", "signoff", "knowledge"]
+ROLES: tuple[Role, ...] = ("scope", "review", "signoff", "knowledge")
 ROLE_FOR: dict[str, Role] = {"target": "scope", "finding": "review", "rubric": "review", "area": "review",
-                             "report": "signoff"}
+                             "report": "signoff", "proposal": "knowledge", "release": "knowledge"}
+Log = Literal["decisions.jsonl", "kb_decisions.jsonl"]
+ENGAGEMENT_LOG: Log = "decisions.jsonl"
+PACK_LOG: Log = "kb_decisions.jsonl"
+# The roles each kind of registry enrols: a pack decides only knowledge-base proposals, an engagement never does.
+ROLES_IN: dict[str, tuple[Role, ...]] = {ENGAGEMENT_LOG: ("scope", "review", "signoff"), PACK_LOG: ("knowledge",)}
+_PACK_FILES = ("kb_proposals.json", PACK_LOG, "intel.jsonl")
+_ENGAGEMENT_FILES = ("manifest.yaml", ENGAGEMENT_LOG, "observations.jsonl", "inventory.json")
 
 
 class RoleError(ValueError):
@@ -72,6 +83,8 @@ class Legacy(BaseModel):
 class Registry(BaseModel):
     engagement: str  # random, bound into every signature so a signed line cannot be replayed into another engagement
     legacy: Legacy = Legacy()
+    # The decision log this registry authenticates: an engagement's, or an intel pack's. Older registries have none.
+    log: Log = ENGAGEMENT_LOG
     reviewers: list[Reviewer] = []
 
     def get(self, reviewer_id: str) -> Reviewer | None:
@@ -89,14 +102,20 @@ def _encode(key: Ed25519PublicKey) -> str:
     return base64.b64encode(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
 
 
-def load(out: Path) -> Registry | None:
+def load(out: Path, log: str | None = None) -> Registry | None:
+    """The registry in ``out``, or None. With ``log``, refuse a registry that authenticates another kind of log
+    (an intel pack's where an engagement's is expected, or the reverse)."""
     path = Path(out) / FILE
     if not path.exists():
         return None
     try:
-        return Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        registry = Registry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except (ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"{path} is not a valid reviewer registry: {exc}") from None
+    if log is not None and registry.log != log:
+        kinds: dict[str, str] = {PACK_LOG: "an intel pack", ENGAGEMENT_LOG: "an engagement"}
+        raise ValueError(f"{path} enrols reviewers for {kinds[registry.log]}, but {out} is used as {kinds[log]} here")
+    return registry
 
 
 def _save(out: Path, registry: Registry) -> None:
@@ -104,8 +123,8 @@ def _save(out: Path, registry: Registry) -> None:
     (Path(out) / FILE).write_text(text, encoding="utf-8")
 
 
-def _log_lines(out: Path) -> list[str]:
-    path = Path(out) / "decisions.jsonl"
+def _log_lines(out: Path, log: str) -> list[str]:
+    path = Path(out) / log
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
@@ -113,14 +132,30 @@ def _digest(lines: list[str]) -> str:
     return hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
 
 
+def _log_for(out: Path) -> Log:
+    """Which decision log a first enrolment in ``out`` authenticates: an intel pack's or an engagement's."""
+    pack = [n for n in _PACK_FILES if (Path(out) / n).exists()]
+    engagement = [n for n in _ENGAGEMENT_FILES if (Path(out) / n).exists()]
+    if pack and engagement:
+        raise ValueError(f"{out} holds both an intel pack ({', '.join(pack)}) and an engagement "
+                         f"({', '.join(engagement)}); keep them in separate directories to enrol reviewers")
+    return PACK_LOG if pack else ENGAGEMENT_LOG
+
+
 def enrol(out: Path, reviewer_id: str, name: str, roles: list[str], public_key: str) -> Reviewer:
     """Add a reviewer. The first enrolment creates the registry and pins the decisions recorded so far."""
-    if not roles:
-        raise ValueError(f"give at least one role ({', '.join(ROLES)})")
     registry = load(out)
+    log = registry.log if registry else _log_for(out)
+    allowed = ROLES_IN[log]
+    if not roles:
+        raise ValueError(f"give at least one role ({', '.join(allowed)})")
+    if wrong := sorted(set(roles) - set(allowed)):
+        where = "an intel pack" if log == PACK_LOG else "an engagement"
+        raise ValueError(f"{', '.join(wrong)} is not a role in {where}; its reviewers hold {', '.join(allowed)}")
     if registry is None:
-        lines = _log_lines(out)
-        registry = Registry(engagement=secrets.token_hex(16), legacy=Legacy(lines=len(lines), sha256=_digest(lines)))
+        lines = _log_lines(out, log)
+        registry = Registry(engagement=secrets.token_hex(16), legacy=Legacy(lines=len(lines), sha256=_digest(lines)),
+                            log=log)
     reviewer = Reviewer(id=reviewer_id, name=name, roles=sorted(set(roles), key=list(ROLES).index),  # type: ignore[arg-type]
                         public_key=public_key)
     if registry.get(reviewer_id):
@@ -183,7 +218,8 @@ class Signer:
 
 
 _WHAT = {"target": "approving scope", "finding": "ruling on a finding", "rubric": "rating a rubric activity",
-         "area": "recording a manual review", "report": "signing off the report"}
+         "area": "recording a manual review", "report": "signing off the report",
+         "proposal": "deciding a knowledge-base proposal", "release": "releasing the knowledge base"}
 
 
 def signer(out: Path, reviewer_id: str, key_path: Path) -> Signer:
@@ -226,7 +262,7 @@ def check_log(out: Path, registry: Registry, lines: list[str], decisions: list[d
     ``lines`` is every line of the log; ``decisions`` the parsed non-empty ones as written, each with its line
     number under ``_line``.
     """
-    path = Path(out) / "decisions.jsonl"
+    path = Path(out) / registry.log
     legacy = registry.legacy
     if legacy.lines > len(lines) or _digest(lines[:legacy.lines]) != legacy.sha256:
         raise ValueError(f"{path}: the {legacy.lines} decision line(s) recorded before reviewers were enrolled have "
@@ -249,7 +285,8 @@ def _problem(registry: Registry, d: dict) -> str | None:
                                             payload(fields, registry.engagement))
     except (InvalidSignature, ValueError):
         return f"the signature does not match {reviewer.id}'s key (the line was changed, or signed elsewhere)"
-    role = ROLE_FOR.get(d.get("subject_type", ""))
+    # Every line of a pack's log is a knowledge-base decision; an engagement's line names its subject.
+    role = "knowledge" if registry.log == PACK_LOG else ROLE_FOR.get(d.get("subject_type", ""))
     if d.get("role") != role or role not in reviewer.roles:
         return f"{reviewer.id} does not hold the {role} role this decision needs"
     if d.get("by") != reviewer.name:

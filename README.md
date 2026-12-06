@@ -339,6 +339,26 @@ do for a malformed line.
 that moment. Past decisions are checked against the roles held now, so to take a role away, revoke the
 identity and enrol a new id.
 
+**Knowledge-base decisions.** An intel pack enrols reviewers of its own, with the same commands pointed
+at the pack, in the pack's own `reviewers.yaml`. Its reviewers hold the `knowledge` role (and a pack enrols
+no other role; an engagement never enrols `knowledge`):
+
+```bash
+qsentinel reviewer add intel/ --id arao --name "Asha Rao" --role knowledge --public-key <key>
+qsentinel intel decide intel/ 3f2a9c01b7de accept --as arao --key ~/.qsentinel/arao.key --reason "CIRG verified"
+qsentinel intel release intel/ --version 2026.12.7 --as arao --key ~/.qsentinel/arao.key -o release/
+```
+
+Once the pack enrols reviewers, `intel decide`, `decide … --intel` and `intel release` refuse `--by`. Each
+line of `kb_decisions.jsonl` is signed as an engagement decision is: over the decision, the change it
+accepts, the role and the pack's own random id, so a line signed in an engagement or another pack is
+refused. Decisions recorded before the first enrolment are pinned as legacy, stay in force and cannot be
+edited. `intel release` includes a proposal only if its acceptance is legacy or signed by a reviewer holding
+`knowledge` (and not revoked when it was made), for exactly the change in `kb_overlay.yaml`; otherwise it
+names the proposal or log line and writes nothing. `kb_release.json` names each verified approver
+(`accepted_by`, `accepted_by_reviewer`, `approval`: `signed` or `legacy`) and the releasing reviewer.
+A pack without `reviewers.yaml` works as before.
+
 **Limits.**
 
 - `reviewers.yaml` is the trust anchor: anyone who can write it can enrol a key. Keep the engagement
@@ -724,7 +744,7 @@ and the collectors (the image has it).
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
 | `decide`, `rate`, `cover`, `signoff` with `--as <id> --key <file>` | Where reviewers are enrolled: records the decision as that reviewer, signed, if they hold the role (`scope` for targets, `review` for findings, ratings and coverage, `signoff` for the report). `--by` is refused there, and `--as` where nobody is enrolled. See [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue) |
 | `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
-| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff ... --public-key <key>` | Enrols a reviewer. The first enrolment pins the decisions recorded so far as legacy |
+| `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... --public-key <key>` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment pins the decisions recorded so far as legacy |
 | `reviewer revoke <dir> <id>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
 | `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
@@ -746,9 +766,9 @@ and the collectors (the image has it).
 | `intel sync -o <pack> [--propose] [--model <id>]` | Fetches new guidance and research (NCSC, NIST, NSA, CIRG and others). Each feed item is classified as guidance (about post-quantum and naming a standard, deadline or deprecation), research, administrative (meetings, charters, liaison statements: dropped for the IETF and IRTF feeds) or off-topic (another field's paper that borrows the words, such as zero knowledge or homomorphic encryption: always dropped), and ranked; each source keeps at most its `max_items` best per sync (default 25, set in `sources.yaml`). The pack records each item's category and score. `--propose` has the analyst agent draft knowledge-base changes for review (needs an Anthropic API key) |
 | `intel proposals <pack>` | Lists the analyst's knowledge-base proposals and whether each is accepted, rejected or open |
 | `intel show <pack> <id>` | Prints one proposal in full, with the change it would make |
-| `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited |
-| `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding |
-| `intel release <pack> --version <v> --by <name> -o <dir>` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes |
+| `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by` |
+| `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding. Where the pack enrols reviewers, give `--as <id> --key <file>` of a pack reviewer |
+| `intel release <pack> --version <v> --by <name> -o <dir>` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by`, and only verified acceptances are released (see [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue)) |
 
 ### Environment variables
 
