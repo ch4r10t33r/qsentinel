@@ -33,6 +33,10 @@ DEFINITION = re.compile(
     r"^\s*(?:export\s+)?(?:(?:const|let|var|val|final|static|public|private|protected|readonly)\s+)*"
     r"(?:[\w.<>\[\]]+\s+)?([A-Za-z_]\w*)\s*(?::[^=\n]*)?=(?!=)"
 )
+# A function being defined: Python, JS/TS, Go (methods too), Rust. Group 1 is its indent, group 2 its name.
+FUNCTION = re.compile(r"^(\s*)(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:def|function|func|fn)\s+(?:\([^)]*\)\s*)?"
+                      r"([A-Za-z_]\w*)\s*[(<]")
+WRAPPER_LINES = 15  # body lines sent per wrapper, so one long function cannot take the whole budget
 
 # qsentinel: describes-crypto-begin the model's instructions name algorithms as examples
 SYSTEM = """You find uses of cryptography in source code for a post-quantum readiness inventory.
@@ -71,7 +75,9 @@ class CodeAnalystCollector(Collector):
             except NotRead:
                 not_read += 1
                 continue
-            if not HINT.search(text):
+            # A file with no cryptographic word of its own may still call a wrapper that has them.
+            context = cross_file_context(path, text, files, root)
+            if not HINT.search(text) and not HINT.search(context):
                 no_hint += 1
                 continue
             if len(text) > MAX_CHARS:
@@ -81,7 +87,7 @@ class CodeAnalystCollector(Collector):
             rel = path.relative_to(root).as_posix()
             numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines, 1))
             prompt = f"File: {rel}\n{numbered}"
-            if context := cross_file_context(path, text, files, root):
+            if context:
                 with_context += 1
                 prompt += f"\n\nContext only, not part of {rel} (definitions from files it imports or names):\n{context}"
             for claim in parse_json_list(self.llm.complete(SYSTEM, prompt)):
@@ -109,12 +115,13 @@ class CodeAnalystCollector(Collector):
                 ))
         limitations = [
             "LLM-derived: findings are held for human confirmation and may still miss cryptography.",
-            f"{no_hint} file(s) with no cryptography-related terms were not sent to the model.",
+            f"{no_hint} file(s) with no cryptography-related terms, in them or in the definitions they import, were not "
+            "sent to the model.",
         ]
         if with_context:
             limitations.append(
-                f"{with_context} file(s) were sent with up to {CONTEXT_CHARS} characters of definitions from the "
-                "same-repository files they import or name; cryptography chosen further away may be missed."
+                f"{with_context} file(s) were sent with up to {CONTEXT_CHARS} characters of definitions and wrapper functions "
+                "from the same-repository files they import or name; cryptography chosen further away may be missed."
             )
         if too_big:
             limitations.append(f"{too_big} file(s) over {MAX_CHARS} characters were skipped.")
@@ -132,8 +139,9 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
     """Definitions from other files in the repository that this file imports or names, within a budget.
 
     A source file referenced from an import line contributes the lines that give a value to a name
-    this file uses (constants, settings); a configuration file named in the code contributes its
-    opening lines. Certificates and keys are never sent.
+    this file uses (constants, settings) and the functions this file calls whose bodies touch
+    cryptography (wrappers); a configuration file named in the code contributes its opening lines.
+    Certificates and keys are never sent.
     """
     imported = set(re.findall(r"\w+", " ".join(IMPORT.findall(text))))
     used = set(re.findall(r"\w+", text))
@@ -151,14 +159,40 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
         if config:
             picked = list(enumerate(lines, 1))
         else:
-            picked = [(n, line) for n, line in enumerate(lines, 1)
-                      if (m := DEFINITION.match(line)) and m.group(1) in used and len(m.group(1)) > 2]
+            chosen = {n for n, line in enumerate(lines, 1)
+                      if (m := DEFINITION.match(line)) and m.group(1) in used and len(m.group(1)) > 2}
+            picked = [(n, lines[n - 1]) for n in sorted(chosen | _wrappers(lines, used))]
         if not picked:
             continue
         block = f"--- {other.relative_to(root).as_posix()}\n" + "\n".join(f"{n}: {_withhold(line)}" for n, line in picked)
         parts.append(block[:budget])
         budget -= len(parts[-1])
     return "\n".join(parts)
+
+
+def _wrappers(lines: list[str], used: set[str]) -> set[int]:
+    """Line numbers of the functions this file calls whose bodies touch cryptography: a wrapper such as
+    ``make_token`` hides the algorithm it uses from the file that calls it. Each body is cut at
+    ``WRAPPER_LINES``; a closing brace at the function's own indent ends brace-language bodies."""
+    picked: set[int] = set()
+    for i, line in enumerate(lines):
+        m = FUNCTION.match(line)
+        if not m or m.group(2) not in used or len(m.group(2)) <= 2:
+            continue
+        indent, body = len(m.group(1)), list[int]()
+        for j in range(i + 1, len(lines)):
+            text = lines[j]
+            depth = len(text) - len(text.lstrip())
+            if len(body) == WRAPPER_LINES or (text.strip() and depth <= indent and not text.strip().startswith("}")):
+                break
+            body.append(j)
+            if text.strip() and depth <= indent:  # the closing brace
+                break
+        while body and not lines[body[-1]].strip():
+            body.pop()
+        if HINT.search("\n".join(lines[k] for k in [i, *body])):
+            picked |= {k + 1 for k in [i, *body]}
+    return picked
 
 
 def _withhold(line: str) -> str:
