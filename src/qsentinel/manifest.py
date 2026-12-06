@@ -165,6 +165,14 @@ class ReviewersConfig(BaseModel):
     # The registry's own id, printed with the root: one lead key can root several engagements, so the root alone
     # does not say which log belongs here. Required with root once reviewers are enrolled.
     engagement: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # A file outside the engagement directory, somewhere only the operator can write, kept in step with the decision
+    # log's head on every write and checked on every read: cutting the newest lines off is then noticed even when
+    # every file in the directory is rewritten to match. Relative paths are from the engagement directory.
+    head: str | None = None
+    # What an issued report carries of the decision log, for verify-report: by default (redacted) the enrolments,
+    # revocations and sign-off line in full and every other line by its hash, so no ruling or reason travels with
+    # the report; full carries every ruling and its reason, for a reader who should see them.
+    embed_log: Literal["redacted", "full"] = "redacted"
 
 
 class Manifest(BaseModel):

@@ -164,6 +164,11 @@ def read_log(path: Path) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
+def head(lines: list[str]) -> dict:
+    """A log's head: its length and the hash of its lines, as anchors record it."""
+    return {"log_lines": len(lines), "log_sha256": _digest(lines)}
+
+
 def _digest(lines: list[str]) -> str:
     return hashlib.sha256("".join(line + "\n" for line in lines).encode()).hexdigest()
 
@@ -220,23 +225,9 @@ def _verify(out: Path, log: Log, *, start: bool, cache: bool) -> Verified:
     out, path = Path(out), Path(out) / log
     _check_kind(out, log)
     lines = read_log(path)
-    parsed = []
-    for n, line in enumerate(lines, 1):
-        if not line:
-            continue
-        try:
-            d = json.loads(line)
-        except ValueError:
-            d = None
-        if not isinstance(d, dict):
-            raise ValueError(f"{path}, line {n}, is not valid JSON; correct or remove that line")
-        parsed.append({**d, "_line": n})
-    genesis = next((d for d in parsed if d.get("event") == "genesis"), None)
-    if stray := next((d for d in parsed if "event" in d and (genesis is None or d["_line"] < genesis["_line"])), None):
-        raise ValueError(f"{path}, line {stray['_line']}: a reviewer enrolment or release recorded before the first "
-                         "enrolment; remove that line")
+    parsed, genesis = _parse(path, lines)
     registry = None
-    anchors = _anchors(out)
+    anchors = _anchors(out, log)
     for where, anchor in anchors:  # first: a log cut short or rewritten is named as such
         n = int(anchor.get("log_lines", 0))
         if n > len(lines) or _digest(lines[:n]) != anchor.get("log_sha256"):
@@ -257,10 +248,60 @@ def _verify(out: Path, log: Log, *, start: bool, cache: bool) -> Verified:
     return Verified(registry, [d for d in parsed if "event" not in d], lines)
 
 
-def _replay(log: Log, path: Path, lines: list[str], parsed: list[dict], genesis: dict) -> Registry:
+def _parse(path: Path | str, lines: list[str]) -> tuple[list[dict], dict | None]:
+    """The log's lines as written, each with its number under ``_line``, and its first enrolment (or None)."""
+    parsed = []
+    for n, line in enumerate(lines, 1):
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            raise ValueError(f"{path}, line {n}, is not valid JSON; correct or remove that line")
+        parsed.append({**d, "_line": n})
+    genesis = next((d for d in parsed if d.get("event") == "genesis"), None)
+    if stray := next((d for d in parsed if "event" in d and (genesis is None or d["_line"] < genesis["_line"])), None):
+        raise ValueError(f"{path}, line {stray['_line']}: a reviewer enrolment or release recorded before the first "
+                         "enrolment; remove that line")
+    return parsed, genesis
+
+
+def replay(lines: list[str], log: Log, where: str, hashes: list[str] | None = None) -> tuple[Registry, list[dict]]:
+    """Check a copy of a log held elsewhere (such as the one an issued report carries), on its own: every line
+    after the first enrolment signed by a reviewer enrolled and unrevoked at that point, under a role they hold,
+    and chained to the line above. Returns the registry it establishes and its lines as parsed.
+
+    A redacted copy gives some lines by their hash only: those are "" in ``lines``, and ``hashes`` holds every
+    line's hash. A line given by its hash is never read, so it enrols, revokes and is checked as nothing: only the
+    line after it, if given, is checked against its hash."""
+    parsed, genesis = _parse(where, lines)
+    if genesis is None:
+        raise ValueError(f"{where} holds no reviewer enrolment")
+    return _replay(log, where, lines, parsed, genesis, hashes), parsed
+
+
+def events(lines: list[str]) -> list[int]:
+    """The numbers of a log's enrolment and revocation lines (and in a pack's, its releases)."""
+    return [d["_line"] for d in _parse("the decision log", lines)[0] if "event" in d]
+
+
+def line_hashes(hashes: list[str]) -> str:
+    """One hash over a log's line hashes, in order: what a redacted copy of the log can be checked against."""
+    return _sha("".join(f"{h}\n" for h in hashes))
+
+
+def _replay(log: Log, path: Path | str, lines: list[str], parsed: list[dict], genesis: dict,
+            hashes: list[str] | None = None) -> Registry:
     """The registry the log's signed enrolments establish, checking every line after the first enrolment."""
     n = genesis["_line"]
-    legacy = Legacy(lines=n - 1, sha256=_digest(lines[:n - 1]))
+    if hashes is None:
+        hashes = [_sha(line) for line in lines]
+        legacy = Legacy(lines=n - 1, sha256=_digest(lines[:n - 1]))
+    else:  # a redacted copy gives the lines before the first enrolment by hash: only their number can be checked
+        pinned = genesis.get("legacy")
+        legacy = Legacy(lines=n - 1, sha256=str(pinned.get("sha256") if isinstance(pinned, dict) else ""))
 
     def refuse(line: int, problem: str) -> ValueError:
         return ValueError(f"{path}, line {line}: {problem}. Every line after reviewers were enrolled must be "
@@ -278,13 +319,13 @@ def _replay(log: Log, path: Path, lines: list[str], parsed: list[dict], genesis:
                          "changed since the first enrolment pinned them; restore them")
     if genesis.get("reviewer") != first.id or genesis.get("by") != first.name or first.revoked:
         raise refuse(n, "the first enrolment is not signed by the reviewer it enrols")
-    if problem := _signature(registry, first, genesis) or _chained(genesis, lines):
+    if problem := _signature(registry, first, genesis) or _chained(genesis, hashes):
         raise refuse(n, problem)
     latest = str(genesis.get("at", ""))
     for d in parsed:
         if d["_line"] <= n:
             continue
-        problem = _problem(registry, d, lines)
+        problem = _problem(registry, d, hashes)
         if problem is None and str(d.get("at", "")) < latest:
             problem = f"dated {d.get('at')}, before the signed line above it ({latest}); times only move forward"
         if problem:
@@ -303,15 +344,15 @@ def _signature(registry: Registry, reviewer: Reviewer, d: dict) -> str | None:
     return None
 
 
-def _chained(d: dict, lines: list[str]) -> str | None:
+def _chained(d: dict, hashes: list[str]) -> str | None:
     n = d["_line"]
-    if d.get("seq") != n or d.get("prev") != _sha(lines[n - 2] if n > 1 else ""):
+    if d.get("seq") != n or d.get("prev") != (hashes[n - 2] if n > 1 else _sha("")):
         return ("out of sequence: it is not chained to the line above it (a signed line was replayed, moved or "
                 "removed)")
     return None
 
 
-def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
+def _problem(registry: Registry, d: dict, hashes: list[str]) -> str | None:
     """What is wrong with a line after the first enrolment, or None. A valid enrolment or revocation is applied to
     ``registry``, so each line is judged by the reviewers enrolled at that point in the log."""
     if not d.get("reviewer") or not d.get("sig"):
@@ -336,7 +377,7 @@ def _problem(registry: Registry, d: dict, lines: list[str]) -> str | None:
         return f"{reviewer.id} does not hold the {role} role this {event or 'decision'} needs"
     if d.get("by") != reviewer.name:
         return f"recorded under the name {d.get('by')!r}, not {reviewer.id}'s enrolled name"
-    if problem := _chained(d, lines):
+    if problem := _chained(d, hashes):
         return problem
     if event == "enrol":
         try:
@@ -404,12 +445,30 @@ def _check_pin(out: Path, log: str, registry: Registry) -> None:
                          f"'{registry.engagement}'}}")
 
 
-def _anchors(out: Path) -> list[tuple[str, dict]]:
-    """Every record of the log's head and registry kept outside the log: the anchor file, the copy in ``run.json``
-    and the copies in the assessment history."""
+def head_file(out: Path, log: str) -> Path | None:
+    """Where the operator keeps a copy of the log's head outside the directory, if anywhere: ``reviewers: {head:
+    <path>}`` in the manifest or ``pack.yaml``, relative to ``out`` unless absolute."""
+    pinned = _config(out, log).get("reviewers")
+    path = pinned.get("head") if isinstance(pinned, dict) else None
+    return Path(out) / str(path) if path else None
+
+
+def embeds_full_log(out: Path) -> bool:
+    """Whether an issued report carries the whole decision log, every ruling and its reason (``reviewers:
+    {embed_log: full}`` in the manifest), rather than the default: the log with only its enrolments, revocations
+    and sign-off line in full, and every other line by its hash."""
+    pinned = _config(out, ENGAGEMENT_LOG).get("reviewers")
+    return isinstance(pinned, dict) and pinned.get("embed_log") == "full"
+
+
+def _anchors(out: Path, log: str) -> list[tuple[str, dict]]:
+    """Every record of the log's head and registry kept outside the log: the anchor file, the copy in ``run.json``,
+    the copies in the assessment history, and the operator's copy (see ``head_file``)."""
     found = []
     sources = [(Path(out) / ANCHOR, None), (Path(out) / "run.json", "reviewers_anchor")]
     sources += [(p, "reviewers_anchor") for p in sorted((Path(out) / "history").glob("*/run.json"))]
+    if exported := head_file(out, log):
+        sources.append((exported, None))
     for path, key in sources:
         if not path.is_file():
             continue
@@ -419,7 +478,8 @@ def _anchors(out: Path) -> list[tuple[str, dict]]:
             raise ValueError(f"cannot read {path} ({exc}); restore it") from None
         anchor = data if key is None else data.get(key)
         if isinstance(anchor, dict) and anchor.get("engagement"):
-            found.append((path.relative_to(out).as_posix(), anchor))
+            where = path.relative_to(out).as_posix() if path.is_relative_to(out) else str(path)
+            found.append((where, anchor))
     return found
 
 
@@ -603,6 +663,8 @@ def _record_anchor(out: Path, registry: Registry) -> None:
     anchor = {"engagement": registry.engagement, "root": registry.root, "log_lines": len(lines),
               "log_sha256": _digest(lines)}
     _replace(Path(out) / ANCHOR, json.dumps(anchor, indent=2) + "\n")
+    if exported := head_file(out, registry.log):  # the copy those who can write the directory cannot reach
+        _replace(exported, json.dumps(anchor, indent=2) + "\n")
 
 
 def write(out: Path, log: str, registry: Registry | None, fields: dict, signer: Signer | None) -> dict:

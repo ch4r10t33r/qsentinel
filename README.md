@@ -241,13 +241,46 @@ report through review to the exports.
 
    `signoff` is refused while a finding awaits review or a reviewer-rated activity is unrated.
    Unexamined coverage areas stay listed but do not block it. It is also refused if `report.md` is not the
-   report the last `assess` wrote (its SHA-256 is kept in `run.json`), if `manifest.yaml` or the observations
-   changed since, or, where reviewers are enrolled, if `run.json` or the report names another root of trust
-   than the decision log. The report then starts with `> **ISSUED** Signed off by A. Reviewer`. A signed
-   sign-off also appends a `Sign-off signature` section: the signed line from `decisions.jsonl`, the signer's
-   public key and fingerprint, and the registry's root and id. The line's `subject_id` is the SHA-256 of the
-   report above that section, less its first line. (Someone who can write the directory can still replace
-   the report and its recorded digest together before sign-off; the reviewer signing reads what they sign.)
+   report the engagement's inputs produce: `signoff` renders the report again from the manifest, the
+   observations, the verified decision log and the intel pack the assessment used, at the time and date it
+   was made, with the model's answers reused from `agent_cache/` (nothing is asked again), and compares.
+   Replacing `report.md` and the digest `run.json` keeps of it is therefore not enough; changing an input
+   changes the report too. It is also refused, where reviewers are enrolled, if `run.json` names another root
+   of trust than the decision log. The report then starts with `> **ISSUED** Signed off by A. Reviewer`.
+
+   A signed sign-off also appends a `Sign-off signature` section: the signed line from `decisions.jsonl`, the
+   signer's public key and fingerprint, the registry's root and id, the decision log's head, and the decision
+   log up to the sign-off (`log`, compressed). The line's `subject_id` is the SHA-256 of the report above that
+   section, less its first line. A report travels beyond the client, to auditors and regulators, so by default
+   the log is redacted (`log_form: redacted`): the enrolments, revocations and the sign-off line in full, and
+   every other line by its SHA-256 only. It carries no ruling, no finding id and no reason. `reviewers:
+   {embed_log: full}` in `manifest.yaml` embeds the whole log instead (`log_form: full`), which discloses every
+   ruling: what was accepted, confirmed, rejected or rated, by whom, when, on which findings and files, and
+   the free-text reason given. The section says which form it carries. A client checks the report with only
+   the report and the root fingerprint agreed with the assessor:
+
+   ```bash
+   qsentinel verify-report report.md --root ed25519:… [--engagement <id>] [--previous earlier-report.md]
+   ```
+
+   It replays the embedded log's full lines as the engagement does: the signer must have been enrolled with
+   `signoff` under that root, by enrolments each signed in turn back to the root's own, and not revoked before
+   signing; the sign-off line must be the log's last and its signature must hold; and the report must be the
+   text it signs. A line given by its hash is never replayed, so whatever it was, it enrols and revokes no
+   one. That cannot be used to hide a revocation: the sign-off line, signed, names the log it follows (its
+   length, a hash over its line hashes, and which lines are enrolments and revocations), each of those must
+   be given in full, and a changed, added or removed line is refused. `--previous` takes a report issued
+   earlier for the same engagement: the new report's log must start with all of that one's lines, compared by
+   their hashes, so lines removed since (a rolled-back log) are caught, and so is a line the earlier report
+   shows as an enrolment or revocation that the new one gives by its hash. It exits 0 when everything holds
+   and 1, saying what does not, otherwise (a report with no signature section included).
+
+   What the signature cannot rule out is the signer's own lie. A key kept after its revocation can sign a
+   sign-off that names its revocation as a ruling, and a redacted report of it verifies on its own, as a
+   report whose whole log was cut off above the revocation would. Checked with `--previous` against a report
+   issued after the revocation, both are refused. Likewise, the redacted lines between two full lines are
+   held to the log by the signer's word: a dishonest signer can name hashes of a log other than the one their
+   sign-off follows, and only the whole log (or `reviewers: {head: <path>}`, below) shows that.
 
 7. Export:
 
@@ -416,10 +449,19 @@ A pack that never enrolled reviewers works as before.
   enrolment with the pinned key is accepted (under the pinned registry id, if one is given; generate one with
   `python3 -c "import secrets; print(secrets.token_hex(16))"`), and decisions under free-text names are refused.
 - Short of rewriting everything, removing lines is noticed: a log that no longer starts with the lines pinned
-  in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused. The anchor file is plain JSON,
-  though, so the newest lines can be cut off and the anchor rewritten to match until `assess` (or a signed
-  sign-off) has copied the head elsewhere; a pin does not prevent that. Keep the issued report and `run.json`
-  outside the directory too.
+  in `reviewers_anchor.json`, `run.json` or any `history/*/run.json` is refused. Those are files in the same
+  directory, though, so the newest lines can be cut off and all of them rewritten to match. Two things catch
+  that from outside it:
+  - Every issued report carries its log, redacted or whole (see `verify-report --previous` above): a client
+    holding an earlier report detects a later one issued on a log that lost lines. Lines cut after the last issued report and
+    before the next are noticed only when the next one is checked against it.
+  - `reviewers: {head: <path>}` in `manifest.yaml` (or a pack's `pack.yaml`) names a file somewhere only the
+    operator can write. Every write keeps the log's head there and every read checks it, so a log cut short is
+    refused even when everything in the directory was rewritten. It protects only as well as that location;
+    the setting itself sits in the manifest, like the pin. Nothing is sent over a network.
+- Sign-off proves the report follows from the inputs in the directory, not that those inputs are genuine:
+  observations arrive as signed bundles (see below), but someone who can write the directory can change them
+  before `assess` and sign-off. A model's answers are taken from `agent_cache/` as stored.
 
 ### Move evidence out of the client network
 
@@ -796,7 +838,8 @@ and the collectors (the image has it).
 | `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling; the note names the file and its target. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted. Files are recorded under the target as the manifest names it, so moving or renaming a target lapses every acceptance and rejection on it, and a collector that scans a different temporary checkout path on each run lapses them on every run: give any target with rulings a stable name (a fixed checkout path) |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
-| `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated |
+| `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated, or if `report.md` is not what the inputs re-render to |
+| `verify-report <report.md> --root <fingerprint> [--engagement <id>] [--previous <earlier report.md>]` | Checks an issued report on its own: its sign-off signature, that the signer was enrolled with `signoff` under the root and not revoked, that the text is what was signed, and with `--previous` that its decision log extends the earlier report's. Exits 1 if anything does not hold |
 | `decide`, `rate`, `cover`, `signoff` with `--as <id> --key <file>` | Where reviewers are enrolled: records the decision as that reviewer, signed, if they hold the role (`scope` for targets, `review` for findings, ratings and coverage, `signoff` for the report). `--by` is refused there, and `--as` where nobody is enrolled. See [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue) |
 | `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
 | `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... (--key <own key> \| --public-key <key> --as <id> --key <file>)` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment is signed with the new reviewer's own key, becomes the root of trust (its fingerprint is printed) and pins the decisions recorded so far as legacy; later ones are signed by a reviewer holding `signoff` (in a pack, `knowledge`) |

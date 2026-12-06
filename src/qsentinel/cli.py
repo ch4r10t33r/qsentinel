@@ -116,6 +116,12 @@ def main() -> None:
     p = sub.add_parser("dashboard", help="write a self-contained HTML dashboard of every recorded assessment")
     p.add_argument("out", type=Path)
     p.add_argument("-o", "--file", type=Path, required=True)
+    p = sub.add_parser("verify-report", help="check an issued report's sign-off signature against a root of trust")
+    p.add_argument("report", type=Path, help="the issued report.md")
+    p.add_argument("--root", required=True, help="the root of trust fingerprint agreed with the assessor (ed25519:...)")
+    p.add_argument("--engagement", help="the registry id agreed with it, if any")
+    p.add_argument("--previous", type=Path, help="an earlier report issued for the same engagement: this one's "
+                   "decision log must extend it")
     p = sub.add_parser("intake", help="receive signed evidence bundles from scheduled collectors")
     p.add_argument("--root", type=Path, required=True, help="directory holding one engagement directory per client")
     p.add_argument("--keys", type=Path, required=True, help="YAML mapping each client_id to its bundle key")
@@ -442,6 +448,17 @@ def _dispatch(args) -> None:
             for item in changed[kind]:
                 print(f"  {kind:10} {item['priority']:8} {item['system']} / {item['algorithm']} ({item['usage']})"
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
+
+    elif args.command == "verify-report":
+        from .report.verify import verify_report
+        checked = verify_report(args.report, args.root, args.engagement, args.previous)
+        print(f"verified: {args.report} was signed off by {checked.name} (reviewer {checked.signer}) on "
+              f"{checked.signed_at[:10]}, enrolled with signoff under root of trust {checked.root} (registry "
+              f"{checked.engagement}), and is unchanged since. Decision log ({checked.form}) head: "
+              f"{checked.head['log_lines']} lines, SHA-256 of "
+              + (f"its lines {checked.head['log_sha256']}" if checked.form == "full"
+                 else f"its last line {checked.head['last_line_sha256']}")
+              + (f"; it extends the log {args.previous} was issued on" if args.previous else ""))
 
     elif args.command == "dashboard":
         _refuse_own_file(args.file, args.out, "dashboard")

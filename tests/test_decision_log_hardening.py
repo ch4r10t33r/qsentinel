@@ -5,6 +5,7 @@ appended again, lines reordered, or the newest lines cut off would each change a
 signature valid. Each line is therefore chained to the one above it, and the log's head is pinned outside it.
 """
 
+import hashlib
 import json
 import os
 
@@ -211,9 +212,13 @@ def test_a_signed_sign_off_records_the_registry_and_log_it_was_made_against(enga
         review.rate(out, dimension, 1, "", "rated for this test", signer=me)
     pipeline.assess(out, today=TODAY)
     before = reviewers.read_anchor(out)
+    log = lines(out)
     review.signoff(out, "", signer=me)
     report = json.loads(lines(out)[-1])
-    assert report["subject_type"] == "report" and report["anchor"] == before
+    # Also the log's enrolments and revocations, and a hash over its line hashes, for a redacted copy (issue #69).
+    commitment = {"events": reviewers.events(log),
+                  "line_hashes": reviewers.line_hashes([hashlib.sha256(x.encode()).hexdigest() for x in log])}
+    assert report["subject_type"] == "report" and report["anchor"] == before | commitment
     assert before["engagement"] == reviewers.load(out).engagement and before["log_lines"] == len(lines(out)) - 1
 
 

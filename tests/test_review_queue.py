@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 import pytest
 
 from helpers import enrol_reviewer
-from qsentinel import review, reviewers
+from qsentinel import pipeline, review, reviewers
 from qsentinel.models import Confidence, CryptoAsset, Exposure, Occurrence, Usage
 from qsentinel.review_queue import Queue
 
@@ -169,7 +169,7 @@ def test_a_refused_decision_is_reported_on_the_page_not_recorded(serve):
     assert decisions(out) == []
 
 
-def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait(serve):
+def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait(serve, monkeypatch):
     out, client = serve(["signoff"])
     client.login()
     client.post("/signoff", {"csrf": client.csrf()})
@@ -182,6 +182,7 @@ def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait
         **run, "pending_reviews": 0, "report_sha256": review.report_digest(report),
         "reviewers_root": {"engagement": registry.engagement, "fingerprint": registry.root}}), encoding="utf-8")
     (out / "report.md").write_text(report, encoding="utf-8")
+    monkeypatch.setattr(pipeline, "rerender", lambda out: report)  # this engagement is a stub, never assessed
     client.post("/signoff", {"csrf": client.csrf()})
     [d] = decisions(out)
     assert d["subject_type"] == "report" and d["reviewer"] == "arao"

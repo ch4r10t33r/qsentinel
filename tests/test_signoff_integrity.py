@@ -10,11 +10,12 @@ the signed line and the keys needed to check it.
 import hashlib
 import json
 import re
+import shutil
 
 import pytest
 from test_reviewers import engagement, enrol  # noqa: F401 - engagement is a fixture
 
-from helpers import TODAY
+from helpers import TODAY, FakeLLM
 from qsentinel import pipeline, review, reviewers
 from qsentinel.report import dashboard
 
@@ -79,14 +80,15 @@ def test_a_root_recorded_in_run_json_must_be_the_logs(ready):
         dashboard.render(out)
 
 
-def test_a_report_naming_another_root_is_refused_even_with_a_matching_digest(ready):
-    """Whoever rewrites report.md can recompute its digest in run.json too; the root it names is checked."""
+def test_a_report_replaced_with_its_digest_is_refused_because_signoff_re_renders_it(ready):
+    """Whoever rewrites report.md can recompute its digest in run.json too (here, naming another root); sign-off
+    renders the report again from the verified inputs and refuses one that differs."""
     out, me = ready
     text = (out / "report.md").read_text(encoding="utf-8").replace(reviewers.load(out).root, FAKE_ROOT)
     (out / "report.md").write_text(text, encoding="utf-8")
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     (out / "run.json").write_text(json.dumps({**run, "report_sha256": review.report_digest(text)}), encoding="utf-8")
-    refused(out, me, f"names root of trust {FAKE_ROOT}")
+    refused(out, me, "is not the report the engagement's inputs produce")
 
 
 def test_the_issued_report_carries_its_signed_sign_off(ready):
@@ -103,3 +105,45 @@ def test_the_issued_report_carries_its_signed_sign_off(ready):
     assert reviewers.verify_signature(block["public_key"], line, block["engagement"])
     assert line["subject_id"] == hashlib.sha256(review.report_body(issued).encode()).hexdigest()  # this report
     assert "<b>Issued.</b>" in dashboard.render(out)  # the block is not part of what was signed
+
+
+def model_assessed(engagement, tmp_path):  # noqa: F811
+    out, _ = engagement
+    me = enrol(out, tmp_path, "chief", ["review", "signoff"])
+    for finding in review.pending(out)[1]:
+        review.decide(out, finding["id"], True, "", signer=me)
+    for dimension in review.unrated(out):
+        review.rate(out, dimension, 1, "", "rated for this test", signer=me)
+    pipeline.assess(out, llm=FakeLLM("A summary the model drafted for this test."), today=TODAY)
+    assert "A summary the model drafted for this test." in (out / "report.md").read_text(encoding="utf-8")
+    return out, me
+
+
+def test_a_model_drafted_report_is_re_rendered_from_the_model_answers_the_assessment_stored(engagement, tmp_path):  # noqa: F811
+    """Sign-off renders the report again without asking the model anything: answers come from agent_cache/,
+    as the assessment stored them. Without them, the report cannot be shown to follow from its inputs."""
+    out, me = model_assessed(engagement, tmp_path)
+    agent_log = (out / "agent_log.jsonl").read_bytes()
+    review.signoff(out, "", signer=me)
+    assert (out / "agent_log.jsonl").read_bytes() == agent_log  # nothing asked, nothing recorded
+    assert (out / "report.md").read_text(encoding="utf-8").startswith(review.ISSUED)
+
+
+def test_without_the_stored_model_answers_sign_off_is_refused(engagement, tmp_path):  # noqa: F811
+    out, me = model_assessed(engagement, tmp_path)
+    shutil.rmtree(out / "agent_cache")
+    refused(out, me, "is not the report the engagement's inputs produce")
+
+
+def test_inputs_changed_with_their_recorded_digests_are_refused(ready):
+    """Rewriting an input and the digest run.json keeps of it still changes what the report re-renders to."""
+    out, me = ready
+    decided = (out / "decisions.jsonl").read_bytes()
+    manifest = (out / "manifest.yaml").read_text(encoding="utf-8")
+    (out / "manifest.yaml").write_text(manifest.replace("criticality: 5", "criticality: 1"), encoding="utf-8")
+    assert (out / "manifest.yaml").read_text(encoding="utf-8") != manifest
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    run["manifest_sha256"] = hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest()
+    (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    refused(out, me, "is not the report the engagement's inputs produce")
+    assert (out / "decisions.jsonl").read_bytes() == decided
