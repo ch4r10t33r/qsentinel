@@ -25,6 +25,18 @@ ARTEFACTS = {
 }
 
 
+def _refuse_own_file(file: Path, out: Path, what: str) -> None:
+    """Refuse to write `what` over one of the engagement's artefacts or anything under its subdirectories."""
+    # By file identity, not path text: on a case-insensitive filesystem OUT/INVENTORY.json is
+    # out/inventory.json, and a hard link is the artefact under another name.
+    target, engagement = file.resolve(), out.resolve()
+    inside = [p for p in (target, *target.parents) if p.exists() and p.samefile(engagement)]
+    if (inside and (inside[0] != target.parent or target.name.lower() in ARTEFACTS)) or (target.exists() and any(
+        (engagement / n).exists() and target.samefile(engagement / n) for n in ARTEFACTS
+    )):
+        raise ValueError(f"{file} is one of the engagement's own files: write the {what} elsewhere")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="qsentinel", description="Post-quantum readiness assessment")
     parser.add_argument("--version", action="version", version=f"qsentinel {__version__}")
@@ -218,14 +230,7 @@ def _dispatch(args) -> None:
         inventory = args.out / "inventory.json"
         if not inventory.exists():
             raise ValueError(f"{args.out} has no assessment yet: run `qsentinel assess {args.out}` first")
-        # By file identity, not path text: on a case-insensitive filesystem OUT/INVENTORY.json is
-        # out/inventory.json, and a hard link is the artefact under another name.
-        target, engagement = args.file.resolve(), args.out.resolve()
-        inside = [p for p in (target, *target.parents) if p.exists() and p.samefile(engagement)]
-        if (inside and (inside[0] != target.parent or target.name.lower() in ARTEFACTS)) or (target.exists() and any(
-            (engagement / n).exists() and target.samefile(engagement / n) for n in ARTEFACTS
-        )):
-            raise ValueError(f"{args.file} is one of the engagement's own files: write the backlog elsewhere")
+        _refuse_own_file(args.file, args.out, "backlog")
         if args.file.exists() and not args.force:
             raise ValueError(f"{args.file} already exists: pass --force to overwrite it")
         if not args.file.parent.is_dir():
@@ -261,6 +266,7 @@ def _dispatch(args) -> None:
                       f" at {item['location']}" + (f"  [{item[detail]}]" if detail else ""))
 
     elif args.command == "dashboard":
+        _refuse_own_file(args.file, args.out, "dashboard")
         page = dashboard.render(args.out)
         try:
             args.file.write_text(page, encoding="utf-8")  # the page declares utf-8, whatever the locale

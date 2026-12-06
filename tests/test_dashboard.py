@@ -3,8 +3,11 @@ is signed off, and show the same figures as the recorded assessments: a fix must
 shows and never appear as a new finding, and dismissed, test-code and no-risk findings must not count."""
 
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime
 from html import escape
 
@@ -338,3 +341,23 @@ def test_dashboard_needs_an_assessment(tmp_path):
     with pytest.raises(ValueError, match="no recorded assessment"):
         dashboard.render(tmp_path)
 
+
+def _cli(*argv):
+    return subprocess.run([sys.executable, "-m", "qsentinel.cli", "dashboard", *map(str, argv)],
+                          capture_output=True, text=True)
+
+
+def test_the_command_never_overwrites_the_engagement(tmp_path):
+    """A dashboard written over report.md or inventory.json destroys the assessment it shows: review,
+    signoff and every later dashboard read those files."""
+    _, _, out = run(tmp_path, [system()])
+    before = {n: (out / n).read_bytes() for n in ("report.md", "inventory.json")}
+    os.link(out / "inventory.json", tmp_path / "linked.html")
+    for target in (out / "report.md", out / "inventory.json", out / HISTORY / "dash.html", tmp_path / "linked.html"):
+        result = _cli(out, "-o", target)
+        assert result.returncode == 1 and "engagement's own files" in result.stderr, target
+    assert {n: (out / n).read_bytes() for n in before} == before
+    assert not (out / HISTORY / "dash.html").exists()
+
+    elsewhere = tmp_path / "dashboard.html"
+    assert _cli(out, "-o", elsewhere).returncode == 0 and "<html" in elsewhere.read_text(encoding="utf-8")
