@@ -177,8 +177,11 @@ def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait
     assert "still await review" in page and decisions(out) == []
 
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    (out / "run.json").write_text(json.dumps({**run, "pending_reviews": 0}), encoding="utf-8")
-    (out / "report.md").write_text("> **DRAFT** not signed off\n# Report\n", encoding="utf-8")
+    report, registry = "> **DRAFT** not signed off\n# Report\n", reviewers.load(out)
+    (out / "run.json").write_text(json.dumps({  # as assess would record it, with nothing left to review
+        **run, "pending_reviews": 0, "report_sha256": review.report_digest(report),
+        "reviewers_root": {"engagement": registry.engagement, "fingerprint": registry.root}}), encoding="utf-8")
+    (out / "report.md").write_text(report, encoding="utf-8")
     client.post("/signoff", {"csrf": client.csrf()})
     [d] = decisions(out)
     assert d["subject_type"] == "report" and d["reviewer"] == "arao"

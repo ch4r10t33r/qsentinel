@@ -244,11 +244,14 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
     }, indent=2), encoding="utf-8")
     (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2), encoding="utf-8")
     report = out / "report.md"
-    report.write_text(render(
+    text = render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
         dependencies=dependencies, alerted=alerted, changes=changes, migration=migration,
-    ), encoding="utf-8")
+    )
+    report.write_text(text, encoding="utf-8")
+    run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
+    (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     history.snapshot(out)
     return report

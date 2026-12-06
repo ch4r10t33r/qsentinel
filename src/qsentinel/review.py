@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from . import reviewers
@@ -13,6 +14,19 @@ from .models import CryptoAsset, FindingKind
 from .reviewers import Signer
 
 DRAFT, ISSUED = "> **DRAFT**", "> **ISSUED**"
+# Opens the block `signoff` appends to an issued report: the signed sign-off line, the signer's public key and the
+# registry's root, so the report carries what is needed to check its signature.
+SIGNATURE = "\n## Sign-off signature\n"
+
+
+def report_body(text: str) -> str:
+    """What a sign-off covers: the report without its status line and without the signature block."""
+    _, _, body = text.partition("\n")
+    return body.split(SIGNATURE, 1)[0]
+
+
+def report_digest(text: str) -> str:
+    return hashlib.sha256(report_body(text).encode()).hexdigest()
 
 
 def load_proposals(out: Path) -> list[dict]:
@@ -131,6 +145,11 @@ def signoff(out: Path, by: str, signer: Signer | None = None) -> None:
     out = Path(out)
     if signer is not None:
         signer.require("report")  # who may sign off is settled before whether the report is ready
+    with reviewers.locked(out):  # the sign-off line read back below is the one just written
+        _signoff(out, by, signer)
+
+
+def _signoff(out: Path, by: str, signer: Signer | None) -> None:
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     if waiting := run["pending_reviews"]:
         raise ValueError(f"{waiting} finding(s) still await review; resolve them and re-run assess first")
@@ -138,10 +157,43 @@ def signoff(out: Path, by: str, signer: Signer | None = None) -> None:
     if unscored:
         raise ValueError(f"rubric activities not rated: {', '.join(unscored)}. Rate each with `qsentinel rate` "
                          "and re-run assess first")
+    _check_run(out, run)
     report = out / "report.md"
-    _, body = report.read_text(encoding="utf-8").split("\n", 1)
+    text = report.read_text(encoding="utf-8")
+    body = report_body(text)
+    if run.get("report_sha256") != report_digest(text):
+        raise ValueError(f"{report} is not the report the last assessment wrote (it was changed since, or the "
+                         "assessment recorded no digest of it); re-run assess and sign off the report it writes")
+    registry = reviewers.load(out)
+    if registry is not None and (stray := set(re.findall(r"ed25519:[0-9a-f]{64}", body)) - {registry.root}):
+        raise ValueError(f"{report} names root of trust {', '.join(sorted(stray))}, but this engagement's reviewers "
+                         f"are rooted in {registry.root}; re-run assess")
     decision = DecisionStore(out).add("report", hashlib.sha256(body.encode()).hexdigest(), True, by, signer=signer,
                                       anchor=reviewers.read_anchor(out) if signer else None)
-    root = reviewers.load(out).root if decision.reviewer else ""  # type: ignore[union-attr]  # signed: enrolled
-    who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {root})" if decision.reviewer else decision.by
-    report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}", encoding="utf-8")
+    if registry is None or decision.reviewer is None:
+        report.write_text(f"{ISSUED} Signed off by {decision.by} on {decision.at[:10]}.\n{body}", encoding="utf-8")
+        return
+    line = json.loads(reviewers.read_log(out / reviewers.ENGAGEMENT_LOG)[-1])
+    signer_key = registry.get(decision.reviewer).public_key  # type: ignore[union-attr]  # enrolled: it just signed
+    block = {"line": line, "public_key": signer_key, "fingerprint": reviewers.fingerprint(signer_key),
+             "root": registry.root, "engagement": registry.engagement}
+    who = f"{decision.by} (reviewer {decision.reviewer}, signed under root {registry.root})"
+    report.write_text(f"{ISSUED} Signed off by {who} on {decision.at[:10]}.\n{body}{SIGNATURE}\n"
+                      "The sign-off line as recorded in the engagement's `decisions.jsonl`, with the signer's public key "
+                      "and the registry's root of trust. It signs the SHA-256 of this report above this section "
+                      "(less the first line), as `subject_id`.\n\n"
+                      f"```json\n{json.dumps(block, indent=2)}\n```\n", encoding="utf-8")
+
+
+def _check_run(out: Path, run: dict) -> None:
+    """The last assessment's record must be of these inputs and of this engagement's registry."""
+    inputs = {"manifest_sha256": (out / "manifest.yaml", lambda p: p.read_bytes()),  # as assess hashed each
+              "observations_sha256": (out / "observations.jsonl", lambda p: p.read_text(encoding="utf-8").encode())}
+    for key, (path, read) in inputs.items():
+        if path.exists() and run.get(key) != hashlib.sha256(read(path)).hexdigest():
+            raise ValueError(f"{path.name} has changed since the last assessment; re-run assess first")
+    registry = reviewers.load(out)
+    recorded = run.get("reviewers_root")
+    actual = {"engagement": registry.engagement, "fingerprint": registry.root} if registry else None
+    if recorded != actual:
+        raise ValueError(f"run.json records reviewer root {recorded}, but the decision log's is {actual}; re-run assess")

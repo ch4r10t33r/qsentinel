@@ -240,8 +240,14 @@ report through review to the exports.
    ```
 
    `signoff` is refused while a finding awaits review or a reviewer-rated activity is unrated.
-   Unexamined coverage areas stay listed but do not block it. The report then starts with
-   `> **ISSUED** Signed off by A. Reviewer`.
+   Unexamined coverage areas stay listed but do not block it. It is also refused if `report.md` is not the
+   report the last `assess` wrote (its SHA-256 is kept in `run.json`), if `manifest.yaml` or the observations
+   changed since, or, where reviewers are enrolled, if `run.json` or the report names another root of trust
+   than the decision log. The report then starts with `> **ISSUED** Signed off by A. Reviewer`. A signed
+   sign-off also appends a `Sign-off signature` section: the signed line from `decisions.jsonl`, the signer's
+   public key and fingerprint, and the registry's root and id. The line's `subject_id` is the SHA-256 of the
+   report above that section, less its first line. (Someone who can write the directory can still replace
+   the report and its recorded digest together before sign-off; the reviewer signing reads what they sign.)
 
 7. Export:
 
