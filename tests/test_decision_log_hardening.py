@@ -262,3 +262,15 @@ def test_a_signer_loaded_before_revocation_records_nothing_after_it(two_rulings,
         review.decide(out, finding, False, "", "after revocation", signer=alice)
     assert lines(out) == before
     DecisionStore(out).latest("finding")
+
+
+def test_a_decision_is_never_appended_to_a_log_that_was_cut_short(two_rulings, tmp_path):
+    """Appending re-pins the log's head. Were the log not checked first, the next honest decision after a line
+    was cut off would pin the shorter log, and the cut ruling would be gone without trace."""
+    out, finding = two_rulings
+    alice = reviewers.signer(out, "alice", tmp_path / "alice.key")  # loaded once, as a running queue does
+    (out / "decisions.jsonl").write_text("\n".join(lines(out)[:-1]) + "\n", encoding="utf-8")  # Bob's ruling cut
+    before = (out / "decisions.jsonl").read_bytes()
+    with pytest.raises(ValueError, match=r"first 6 decision line\(s\), pinned in reviewers_anchor.json"):
+        review.decide(out, finding, False, "", "an honest ruling", signer=alice)
+    assert (out / "decisions.jsonl").read_bytes() == before
