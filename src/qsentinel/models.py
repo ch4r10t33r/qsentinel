@@ -177,6 +177,9 @@ class Coverage(BaseModel):
     observations: int = 0
     limitations: list[str] = []
     error: str | None = None
+    # Whether a path target is a file (a Socket export, a single log) rather than a folder, recorded when it was
+    # collected, where the target exists. None for a host target, and in runs from before it was recorded.
+    target_is_file: bool | None = None
     suppressed: list[Observation] = []  # matches a marker says describe cryptography, with its reason
     in_comments: list[Observation] = []  # matches in comments or docstrings: mentions, not use
 

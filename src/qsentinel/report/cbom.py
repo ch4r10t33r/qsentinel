@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePath
 
 from .. import __version__
-from ..models import CryptoAsset, Exposure, FindingKind, Occurrence, Usage
+from ..models import Coverage, CryptoAsset, Exposure, FindingKind, Occurrence, Usage
 
 _PRIMITIVE = {
     Usage.KEY_EXCHANGE: "key-agree",
@@ -16,25 +16,30 @@ _PRIMITIVE = {
 }
 
 
-EXPORTS = (".json", ".jsonl", ".ndjson")  # file targets (a Socket export): their locations sit beside them
+EXPORTS = (".json", ".jsonl", ".ndjson")  # a run that did not record it: a file target is guessed by its name
 
 
-def location_root(target: str) -> str:
-    """The folder a target's file:line locations are relative to. Decided from the name alone, since the
-    assessment may run where the target does not exist."""
-    return str(PurePath(target).parent) if PurePath(target).suffix in EXPORTS else target.rstrip("/")
+def location_root(target: str, is_file: bool | None = None) -> str:
+    """The folder a target's file:line locations are relative to: a file target's (a Socket export's locations
+    sit beside it), or the target itself. ``is_file`` is recorded at collect time (``Coverage.target_is_file``),
+    since the assessment may run where the target does not exist; a run from before that guesses by suffix."""
+    if is_file is None:
+        is_file = PurePath(target).suffix in EXPORTS
+    return str(PurePath(target).parent) if is_file else target.rstrip("/")
 
 
-def _occurrence(o: Occurrence) -> dict:
+def _occurrence(o: Occurrence, files: dict[str, bool]) -> dict:
     """CycloneDX occurrence: file and line kept apart when the location is file:line."""
     path, _, line = o.location.partition(" ")[0].rpartition(":")
     # Only a path target has files and lines; host:443 is a port, not a line.
     if o.target.startswith(("/", ".")) and path and line.isdigit():
-        return {"location": f"{location_root(o.target)}/{path}", "line": int(line), "additionalContext": o.evidence}
+        return {"location": f"{location_root(o.target, files.get(o.target))}/{path}", "line": int(line),
+                "additionalContext": o.evidence}
     return {"location": o.location, "additionalContext": f"{o.target}: {o.evidence}"}
 
 
-def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
+def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] | None = None) -> dict:
+    files = {c.target: c.target_is_file for c in coverage or [] if c.target_is_file is not None}
     components = []
     for a in assets:
         # qsentinel: describes-crypto-begin reads the family name of a finding
@@ -49,7 +54,7 @@ def to_cbom(assets: list[CryptoAsset], client_id: str) -> dict:
             "bom-ref": a.id,
             "name": a.algorithm,
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
-            "evidence": {"occurrences": [_occurrence(o) for o in a.occurrences]
+            "evidence": {"occurrences": [_occurrence(o, files) for o in a.occurrences]
                          or [{"location": loc} for loc in a.locations]},
             "properties": [p for p in [
                 {"name": "qsentinel:system", "value": a.system},

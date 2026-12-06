@@ -16,7 +16,7 @@ from ..agents import parse_json_list
 from ..knowledge import UNRECOGNISED, known_name
 from ..models import FixRoute, Observation, Usage
 from . import Collector, register
-from .source_code import CERTIFICATES, CONFIG, iter_source_files
+from .source_code import CERTIFICATES, CONFIG, NotRead, iter_source_files, readable
 
 MAX_CHARS = 60_000
 CONTEXT_CHARS = 8_000  # budget for definitions from other files, per analysed file
@@ -62,10 +62,15 @@ class CodeAnalystCollector(Collector):
         if self.llm is None:
             raise RuntimeError("code_analyst needs the LLM enabled in the manifest")
         root = Path(target)
-        out, no_hint, too_big, rejected, with_context, unknown = [], 0, 0, 0, 0, 0
+        out, no_hint, too_big, rejected, with_context, unknown, not_read = [], 0, 0, 0, 0, 0, 0
         files = list(iter_source_files(root))
         for path in files:
-            text = path.read_text(errors="ignore")
+            # What source_code reads: a component's <script> blocks, a notebook's code cells (never its outputs).
+            try:
+                text, places = readable(path, path.read_text(errors="ignore"))
+            except NotRead:
+                not_read += 1
+                continue
             if not HINT.search(text):
                 no_hint += 1
                 continue
@@ -85,7 +90,7 @@ class CodeAnalystCollector(Collector):
                     isinstance(line, int) and 1 <= line <= len(lines)
                     and isinstance(quote, str) and quote.strip() and quote in lines[line - 1]
                 )
-                if not cited or not isinstance(algorithm, str):
+                if not cited or not isinstance(line, int) or not isinstance(algorithm, str):
                     rejected += 1
                     continue
                 # Observations leave the client network, so only the knowledge base's name for the algorithm
@@ -95,7 +100,8 @@ class CodeAnalystCollector(Collector):
                 usage = claim.get("usage")
                 bits = claim.get("key_bits")
                 out.append(Observation(
-                    collector=self.name, origin="llm", target=target, location=f"{rel}:{line}",
+                    collector=self.name, origin="llm", target=target,
+                    location=f"{rel}:{places[line - 1] if places else line}",
                     algorithm_raw=name or UNRECOGNISED,
                     usage=Usage(usage) if usage in {u.value for u in Usage} else Usage.UNKNOWN,
                     key_bits=bits if isinstance(bits, int) and name else None,
@@ -112,6 +118,8 @@ class CodeAnalystCollector(Collector):
             )
         if too_big:
             limitations.append(f"{too_big} file(s) over {MAX_CHARS} characters were skipped.")
+        if not_read:
+            limitations.append(f"{not_read} notebook(s) whose code cells could not be read as Python were not sent.")
         if rejected:
             limitations.append(f"{rejected} model claim(s) were dropped because the cited line did not contain the quote.")
         if unknown:
@@ -131,12 +139,15 @@ def cross_file_context(path: Path, text: str, files: list[Path], root: Path) -> 
     used = set(re.findall(r"\w+", text))
     parts, budget = [], CONTEXT_CHARS
     for other in files:
-        if other == path or other.suffix in CERTIFICATES or SECRET_FILES.search(other.name) or budget <= 0:
+        if other == path or other.suffix.lower() in CERTIFICATES or SECRET_FILES.search(other.name) or budget <= 0:
             continue
-        config = other.suffix in CONFIG
+        config = other.suffix.lower() in CONFIG
         if not (other.name in text if config else other.stem in imported):
             continue
-        lines = other.read_text(errors="ignore").splitlines()
+        try:
+            lines = readable(other, other.read_text(errors="ignore"))[0].splitlines()
+        except NotRead:
+            continue
         if config:
             picked = list(enumerate(lines, 1))
         else:

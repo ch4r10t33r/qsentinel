@@ -50,6 +50,7 @@ suppress anything.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -100,15 +101,18 @@ _HASH = Syntax(line=("#",))
 _SHELL = Syntax(line=("#",), heredoc=True)
 _YAML = Syntax(line=("#",), yaml_block=True)
 _INI = Syntax(line=("#",), full_line=(";",))
+_PYTHON = Syntax(line=("#",), docstrings=True)
+# By lower-case suffix. .vue and .svelte are their <script> blocks and .ipynb its code cells, as
+# source_code.readable extracts them: pass that text, not the file's.
 SYNTAX: dict[str, Syntax] = {
-    ".py": Syntax(line=("#",), docstrings=True),
+    **dict.fromkeys((".py", ".pyx", ".pxd", ".pxi", ".ipynb"), _PYTHON),
     **dict.fromkeys((".c", ".h", ".m"), _C),
     ".rs": Syntax(line=("//",), block=("/*", "*/"), carry_quotes='"', rust_raw=True),
     **dict.fromkeys((".cc", ".cpp", ".hpp", ".mm"), _CPP),
     ".cs": Syntax(line=("//",), block=("/*", "*/"), verbatim=True, strings=(_DQ3,)),
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".swift", ".gradle"), _TRIPLE),
+    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".swift", ".gradle", ".groovy", ".gvy"), _TRIPLE),
     ".dart": Syntax(line=("//",), block=("/*", "*/"), strings=(_DQ3, ("'''", "'''"))),
-    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".go"), _JS),
+    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".go", ".vue", ".svelte"), _JS),
     ".php": Syntax(line=("//", "#"), block=("/*", "*/"), heredoc=True, not_comment=("#[",), carry_quotes="\"'"),
     **dict.fromkeys((".sh", ".bash", ".zsh", ".rb", ".pl"), _SHELL),
     **dict.fromkeys((".ex", ".exs", ".ps1", ".toml", ".conf", ".properties"), _HASH),
@@ -131,7 +135,7 @@ def syntax_for(path: Path) -> Syntax | None:
         return _SHELL
     if path.name.endswith(".Caddyfile"):
         return _HASH
-    return SYNTAX.get(path.suffix)
+    return SYNTAX.get(path.suffix.lower())
 
 
 @dataclass(frozen=True)
@@ -383,8 +387,9 @@ class Tally:
     suppressed: int = 0
     problems: list[str] = field(default_factory=list)  # "file:line: why the marker is not honoured"
 
-    def add_problems(self, relative: Path, markers: Markers) -> None:
-        self.problems += [f"{relative}:{n}: {why}" for n, why in markers.problems]
+    def add_problems(self, relative: Path, markers: Markers, at: Callable[[int], object] = str) -> None:
+        """``at`` gives a line's location: a notebook's lines are numbered within its code cells."""
+        self.problems += [f"{relative}:{at(n)}: {why}" for n, why in markers.problems]
 
     def limitations(self) -> list[str]:
         out = []

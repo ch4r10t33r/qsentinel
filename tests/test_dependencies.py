@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from helpers import REPO, run, system
+from helpers import REPO, TODAY, run, system
+from qsentinel import pipeline
 from qsentinel.collectors import lockfiles
 from qsentinel.engine.scoring import credits
 from qsentinel.knowledge import load_libraries
-from qsentinel.models import Confidence, CryptoAsset, FixRoute, Package, Usage
+from qsentinel.models import Confidence, Coverage, CryptoAsset, FixRoute, Package, Usage
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -204,6 +205,59 @@ def test_configuration_choosing_the_algorithm_still_shows_the_library_is_used(tm
     assert "Not attributed to any dependency" not in (out / "report.md").read_text()
 
 
+GRADLE_JJWT = "dependencies {\n    implementation 'io.jsonwebtoken:jjwt-api:0.12.6'\n}\n"
+
+
+@pytest.mark.parametrize(("files", "package", "algorithm", "location"), [
+    ({"requirements.txt": "cryptography==46.0.0\n",
+      "keys.ipynb": None},  # filled in below: a notebook
+     "cryptography", "RSA", "keys.ipynb:{line} (cell 2, line 2)"),
+    ({"requirements.txt": "cryptography==46.0.0\n",
+      "fast.pyx": "cimport cython\nk = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"},
+     "cryptography", "RSA", "fast.pyx:2"),
+    ({"package.json": '{"dependencies": {"jsonwebtoken": "^9.0.0"}}\n',
+      "src/Login.vue": '<template>\n  <p>RS256</p>\n</template>\n<script>\nconst opts = { algorithm: "RS256" }\n</script>\n'},
+     "jsonwebtoken", "RSA", "src/Login.vue:5"),
+    ({"package.json": '{"dependencies": {"jsonwebtoken": "^9.0.0"}}\n',
+      "src/Token.svelte": '<script>\n  const opts = { algorithm: "RS256" }\n</script>\n<p>signed</p>\n'},
+     "jsonwebtoken", "RSA", "src/Token.svelte:2"),
+    ({"pom.xml": JJWT_POM, "Jenkins.groovy": "def g = KeyPairGenerator.getInstance(\"RSA\")\n"},
+     "io.jsonwebtoken:jjwt-api", "RSA", "Jenkins.groovy:1"),
+    ({"requirements.txt": "cryptography==46.0.0\n",
+      "SIGN.PY": "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"},
+     "cryptography", "RSA", "SIGN.PY:1"),
+])
+def test_use_in_each_newly_read_format_is_credited_to_its_own_languages_dependency(tmp_path, files, package,
+                                                                                    algorithm, location):
+    """Before #59 these files were never read: the dependency stayed capped at medium as unused, and since nothing
+    matched, nothing listed it as not attributed either. Now the use is found, at its own line, and lifts the
+    dependency of its own language, and only that one."""
+    from test_findings import file_line, notebook
+
+    if "keys.ipynb" in files:
+        code = "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)"
+        files["keys.ipynb"] = notebook(("markdown", [f"Not code: `{code}`\n"]),
+                                       ("code", ["from cryptography.hazmat.primitives.asymmetric import rsa\n", code], []))
+        location = location.format(line=file_line(files["keys.ipynb"], "\"k = rsa."))
+    out = dep_run(tmp_path, files, collectors=("dependencies", "source_code"))
+    dependency = next(a for a in assets(out) if a["package"] and a["package"]["name"] == package
+                      and a["algorithm"] == algorithm)
+    assert dependency["used_in_code"] and dependency["priority"] == "high"
+    assert any(a["locations"] == [location] for a in assets(out) if not a["package"] and a["algorithm"] == algorithm)
+    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+
+
+def test_a_component_using_an_algorithm_beside_a_python_package_is_listed_not_attributed(tmp_path):
+    """The language rule from #58 holds for the new formats: a .vue script is JavaScript, so it never lifts a
+    Python package; it is listed as not attributed instead of silently counted."""
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n",
+                             "Sign.vue": "<script>\nconst k = generateKeyPairSync('rsa', { modulusLength: 2048 })\n</script>\n"},
+                  collectors=("dependencies", "source_code"))
+    rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
+    assert not rsa["used_in_code"] and rsa["priority"] == "medium"
+    assert "payments RSA at Sign.vue:2" in (out / "report.md").read_text()
+
+
 def test_test_code_never_shows_a_shipped_dependency_is_used(tmp_path):
     """A test exercising RSA says nothing about what the product ships doing with it."""
     out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n",
@@ -231,6 +285,15 @@ def _dependency(ecosystem, name):
     ("gem", "jwt", "a.rb:1", True), ("composer", "firebase/php-jwt", "a.php:1", True),
     ("runtime", "go", "main.go:1", True), ("runtime", "go", "main.py:1", False),
     ("runtime", "node", "server.mjs:1", True), ("runtime", "python", "app.py:1", True),
+    # Read since #59: a component's script is JavaScript or TypeScript, a notebook and Cython are Python, Groovy runs
+    # on the JVM. Upper case is the same language.
+    ("npm", "jose", "src/Login.vue:8", True), ("npm", "jose", "Token.svelte:2", True), ("npm", "jose", "Login.VUE:8", True),
+    ("pypi", "cryptography", "Login.vue:8", False), ("npm", "jose", "keys.ipynb:12 (cell 2, line 1)", False),
+    ("pypi", "cryptography", "keys.ipynb:12 (cell 2, line 1)", True), ("pypi", "cryptography", "fast.pyx:3", True),
+    ("pypi", "cryptography", "k.pxd:1", True), ("pypi", "cryptography", "App.PY:1", True),
+    ("npm", "jose", "App.PY:1", False), ("npm", "jose", "WEB.JS:1", True),
+    ("maven", "io.jsonwebtoken:jjwt-api", "Sign.groovy:1", True), ("maven", "io.jsonwebtoken:jjwt-api", "a.gvy:1", True),
+    ("pypi", "cryptography", "Sign.groovy:1", False), ("runtime", "java", "Sign.groovy:1", True),
     ("deb", "openssl", "app.py:1", False),  # no language is mapped to an OS package
     # Not source code: counts for every package, as it did before languages were matched.
     ("pypi", "cryptography", "config/app.yaml:4", True), ("maven", "io.jsonwebtoken:jjwt-api", "app.properties:1", True),
@@ -262,11 +325,17 @@ SOCKET = "\n".join(json.dumps(a) for a in [
 ])
 
 
-def socket_run(tmp_path):
-    root = repo(tmp_path, {"socket.ndjson": SOCKET})
-    target = [{"collector": "socket_report", "target": str(root / "socket.ndjson")}]
+def socket_run(tmp_path, name="socket.ndjson"):
+    root = repo(tmp_path, {name: SOCKET})
+    target = [{"collector": "socket_report", "target": str(root / name)}]
     _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
     return out
+
+
+def cbom_places(out) -> set[tuple[str, int]]:
+    """(file, line) of every CBOM occurrence that came from the Socket export."""
+    return {(o["location"], o["line"]) for c in json.loads((out / "cbom.json").read_text())["components"]
+            for o in c["evidence"]["occurrences"] if "npm jsonwebtoken" in o["additionalContext"]}
 
 
 def test_socket_alerts_are_highlighted_with_ids_and_the_declaring_line(tmp_path):
@@ -289,6 +358,46 @@ def test_a_socket_package_is_also_assessed_as_a_cryptographic_dependency(tmp_pat
               for o in c["evidence"]["occurrences"] if "npm jsonwebtoken" in o["additionalContext"]]
     assert places and {(o["location"], o["line"]) for o in places} == {
         (str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+
+@pytest.mark.parametrize("name", ["socket-scan.txt", "socket-export", "scan.json"])
+def test_a_socket_export_points_the_cbom_beside_it_whatever_it_is_named(tmp_path, name):
+    """Issue #30: the CBOM used to tell a file target from a folder by a .json/.jsonl/.ndjson suffix, so an export
+    saved as socket-scan.txt had its lockfile located inside the export ("socket-scan.txt/package-lock.json").
+    Whether the target is a file is now recorded when it is collected, so every name gives the right place."""
+    assert cbom_places(socket_run(tmp_path, name)) == {(str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+
+def test_a_run_from_before_the_file_flag_was_recorded_still_places_a_json_export_and_a_folder(tmp_path):
+    """coverage.json written before #30 has no target_is_file: the CBOM falls back to the old guess by suffix,
+    which was right for an export ending in .ndjson and for a folder target."""
+    out = socket_run(tmp_path)
+    (out / "coverage.json").write_text(json.dumps([{k: v for k, v in c.items() if k != "target_is_file"}
+                                                   for c in json.loads((out / "coverage.json").read_text())]))
+    pipeline.assess(out, today=TODAY)
+    assert cbom_places(out) == {(str(tmp_path / "repo" / "package-lock.json"), 12)}
+
+    from test_findings import code_run
+
+    _, _, code_out = code_run(tmp_path / "code", {"jwt.py": 'x = 1\nalg = "ES256"\n'})
+    coverage = json.loads((code_out / "coverage.json").read_text())
+    assert [c["target_is_file"] for c in coverage] == [False]  # recorded for a folder too
+    (code_out / "coverage.json").write_text(json.dumps([{k: v for k, v in c.items() if k != "target_is_file"}
+                                                        for c in coverage]))
+    pipeline.assess(code_out, today=TODAY)
+    occurrence = next(c for c in json.loads((code_out / "cbom.json").read_text())["components"]
+                      if c["name"] == "ECDSA")["evidence"]["occurrences"][0]
+    assert occurrence["location"] == str(tmp_path / "code" / "repo" / "jwt.py") and occurrence["line"] == 2
+
+
+def test_the_recorded_flag_is_used_over_the_name(tmp_path):
+    """A folder named like an export (exports.json/) is a folder: its locations are inside it."""
+    from qsentinel.report.cbom import location_root
+
+    assert location_root("/r/exports.json", is_file=False) == "/r/exports.json"
+    assert location_root("/r/socket-scan.txt", is_file=True) == "/r"
+    assert location_root("/r/socket-scan.txt") == "/r/socket-scan.txt"  # no record: the old guess
+    assert Coverage(collector="c", system="s", target="t", ok=True).target_is_file is None
 
 
 # --- Readers: each format, with the line that declares each package ---

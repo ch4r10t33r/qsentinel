@@ -175,7 +175,7 @@ def _test_files(assets: list[CryptoAsset]) -> dict[tuple, set[tuple[str, str]]]:
     for a in assets:
         if a.non_production:
             found.setdefault(_identity(a), set()).update(
-                (o.target, re.sub(r":\d+$", "", o.location)) for o in a.occurrences)
+                (o.target, _file(o.location)) for o in a.occurrences)
     return found
 
 
