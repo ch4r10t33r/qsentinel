@@ -7,6 +7,7 @@ disk in proportion to what an unauthenticated sender chooses."""
 import contextlib
 import gzip
 import io
+import json
 import shutil
 import socket
 import ssl
@@ -267,7 +268,7 @@ def test_a_bundle_never_touches_the_engagements_audit_log(tmp_path, collected, s
     with_log = _bundle(tmp_path, collected, KEYS["test"], agent_log='{"agent": "forged"}\n')
     assert _status(with_log, f"{base}/test/a.tar.gz") == 201
     assert (engagement / "agent_log.jsonl").read_text() == audit
-    assert (engagement / intake.COLLECT_LOG).read_text() == '{"agent": "forged"}\n'
+    assert json.loads((engagement / intake.COLLECT_LOG).read_text())["agent"] == "forged"  # redacted when packed
 
     # The collector's log describes one delivery: a later one without a log must not inherit it.
     assert _status(_bundle(tmp_path, collected, KEYS["test"]), f"{base}/test/b.tar.gz") == 201

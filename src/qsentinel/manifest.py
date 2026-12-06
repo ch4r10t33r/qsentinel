@@ -66,6 +66,12 @@ class LLMConfig(BaseModel):
     project_id: str | None = None  # vertex only
 
 
+class BundleConfig(BaseModel):
+    # Ship the agent log whole: the model's replies, which quote client source lines. Off, the bundle
+    # carries a redacted copy (hashes, file and line references, verdicts) and the full log stays here.
+    include_agent_transcripts: bool = False
+
+
 class Manifest(BaseModel):
     client_id: str
     profile: str = "default"
@@ -75,6 +81,7 @@ class Manifest(BaseModel):
     # Coverage areas (knowledge/coverage_areas.yaml) agreed as absent from this estate, with the reason.
     not_applicable: dict[str, str] = {}
     llm: LLMConfig = LLMConfig()
+    bundle: BundleConfig = BundleConfig()
 
 
 def load_manifest(path: Path) -> Manifest:

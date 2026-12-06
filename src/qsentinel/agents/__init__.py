@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,24 +57,92 @@ class AnthropicLLM:
         return "".join(block.text for block in response.content if block.type == "text")
 
 
+SUBJECT = re.compile(r"File: (.+)")  # the first line of a code_analyst prompt: the file it is about
+
+
 class AgentLog:
-    """Append-only record of every agent call, kept with the run for audit."""
+    """Append-only record of every agent call, kept with the run for audit.
+
+    The model's reply is kept whole here. It can quote client source (code_analyst cites lines), so an
+    evidence bundle carries ``redact_log`` of this file instead, unless the engagement opts in.
+    """
 
     def __init__(self, path: Path):
         self.path = path
 
     def record(self, agent: str, model: str, prompt: str, output: str, cached: bool = False) -> None:
-        entry: dict[str, str | bool] = {
+        entry: dict[str, str | bool | int] = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "agent": agent,
             "model": model,
             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "prompt_chars": len(prompt),
             "output": output,
         }
+        if m := SUBJECT.match(prompt):
+            entry["subject"] = m.group(1)
         if cached:
             entry["cached"] = True  # reused from an earlier run, not a new model call
         with self.path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
+
+
+# What a redacted entry keeps: who was asked, when, by hashes what was said, and nothing in free text.
+_KEPT = ("at", "agent", "model", "prompt_sha256", "prompt_chars", "subject", "cached",
+         "output_sha256", "output_chars", "claims", "unparsed")
+# From each object in a JSON reply, only fields whose values cannot hold a quotation: integers, a closed
+# set of words, and algorithm names written as a single token (no spaces, quotes or brackets).
+_NUMBERS = ("line", "key_bits")
+_WORDS = {"usage": {"key_exchange", "signature", "encryption", "hash", "unknown"},
+          "verdict": {"confirmed", "false_positive", "needs_human"}}
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,31}")
+_ID = re.compile(r"[0-9a-f]{8,64}")
+
+
+def _claim(item: dict) -> dict:
+    kept: dict = {k: item[k] for k in _NUMBERS if type(item.get(k)) is int}
+    kept |= {k: item[k] for k, allowed in _WORDS.items() if item.get(k) in allowed}
+    if isinstance(alg := item.get("algorithm"), str) and _TOKEN.fullmatch(alg):
+        kept["algorithm"] = alg
+    if isinstance(ref := item.get("id"), str) and _ID.fullmatch(ref):
+        kept["id"] = ref
+    return kept
+
+
+def redact_entry(entry: dict) -> dict:
+    """An agent log entry with the model's words replaced by their hash, keeping what an audit needs.
+
+    Allow-list based, so a field added to the log later stays out of a bundle until it is listed here.
+    Idempotent: a redacted entry comes back unchanged.
+    """
+    if isinstance(output := entry.get("output"), str):
+        entry = entry | {"output_sha256": hashlib.sha256(output.encode()).hexdigest(), "output_chars": len(output)}
+        claims = parse_json_list(output)
+        if claims:
+            entry["claims"] = [_claim(c) for c in claims]
+        elif output.strip() not in ("", "[]"):
+            entry["unparsed"] = True  # a narrative or a reply that was not the JSON asked for
+    if isinstance(entry.get("subject"), str) and not _path_like(entry["subject"]):
+        entry = {k: v for k, v in entry.items() if k != "subject"}
+    return {k: entry[k] for k in _KEPT if k in entry} | {"redacted": True}
+
+
+def _path_like(value: str) -> bool:
+    return len(value) <= 512 and not any(c in value for c in "\n\"'`;=(){}<>")
+
+
+def redact_log(text: str) -> str:
+    """``agent_log.jsonl`` as it may leave the client network: every entry through ``redact_entry``."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        out.append(json.dumps(redact_entry(entry) if isinstance(entry, dict) else {"redacted": True, "unparsed": True}))
+    return "".join(f"{line}\n" for line in out)
 
 
 class Logged:

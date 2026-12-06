@@ -33,6 +33,10 @@ from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Revi
 from .report.cbom import to_cbom
 from .report.markdown import render
 
+# Shown in the report's coverage table, so whoever reads it knows client source left the network.
+TRANSCRIPTS = ("bundle.include_agent_transcripts is set in the manifest: evidence bundles made from this collection "
+               "carry the model's full replies, which quote client source lines.")
+
 
 def make_llm(manifest: Manifest) -> LLM | None:
     c = manifest.llm
@@ -99,6 +103,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                 found = [o for o in found if o.suppressed is None and not o.in_comment]
                 observations += found
                 record.ok, record.observations = True, len(found)
+                if collector.needs_llm and manifest.bundle.include_agent_transcripts:
+                    record.limitations.append(TRANSCRIPTS)
 
     (out / "observations.jsonl").write_text("".join(o.model_dump_json() + "\n" for o in observations))
     (out / "coverage.json").write_text(json.dumps([c.model_dump() for c in coverage], indent=2))

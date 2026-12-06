@@ -28,9 +28,12 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import __version__
+from .agents import redact_log
+from .manifest import load_manifest
 
 REQUIRED = ["manifest.yaml", "observations.jsonl", "coverage.json"]
 OPTIONAL = ["agent_log.jsonl"]
+AGENT_LOG = "agent_log.jsonl"  # carried redacted unless the manifest sets bundle.include_agent_transcripts
 INDEX = "bundle.json"
 INDEX_LIMIT = 1024 * 1024  # what may be inflated before the signature is checked
 MIN_KEY_BYTES = 32  # 256 bits: HMAC-SHA256 keeps 128-bit security even against Grover's search
@@ -55,18 +58,25 @@ def pack(out: Path, dest: Path, key: str | None = None) -> Path:
         raise ValueError(problem)
     out = Path(out)
     names = REQUIRED + [n for n in OPTIONAL if (out / n).exists()]
-    index = {
+    data = {n: (out / n).read_bytes() for n in names}
+    now = datetime.now(UTC)
+    index: dict = {
         "tool_version": __version__,
-        "created": datetime.now(UTC).isoformat(timespec="microseconds"),  # orders deliveries: see intake
-        "files": {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in names},
+        "created": now.isoformat(timespec="microseconds"),  # orders deliveries: see intake
     }
+    if AGENT_LOG in data:
+        # The model's replies quote client source. Only metadata leaves unless the engagement opts in.
+        full = load_manifest(out / "manifest.yaml").bundle.include_agent_transcripts
+        if not full:
+            data[AGENT_LOG] = redact_log(data[AGENT_LOG].decode(errors="replace")).encode()
+        index["agent_log"] = "full" if full else "redacted"
+    index["files"] = {n: hashlib.sha256(b).hexdigest() for n, b in data.items()}
     envelope = json.dumps({"index": index, "hmac": _mac(index, key) if key else None}).encode()
     with tarfile.open(dest, "w:gz") as tar:
-        info = tarfile.TarInfo(INDEX)
-        info.size = len(envelope)
-        tar.addfile(info, io.BytesIO(envelope))
-        for name in names:
-            tar.add(out / name, arcname=name)
+        for name, body in [(INDEX, envelope), *data.items()]:
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(body), int(now.timestamp()), 0o644
+            tar.addfile(info, io.BytesIO(body))
     return Path(dest)
 
 
