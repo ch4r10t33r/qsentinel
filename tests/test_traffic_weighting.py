@@ -196,5 +196,5 @@ def test_every_traffic_collector_is_a_real_collector():
     from qsentinel.collectors import REGISTRY
     from qsentinel.engine.scoring import TRAFFIC_COLLECTORS
 
-    assert TRAFFIC_COLLECTORS <= set(REGISTRY)
+    assert set(REGISTRY) >= TRAFFIC_COLLECTORS
     assert {"splunk_search", "sentinel_query"} <= TRAFFIC_COLLECTORS
