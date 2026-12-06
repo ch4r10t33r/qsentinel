@@ -162,6 +162,9 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1; any other address needs --allow-remote")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--allow-remote", action="store_true", help="serve on a non-loopback address (plain HTTP)")
+    p.add_argument("--public-host", metavar="NAME",
+                   help="with --allow-remote, the name reviewers browse to (default: this machine's name when "
+                        "listening on every address); only requests for it are answered")
 
     intel_sub = sub.add_parser("intel", help="guidance intelligence").add_subparsers(dest="intel_command", required=True)
     p = intel_sub.add_parser("sync", help="fetch new guidance and research items")
@@ -237,7 +240,7 @@ def _dispatch(args) -> None:
 
     elif args.command == "queue":
         me = reviewers.signer(args.out, args.reviewer, args.key)
-        queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote)
+        queue = review_queue.Queue(args.out, me, args.host, args.port, args.allow_remote, args.public_host)
         print(f"review queue for {me.reviewer.name} ({', '.join(me.reviewer.roles)}). Open this link to sign "
               f"in (it works once):\n{queue.login_url}\nStop with Ctrl-C.", flush=True)
         try:

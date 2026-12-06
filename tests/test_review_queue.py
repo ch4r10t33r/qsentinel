@@ -9,6 +9,7 @@ the server whatever the page offered.
 import http.client
 import json
 import re
+import socket
 import threading
 from urllib.parse import urlencode
 
@@ -195,3 +196,35 @@ def test_the_queue_needs_enrolled_reviewers(tmp_path):
     with pytest.raises(ValueError, match="no enrolled reviewers"):
         reviewers.signer(out, "arao", tmp_path / "k")
     assert review.pending(out)[1]  # the engagement itself is fine
+
+
+def test_a_non_ascii_token_cookie_or_form_token_is_refused_not_a_crash(serve):
+    """Comparing secrets must not raise on what a client sends: a dropped connection is no refusal, and a token
+    that crashes the comparison never gets a clear answer."""
+    _, client = serve(["review"])
+    assert client.request("GET", "/login?token=%C3%A9")[0].status == 403
+    assert client.queue.login_token is not None  # the real link still works
+    client.cookie = "qsentinel_queue=\xe9"
+    assert client.request("GET", "/")[0].status == 401
+    client.cookie = ""
+    client.login()
+    assert client.post("/decide", {"id": "f1", "verdict": "approve", "csrf": "\xe9"})[0].status == 403
+
+
+def test_a_remote_queue_on_every_address_answers_the_machines_name_and_prints_a_usable_link(tmp_path):
+    out = engagement(tmp_path)
+    key = tmp_path / "k"
+    reviewers.enrol(out, "arao", "A", ["review"], reviewers.keygen(key))
+    signer = reviewers.signer(out, "arao", key)
+    queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True)
+    try:
+        assert f"{socket.getfqdn()}:{queue.port}" in queue.hosts and not any("0.0.0.0" in h for h in queue.hosts)
+        assert queue.login_url.startswith(f"http://{socket.getfqdn()}:{queue.port}/login?token=")
+    finally:
+        queue.server.server_close()
+    queue = Queue(out, signer, host="0.0.0.0", port=0, allow_remote=True, public_host="review.example")
+    try:
+        assert queue.hosts == {f"{h}:{queue.port}" for h in ("review.example", "localhost", "127.0.0.1", "[::1]")}
+        assert queue.login_url.startswith(f"http://review.example:{queue.port}/login?token=")
+    finally:
+        queue.server.server_close()

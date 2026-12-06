@@ -319,7 +319,9 @@ Everything works offline. No identity provider is involved.
    ```
 
    The queue prints a sign-in link that works once. It serves only `127.0.0.1` unless you pass `--host`
-   with `--allow-remote`, and then it is plain HTTP, so put it behind TLS. Decisions made in the queue
+   with `--allow-remote`, and then it is plain HTTP, so put it behind TLS. It answers only requests for the
+   name it is reached by: the address given, or, listening on every address (`--host 0.0.0.0`), this
+   machine's name, or the name given with `--public-host`, which the printed link uses. Decisions made in the queue
    are signed with your key, exactly as with `decide`. Your roles are checked on the server for every
    action. Forms carry a per-session token, cross-site posts are refused, and no script runs on the page.
    Rubric ratings and coverage reviews are recorded with `rate` and `cover`. Stop the queue with Ctrl-C.
@@ -757,7 +759,7 @@ and the collectors (the image has it).
 | `reviewer keygen -o <file>` | Creates a reviewer's Ed25519 private key (encrypted with `QSENTINEL_REVIEWER_PASSPHRASE` if set) and prints the public key to enrol. Never overwrites a file |
 | `reviewer add <dir> --id <id> --name <name> --role scope\|review\|signoff\|knowledge ... --public-key <key>` | Enrols a reviewer in an engagement, or, given an intel pack, in the pack (role `knowledge` only). The first enrolment pins the decisions recorded so far as legacy |
 | `reviewer revoke <dir> <id>` / `reviewer list <dir>` | Stops accepting a reviewer's decisions from now on / lists the reviewers |
-| `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
+| `queue <dir> --as <id> --key <file> [--port 8765] [--host 127.0.0.1 [--allow-remote [--public-host <name>]]]` | Serves the review queue to one enrolled reviewer in a local browser, through a sign-in link that works once |
 | `backlog <dir> -o <file> [--format csv\|ado\|json] [--force]` | Exports the findings as migration work items: one per system, fix route and owner, most urgent first, then cheapest route first, then highest risk. Titles stay within 255 characters and descriptions within 30,000; past that an item points to `inventory.json` for the rest. Dismissed and test-code findings are left out; unconfirmed ones are labelled `awaiting-review`. `csv` (the default) imports into Jira, `ado` into Azure DevOps (work item type `Task`, priority 1-4). Refuses to run while a ruling awaits `assess`, to write into the engagement's own files, or to overwrite a file without `--force` |
 | `dashboard <dir> -o <file>` | Writes one self-contained HTML page (no scripts, no network) from every recorded assessment: whether the report is issued (signed off for exactly this report and the latest assessment) or a draft, readiness and findings that need work by priority over time, change in those findings since the previous assessment, milestone levels and areas not examined. Findings whose target was not scanned stay counted, apart and at their last known priority, until a scan settles them; a coverage gap never shows as an improvement |
 | `diff <dir> [--from <run>] [--to <run>] [--json]` | Findings new, resolved (fixed, dismissed by a reviewer, or moved to test or example code), not re-examined (gone, but a target they were seen on or a collector that found them did not re-run cleanly, so not counted as resolved) or re-rated between two assessments; by default the previous and the latest. The report shows the same change since the last assessment that differed |

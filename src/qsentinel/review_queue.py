@@ -21,6 +21,7 @@ import hmac
 import ipaddress
 import json
 import secrets
+import socket
 import threading
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +59,23 @@ def _loopback(host: str) -> bool:
         return False
 
 
+def _unspecified(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_unspecified
+    except ValueError:
+        return False
+
+
+def _bracket(host: str) -> str:
+    """An IPv6 address as it appears in a URL or Host header."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _same(a: str, b: str) -> bool:
+    """Constant-time comparison of two secrets as bytes: a str holding non-ASCII would make compare_digest raise."""
+    return hmac.compare_digest(a.encode("utf-8", "surrogateescape"), b.encode("utf-8", "surrogateescape"))
+
+
 def _e(value: object) -> str:
     return escape(str(value), quote=True)
 
@@ -72,7 +90,7 @@ class Queue:
     """The state behind the pages: one reviewer, their sessions, and the engagement directory."""
 
     def __init__(self, out: Path, signer: Signer, host: str = "127.0.0.1", port: int = 8765,
-                 allow_remote: bool = False):
+                 allow_remote: bool = False, public_host: str | None = None):
         if not _loopback(host) and not allow_remote:
             raise ValueError(f"{host} is not a loopback address: the queue is local-only unless --allow-remote is "
                              "given (and then it is plain HTTP: put it behind TLS)")
@@ -82,12 +100,21 @@ class Queue:
         self.lock = threading.Lock()
         self.server = ThreadingHTTPServer((host, port), _handler(self))
         self.host, self.port = host, self.server.server_address[1]
-        names = {host, "localhost", "127.0.0.1", "[::1]"} if _loopback(host) else {host}
-        self.hosts = {f"{h}:{self.port}" for h in names}
+        # The names a browser may use to reach it, and so the Host headers it answers. Listening on every address
+        # (0.0.0.0), nobody browses to that address: the machine's own names are used, or the one given.
+        if _loopback(host):
+            names = {host, "localhost", "127.0.0.1", "[::1]"}
+        elif _unspecified(host):
+            names = {public_host} if public_host else {socket.gethostname(), socket.getfqdn()}
+            names |= {"localhost", "127.0.0.1", "[::1]"}
+        else:
+            names = {host} | ({public_host} if public_host else set())
+        self.hosts = {f"{_bracket(h)}:{self.port}" for h in names if h}
+        self.link_host = public_host or (socket.getfqdn() if _unspecified(host) else host)
 
     @property
     def login_url(self) -> str:
-        return f"http://{self.host if ':' not in self.host else f'[{self.host}]'}:{self.port}/login?token={self.login_token}"
+        return f"http://{_bracket(self.link_host)}:{self.port}/login?token={self.login_token}"
 
     def serve(self) -> None:
         self.server.serve_forever()
@@ -234,7 +261,7 @@ def _handler(queue: Queue) -> type[BaseHTTPRequestHandler]:
                 if name == COOKIE:
                     with queue.lock:
                         for sid, session in queue.sessions.items():
-                            if hmac.compare_digest(sid, value):
+                            if _same(sid, value):
                                 return session
             return None
 
@@ -248,7 +275,7 @@ def _handler(queue: Queue) -> type[BaseHTTPRequestHandler]:
             if url.path == "/login":
                 token = parse_qs(url.query).get("token", [""])[0]
                 with queue.lock:
-                    good = queue.login_token is not None and hmac.compare_digest(token, queue.login_token)
+                    good = queue.login_token is not None and _same(token, queue.login_token)
                     if good:
                         queue.login_token = None  # single use: the URL may sit in a browser's history
                         sid = secrets.token_urlsafe(32)
@@ -288,7 +315,7 @@ def _handler(queue: Queue) -> type[BaseHTTPRequestHandler]:
                 return self._refuse(413, "too large")
             form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode("utf-8", "replace"),
                                                  keep_blank_values=True).items()}
-            if not hmac.compare_digest(form.get("csrf", ""), session["csrf"]):
+            if not _same(form.get("csrf", ""), session["csrf"]):
                 return self._refuse(403, "missing or wrong form token; reload the queue")
             path = urlsplit(self.path).path
             try:

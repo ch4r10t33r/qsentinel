@@ -363,3 +363,12 @@ def test_a_pack_signer_loaded_before_revocation_records_nothing_after_it(kb_pack
     with pytest.raises(ValueError, match="arao was revoked on .*; nothing was recorded"):
         proposals.decide(directory, ids[BREAK], True, "", signer=me)
     assert not (directory / proposals.DECISIONS).exists() and not (directory / proposals.OVERLAY).exists()
+
+
+def test_deciding_a_proposal_with_a_key_where_the_pack_enrols_nobody_is_a_clear_error(kb_pack, tmp_path):
+    directory, ids = kb_pack
+    (tmp_path / "eng").mkdir()
+    refused = cli("decide", str(tmp_path / "eng"), ids[BREAK], "approve", "--intel", str(directory),
+                  "--as", "arao", "--key", str(tmp_path / "none.key"), check=False)
+    assert refused.returncode == 1 and "has no enrolled reviewers" in refused.stderr
+    assert "Traceback" not in refused.stderr
