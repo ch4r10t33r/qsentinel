@@ -188,3 +188,13 @@ def test_volume_comes_from_connections_not_from_sightings_beside_them():
     mixed.observation_count = 10_000
     ten = scored([seen("t", count=10)], "t")[0]
     assert scored([mixed], "s")[0].risk_score == ten.risk_score
+
+
+def test_every_traffic_collector_is_a_real_collector():
+    """A misspelt name here silently drops that source's connection counts from scoring, so the SIEM searches'
+    counts would rank nothing; every name must be a registered collector, the SIEM ones included."""
+    from qsentinel.collectors import REGISTRY
+    from qsentinel.engine.scoring import TRAFFIC_COLLECTORS
+
+    assert TRAFFIC_COLLECTORS <= set(REGISTRY)
+    assert {"splunk_search", "sentinel_query"} <= TRAFFIC_COLLECTORS

@@ -51,10 +51,9 @@ _SEVERITY = list(Priority)  # most severe first
 PREVALENCE_MAX = 0.15
 PREVALENCE_SATURATION = 1_000_000
 PREVALENCE_CEILING = 0.25  # the most any profile may set; knowledge.Traffic enforces it
-# Collectors whose observation counts are connections seen in traffic, not places or probes. "siem" is the SIEM
-# collector of issue #4.
+# Collectors whose observation counts are connections seen in traffic, not places or probes.
 TRAFFIC_COLLECTORS = frozenset({"zeek_logs", "tls_access_logs", "alb_logs", "cloudtrail_kms", "gcp_audit_logs",
-                                "azure_activity_logs", "siem"})
+                                "azure_activity_logs", "splunk_search", "sentinel_query"})
 # Which source files can call a dependency, by the ecosystems the dependencies collector reads. Code in one
 # language never shows that a library of another is used: webhooks.js signing with Ed25519 says nothing
 # about the Python `cryptography` package. Runtimes go by their language. Only source code is judged by
