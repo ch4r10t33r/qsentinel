@@ -96,7 +96,7 @@ Follow [Assess a code repository](#assess-a-code-repository). Read
 | `observations.jsonl`, `coverage.json` | The raw evidence, and what each collector did and could not see |
 | `run.json` | Tool, knowledge-base and rubric versions, and hashes of the evidence and manifest, for audit |
 | `decisions.jsonl` | Reviewer rulings; kept across runs in the same directory |
-| `agent_log.jsonl` | Only with the LLM enabled: every model call, with its input and raw output |
+| `agent_log.jsonl` | Only with the LLM enabled: every model call, with a hash of its input and its raw output. An evidence bundle carries it redacted (see [LLM use](#llm-use)) |
 | `history/<run>/` | A copy of each assessment's `inventory.json`, `run.json` and `coverage.json`; an assessment identical to the last is not kept twice. `run.json` names the snapshot the report's change section compares against |
 
 ---
@@ -683,6 +683,7 @@ One YAML file per engagement. [examples/engagement.yaml](examples/engagement.yam
 | `systems` | yes | The systems to assess (below) |
 | `not_applicable` | no | Coverage areas the estate does not have, each with the reason, e.g. `dnssec: No signed zones` |
 | `llm` | no | `enabled` (default `false`), `provider` (`anthropic`, `bedrock`, `vertex`), `model`, `region`, `project_id` |
+| `bundle.include_agent_transcripts` | no | Default `false`: the evidence bundle carries the agent log redacted. `true` ships the model's full replies, which quote client source; the report's coverage table then says so |
 
 Each system:
 
@@ -964,13 +965,13 @@ executables do not include the LLM client.
 
 | Agent | When | Sends to the model |
 |---|---|---|
-| `code_analyst` | `collect`, for a `code_analyst` target | **Source files** whole, plus definitions they import from the same repository (in those definitions, values that look like secrets are withheld). Its replies, which quote source lines, are also kept in `agent_log.jsonl` and travel in the evidence bundle ([#54](https://github.com/ch4r10t33r/qsentinel/issues/54)) |
+| `code_analyst` | `collect`, for a `code_analyst` target | **Source files** whole, plus definitions they import from the same repository (in those definitions, values that look like secrets are withheld). Its replies quote source lines. They are kept whole in the collect directory's `agent_log.jsonl`; the evidence bundle carries that log redacted to hashes, file and line references, algorithms and verdicts, unless the manifest sets `bundle.include_agent_transcripts: true` |
 | Planner | `plan --docs` | The client documents you pass |
 | Triage, narrative | `assess` | Finding metadata: algorithm names, file paths, hostnames, counts |
 | Intel analyst | `intel sync --propose` | Public guidance items and the knowledge base |
 
 To keep data in the client's own cloud tenant, set `llm.provider` to `bedrock` or `vertex`, with
-`region` (and `project_id` for Vertex). On the Anthropic API, calls use Claude Opus 5.5. Every call is logged to `agent_log.jsonl`. LLM-only
+`region` (and `project_id` for Vertex). On the Anthropic API, calls use Claude Opus 5.5. Every call is logged to `agent_log.jsonl`, and only a redacted copy of it leaves in an evidence bundle. LLM-only
 findings wait for a person, and no agent changes a score.
 
 ---
