@@ -63,13 +63,37 @@ def test_items_are_ranked_and_a_noisy_feed_keeps_only_its_best():
     assert [i.relevance for i in items] == sorted((i.relevance for i in items), reverse=True)
 
 
+def sync_with(tmp_path, monkeypatch, feed, cap):
+    monkeypatch.setattr(intel.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(feed.encode()))
+    status = intel.sync(tmp_path, [{"name": "Gov", "url": "https://example.org/rss", "max_items": cap}])["Gov"]
+    return status, [json.loads(line) for line in (tmp_path / "intel.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
 def test_sync_applies_a_sources_item_cap_and_records_the_category(tmp_path, monkeypatch):
     """The cap is configured per source in sources.yaml and the pack keeps each item's category and score."""
-    feed = rss(("Post-quantum migration timeline set", "PQC deadline for agencies."),
-               ("Quantum-safe update one", "x"), ("Quantum-safe update two", "y"))
-    monkeypatch.setattr(intel.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(feed.encode()))
-    status = intel.sync(tmp_path, [{"name": "Gov", "url": "https://example.org/rss", "max_items": 2}])
-    assert status["Gov"] == "ok: 2 relevant, 2 new"
-    stored = [json.loads(line) for line in (tmp_path / "intel.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert stored[0]["title"] == "Post-quantum migration timeline set" and stored[0]["category"] == "guidance"
-    assert len(stored) == 2 and all(s["relevance"] > 0 for s in stored)
+    feed = rss(("Quantum-safe update one", "x"), ("Quantum-safe update two", "y"), ("Quantum-safe update three", "z"),
+               ("Post-quantum migration timeline set", "PQC deadline for agencies."))
+    status, stored = sync_with(tmp_path, monkeypatch, feed, 2)
+    assert status == "ok: 4 relevant, 2 new, 2 held back by max_items"
+    assert [s["title"] for s in stored] == ["Post-quantum migration timeline set", "Quantum-safe update one"]
+    assert stored[0]["category"] == "guidance" and all(s["relevance"] > 0 for s in stored)
+
+
+def test_items_held_back_by_the_cap_are_offered_again_rather_than_lost(tmp_path, monkeypatch):
+    """A feed's best items stay in it for weeks. If the cap counted them every sync, a lower-ranked item would
+    never get in and would be gone once the feed rotated it out. The cap counts only items not yet in the pack."""
+    feed = rss(*[(f"Quantum-safe update {n}", "x") for n in range(5)])
+    sync_with(tmp_path, monkeypatch, feed, 2)
+    _, stored = sync_with(tmp_path, monkeypatch, feed, 2)
+    assert len(stored) == 4
+    _, stored = sync_with(tmp_path, monkeypatch, feed, 2)
+    assert {s["title"] for s in stored} == {f"Quantum-safe update {n}" for n in range(5)}
+
+
+def test_guidance_is_never_held_back(tmp_path, monkeypatch):
+    """A standard or a deadline is what the knowledge base must not miss, however busy the feed."""
+    feed = rss(*[(f"FIPS 20{n} transition deadline set", "Post-quantum migration.") for n in range(3, 7)],
+               ("Quantum-safe update", "x"))
+    status, stored = sync_with(tmp_path, monkeypatch, feed, 2)
+    assert len(stored) == 4 and all(s["category"] == "guidance" for s in stored)
+    assert status.endswith("1 held back by max_items")

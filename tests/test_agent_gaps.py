@@ -200,7 +200,7 @@ def test_failures_and_unusable_answers_are_never_cached(tmp_path):
 def settings_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
-    (repo / "settings.py").write_text('UNRELATED_FLAG = True\nTOKEN_SCHEME = "pkcs1v15/sha256"\n')
+    (repo / "settings.py").write_text('UNRELATED_FLAG = True\nTOKEN_SCHEME = "PS256"\n')
     (repo / "auth.py").write_text(
         "import jwt\nfrom settings import TOKEN_SCHEME\n\n"
         "def issue(key, payload):\n    return jwt.encode(payload, key, algorithm=TOKEN_SCHEME)\n"
@@ -218,7 +218,7 @@ def test_algorithm_chosen_in_an_imported_settings_file_is_found(tmp_path):
         if "source code" not in system_prompt:
             return ""
         prompts.append(prompt)
-        if prompt.startswith("File: auth.py") and "pkcs1v15/sha256" in prompt:
+        if prompt.startswith("File: auth.py") and "PS256" in prompt:
             return json.dumps([{"line": 5, "quote": "algorithm=TOKEN_SCHEME", "algorithm": "RSA", "usage": "signature"}])
         return "[]"
 
