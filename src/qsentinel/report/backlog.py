@@ -18,6 +18,7 @@ from collections import defaultdict
 from ..decisions import Decision, ruling_on
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, FixRoute, Priority
+from . import recipes
 
 _PRIORITY = list(Priority)
 _ROUTE = list(FixRoute)
@@ -70,6 +71,60 @@ def _actionable(a: CryptoAsset) -> bool:
     return a.risk_score > 0 and not a.non_production and not dismissed(a) and not accepted(a)
 
 
+# Room kept for the line that says what a cut left out: at most 20 finding ids, so it stays well under this.
+_TRAILER_ROOM = 1_000
+
+
+def _body(found: list[CryptoAsset], used: int) -> list[str]:
+    """Each finding's line with its locations under it, then how to fix, once per recipe with the stacks of every
+    finding that carries it. ``used`` is what the item's header already takes of the limit. What fits is chosen
+    findings first, then the recipes, then the locations (inventory.json lists them all), and a trailer says what
+    was left out. Only an item whose finding lines alone pass the limit loses findings."""
+    budget = DESCRIPTION_LIMIT - _TRAILER_ROOM - used
+    heads = {a.id: f"- [{a.priority.value}] {a.algorithm} ({a.usage.value}): {a.recommendation or 'see report'}"
+                   + (f" (how: {a.remedy.title})" if a.remedy else "")
+                   + (" (awaiting review: not yet confirmed)" if a.awaiting_review else "") for a in found}
+    shown: list[CryptoAsset] = []
+    for a in found:
+        if _cost(heads[a.id]) > budget:
+            break
+        shown.append(a)
+        budget -= _cost(heads[a.id])
+    wanted = [line for r in recipes.merged([a.remedy for a in shown if a.remedy])
+              for line in [f"How to fix: {recipes.heading(r)}", *(f"> {x}" for x in recipes.lines(r))]]
+    recipe_lines: list[str] = []
+    for line in wanted:
+        if _cost(line) > budget:
+            break
+        recipe_lines.append(line)
+        budget -= _cost(line)
+    places: dict[str, list[str]] = {}
+    full = True
+    for a in shown:
+        places[a.id] = []
+        for loc in a.locations:
+            line = f"  - {loc}"
+            if not full or _cost(line) > budget:
+                full = False
+                break
+            places[a.id].append(line)
+            budget -= _cost(line)
+    out = [line for a in shown for line in [heads[a.id], *places[a.id]]] + recipe_lines
+    dropped = [a for a in found if len(places.get(a.id, [])) < len(a.locations) or a.id not in places]
+    missing_findings = len(found) - len(shown)
+    missing_locations = sum(len(a.locations) - len(places.get(a.id, [])) for a in found)
+    missing_recipe = len(wanted) - len(recipe_lines)
+    if missing_findings or missing_locations or missing_recipe:
+        parts = [f"{missing_findings} more finding(s)"] if missing_findings else []
+        parts += [f"{missing_locations} more location(s)"] if missing_locations else []
+        parts += [f"{missing_recipe} more line(s) of how to fix (see the report's remediation recipes)"] \
+            if missing_recipe else []
+        ids = [a.id for a in dropped]
+        out.append(f"... and {' and '.join(parts)}; see inventory.json"
+                   + (f" (finding ids {', '.join(ids[:20])}{', ...' if len(ids) > 20 else ''})" if ids else ""))
+    return out
+
+
 def items(assets: list[CryptoAsset]) -> list[dict]:
     groups: dict[tuple[str, FixRoute, str], list[CryptoAsset]] = defaultdict(list)
     for a in filter(_actionable, assets):
@@ -84,23 +139,7 @@ def items(assets: list[CryptoAsset]) -> list[dict]:
         labels += ["hndl"] if any(a.hndl_exposed for a in found) else []
         labels += ["awaiting-review"] if any(a.awaiting_review for a in found) else []
         lines = [f"{_ROUTE_TITLE[route]} in {system} (owner: {owner}): {', '.join(algorithms)}.", ""]
-        tagged: list[tuple[str, str]] = []  # (finding id, line), so a cut can say whose locations it dropped
-        for a in found:
-            tagged.append((a.id, f"- [{a.priority.value}] {a.algorithm} ({a.usage.value}): "
-                           f"{a.recommendation or 'see report'}"
-                           + (" (awaiting review: not yet confirmed)" if a.awaiting_review else "")))
-            tagged += [(a.id, f"  - {loc}") for loc in a.locations]
-        size = sum(map(_cost, lines))
-        for n, (_, line) in enumerate(tagged):
-            if size + _cost(line) > DESCRIPTION_LIMIT:
-                cut = tagged[n:]
-                ids = list(dict.fromkeys(fid for fid, _ in cut))
-                locations = sum(line.startswith("  - ") for _, line in cut)
-                lines.append(f"... and {len(cut) - locations} more finding(s) and {locations} more location(s); "
-                             f"see inventory.json (finding ids {', '.join(ids[:20])}{', ...' if len(ids) > 20 else ''})")
-                break
-            lines.append(line)
-            size += _cost(line)
+        lines += _body(found, sum(map(_cost, lines)))
         out.append({
             "summary": _summary(system, route, algorithms),
             "priority": top.priority.value,

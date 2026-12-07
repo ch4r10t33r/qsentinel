@@ -20,6 +20,7 @@ from ..decisions import DecisionStore
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, Priority
 from ..review import ISSUED, report_body
+from . import recipes
 
 _PRIORITY = list(Priority)
 # Status steps for severity; low is neutral so the eye goes to what needs work. Each is at least 3:1
@@ -148,6 +149,25 @@ def _needs_work(a: CryptoAsset) -> bool:
 
 def _live(assets: list[CryptoAsset]) -> Counter:
     return Counter(a.priority for a in assets if _needs_work(a))
+
+
+def _how_to_fix(assets: list[CryptoAsset]) -> str:
+    """One entry per recipe the findings that need work call for, most urgent first, collapsed to its title, with
+    the steps for every stack those findings were seen in."""
+    grouped: dict[str, list[CryptoAsset]] = {}  # by recipe id: one entry, with every stack it was seen in
+    for a in sorted(filter(_needs_work, assets), key=lambda a: (_PRIORITY.index(a.priority), -a.risk_score, a.id)):
+        if a.remedy is not None:
+            grouped.setdefault(a.remedy.id, []).append(a)
+    if not grouped:
+        return "<p>None.</p>"
+    out = []
+    for found in grouped.values():
+        (recipe,) = recipes.merged([a.remedy for a in found])
+        algorithms = ", ".join(sorted({a.algorithm for a in found}))
+        body = "".join(f"<li>{escape(line)}</li>" for line in recipes.lines(recipe))
+        out.append(f"<details><summary>{escape(recipes.heading(recipe))}: {len(found)} finding(s), highest "
+                   f"{escape(found[0].priority.value)} ({escape(algorithms)})</summary><ul>{body}</ul></details>")
+    return "".join(out)
 
 
 def _carried(loaded: list) -> list[list[CryptoAsset]]:
@@ -296,5 +316,8 @@ scanned are shown apart, at their last known priority, until a scan settles them
 <h2>Change since the previous assessment</h2>{changes}
 <h2>Milestones (latest assessment)</h2>{rubric}
 <h2>Areas not examined</h2>{_table(["Area"], [[g] for g in gaps]) if gaps else "<p>None.</p>"}
+<h2>How to fix (latest assessment)</h2>
+<p class="muted">The knowledge base's recipe for each kind of finding that needs work, for the stacks it was seen in.</p>
+{_how_to_fix(assets)}
 </body></html>
 """

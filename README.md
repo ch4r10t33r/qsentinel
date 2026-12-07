@@ -1269,6 +1269,16 @@ guidance; and an appendix listing every location of every finding.
   name the system's `owner`.
 - **Fix route**: configuration, certificate reissue, key replacement, dependency upgrade, code change
   or vendor. The report groups findings by route, cheapest first.
+- **Remediation recipe**: how to carry out the fix, from the `recipes` section of `algorithms.yaml`, so it is
+  versioned and released (and signed) with the rest of the knowledge base. Each recipe gives the target
+  (hybrid `X25519MLKEM768` first for key exchange, ML-DSA or SLH-DSA for signatures), then for each stack
+  (Go, Python, Node.js, Java, .NET, Rust, OpenSSL and web servers, OpenSSH) the minimum library or runtime
+  version, the overrides that block the default (a pinned curve list, `GODEBUG=tlsmlkem=0`, a pinned
+  `KexAlgorithms`), and transition notes (verifiers before signers, readers before writers, JWT `kid` and token
+  size). Publicly trusted TLS certificates get an explicit "no post-quantum path yet" recipe. A finding carries
+  the steps for the stacks its files, package or protocol point to, or every stack where they do not say. The
+  report links each finding to its recipe and spells each recipe out once; each backlog item and the dashboard
+  include the recipes too. `tests/test_remediation.py` fails if an algorithm that needs a fix has no recipe.
 
 The report prints its scoring formula, the profile's weights and the priority bands.
 

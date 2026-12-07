@@ -15,7 +15,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-from ..models import Exposure, NSAStatus, Usage
+from ..models import STACKS, Exposure, NSAStatus, Recipe, Usage
 
 
 def _key(name: str) -> str:
@@ -38,6 +38,8 @@ class Algorithm(BaseModel):
     aliases: list[str] = []
     alias_bits: dict[str, int] = {}  # key size implied by a name, e.g. ffdhe3072 -> 3072
     replacement: dict[str, str] = {}  # keyed by usage or TLS role, with an optional "default"
+    # Recipe ids, keyed like replacement, and also by usage@protocol (signature@TLS) where the protocol changes the fix.
+    remediation: dict[str, str] = {}
     note: str = ""
     nsa: NSAStatus = NSAStatus.UNKNOWN
     interim_from_bits: int | None = None  # NSA treats this size and above as interim, below as flagged
@@ -63,6 +65,7 @@ class KnowledgeBase:
     def __init__(
         self, version: str, algorithms: list[Algorithm], as_of: str = "", nsa_basis: str = "",
         containment: list[str] | None = None, released: list[str] | None = None,
+        recipes: dict[str, Recipe] | None = None,
     ):
         self.version = version
         # Knowledge-base proposals (intel/proposals.py) folded into this release: an intel pack's overlay skips them.
@@ -71,15 +74,42 @@ class KnowledgeBase:
         self.nsa_basis = nsa_basis
         self.containment = containment or []
         self.algorithms = algorithms
+        self.recipes = recipes or {}
+        for recipe_id, recipe in self.recipes.items():
+            if unknown := set(recipe.stacks) - set(STACKS):
+                raise ValueError(f"recipe {recipe_id} names unknown stack(s) {', '.join(sorted(unknown))}")
         self._index = {_key(n): a for a in algorithms for n in [a.name, *a.aliases]}
         self._bits = {_key(n): bits for a in algorithms for n, bits in a.alias_bits.items()}
 
     def lookup(self, raw: str) -> Algorithm | None:
         return self._index.get(_key(raw))
 
+    def recipe(self, algo: Algorithm, usage: str, role: str | None = None, protocol: str | None = None,
+               certificate: bool = False) -> Recipe | None:
+        """The recipe for this use of the algorithm: by TLS role, then usage over its protocol family, usage, default.
+
+        A certificate (a finding fixed by reissuing one) counts as TLS: X.509 certificates are what the WebPKI
+        recipe is about, and collectors that read them often record no protocol (Zeek x509 logs, cloud stores)."""
+        family = protocol_family(protocol) or ("TLS" if certificate else None)
+        keys = [role or "", f"{usage}@{family}" if family else "", usage, "default"]
+        found = next((algo.remediation[k] for k in keys if k and k in algo.remediation), None)
+        return self.recipes.get(found) if found else None
+
     def implied_bits(self, raw: str) -> int | None:
         """Key size a name carries on its own (secp384r1, ffdhe3072), if any."""
         return self._bits.get(_key(raw))
+
+
+def protocol_family(protocol: str | None) -> str | None:
+    """TLS or SSH for a protocol as collectors record it (TLSv1.3, "TLSv1.0, TLSv1.1", SSLv3, SSH-2); else as given."""
+    if not protocol:
+        return None
+    upper = protocol.strip().upper()
+    if upper.startswith(("TLS", "SSL", "DTLS")):
+        return "TLS"
+    if upper.startswith("SSH"):
+        return "SSH"
+    return protocol
 
 
 class DimensionOverride(BaseModel):
@@ -265,11 +295,16 @@ def kb_text() -> str:
 def load_kb(text: str | None = None) -> KnowledgeBase:
     """The packaged knowledge base, or the one in ``text`` (an ``algorithms.yaml``, such as a release candidate)."""
     data = yaml.safe_load(kb_text() if text is None else text)
-    return KnowledgeBase(
+    kb = KnowledgeBase(
         data["version"], [Algorithm(**a) for a in data["algorithms"]], as_of=data.get("as_of", ""),
         nsa_basis=data.get("nsa_basis", ""), containment=data.get("containment", []),
         released=data.get("released_proposals", []),
+        recipes={k: Recipe.model_validate(v | {"id": k}) for k, v in (data.get("recipes") or {}).items()},
     )
+    for a in kb.algorithms:  # a recipe id that names nothing would silently drop the fix from every report
+        if missing := set(a.remediation.values()) - set(kb.recipes):
+            raise ValueError(f"{a.name} refers to unknown recipe(s) {', '.join(sorted(missing))}")
+    return kb
 
 
 def load_profile(name: str) -> Profile:
