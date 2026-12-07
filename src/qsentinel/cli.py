@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
+from . import __version__, baseline, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
 from .agents import NO_CACHE_ENV, AgentLog
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
@@ -94,6 +94,24 @@ def main() -> None:
             "--sarif", type=Path, metavar="FILE",
             help="also write the findings as SARIF 2.1.0 for code scanning; only files under the current "
                  "directory are written, relative to it, so run from the repository root",
+        )
+        sub.choices[name].add_argument(
+            "--baseline", type=Path, metavar="FILE",
+            help="report, gate (--fail-on) and write to SARIF only the places findings are seen that are not in "
+                 "this baseline; places are matched by finding id, file and what matched, not by line",
+        )
+        sub.choices[name].add_argument(
+            "--write-baseline", type=Path, metavar="FILE",
+            help="write every place a finding is seen as a baseline for --baseline (no absolute paths or lines, "
+                 "so it can be committed); not from a --diff scan, which saw only the changed files",
+        )
+    for name in ("collect", "run"):
+        sub.choices[name].add_argument(
+            "--diff", metavar="BASE",
+            help="scan only the files changed since the merge base of this git ref and HEAD (committed, "
+                 "uncommitted and untracked; deleted files are skipped, renamed ones keep their old name for "
+                 "--baseline). Code targets only: other targets are scanned in full, saying so. Fails if the "
+                 "clone lacks the base (fetch it in a shallow CI checkout)",
         )
     for name in ("collect", "run", "assess"):
         sub.choices[name].add_argument(
@@ -516,12 +534,26 @@ def _dispatch(args) -> None:
                 raise ValueError(f"{KEY_ENV}: {problem}")
         if getattr(args, "sarif", None) and args.out.is_dir():  # before collecting and assessing, as --ship is
             _check_sarif(args)
+        if getattr(args, "write_baseline", None):
+            if getattr(args, "diff", None):
+                raise ValueError("--write-baseline with --diff would record only the changed files: write the "
+                                 "baseline from a full scan")
+            if args.out.is_dir():  # checked again once assessed, as --sarif is
+                _refuse_own_file(args.write_baseline, args.out, "baseline")
+        if getattr(args, "baseline", None):  # read now, so a bad file fails before the scan, not after it
+            args.baseline_keys = baseline.read(args.baseline)
         if args.no_cache:  # before collect, so `run --no-cache` asks the code analyst afresh too
             os.environ[NO_CACHE_ENV] = "1"
         if args.command in ("collect", "run"):
-            for c in pipeline.collect(args.manifest, args.out):
+            coverage = pipeline.collect(args.manifest, args.out, diff=args.diff)
+            for c in coverage:
                 print(f"{c.system} / {c.collector} / {c.target}: "
-                      + (f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED ({c.error})"))
+                      + (f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED ({c.error})")
+                      + (f" in {len(c.changed)} file(s) changed since {args.diff}" if c.changed is not None
+                         else f", scanned in full (--diff cannot narrow {c.collector})" if args.diff and c.ok else ""))
+            if args.diff and _nothing_changed(coverage):
+                print(f"--diff {args.diff}: no changed file is left to scan under any code target, so no code was scanned",
+                      file=sys.stderr)
         if getattr(args, "ship", False):
             assert url is not None
             packed = bundle.pack(args.out, args.out / "bundle.tar.gz", os.environ.get(KEY_ENV))
@@ -529,7 +561,7 @@ def _dispatch(args) -> None:
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
             print(f"report: {pipeline.assess(args.out, args.intel)}")
-            if args.sarif or args.fail_on:
+            if args.sarif or args.fail_on or args.baseline or args.write_baseline:
                 _sarif_and_gate(args)
 
 
@@ -548,10 +580,28 @@ def _open_places(a: CryptoAsset, ruling) -> list[str]:
     return a.locations
 
 
+def _nothing_changed(coverage: list[Coverage]) -> bool:
+    """A --diff scan in which no code target had a changed file: it looked at no code at all."""
+    diffed = [c for c in coverage if c.changed is not None]
+    return bool(diffed) and not any(c.changed for c in diffed)
+
+
 def _sarif_and_gate(args) -> None:
-    """Write --sarif, then apply --fail-on, from the assessment just written."""
+    """Write --write-baseline, narrow to --baseline, write --sarif, then apply --fail-on, from the assessment
+    just written."""
     assets = [CryptoAsset(**a) for a in json.loads((args.out / "inventory.json").read_text(encoding="utf-8"))]
     coverage = [Coverage(**c) for c in json.loads((args.out / "coverage.json").read_text(encoding="utf-8"))]
+    if args.write_baseline:
+        if any(c.changed is not None for c in coverage):
+            raise ValueError("this assessment is of a --diff scan, which saw only the changed files: write the "
+                             "baseline from a full scan")
+        _refuse_own_file(args.write_baseline, args.out, "baseline")
+        print(f"baseline: {args.write_baseline} ({baseline.write(args.write_baseline, assets)} place(s))")
+    if args.baseline:
+        everything = len(assets)
+        assets, matched = baseline.new_findings(assets, args.baseline_keys, coverage)
+        print(f"baseline: {matched} place(s) already in {args.baseline} are left out; {len(assets)} of "
+              f"{everything} finding(s) are seen in places it does not hold")
     if args.sarif:
         _check_sarif(args)
         log, unplaced = sarif.to_sarif(assets, Path.cwd(), coverage)
@@ -577,15 +627,23 @@ def _sarif_and_gate(args) -> None:
         print(f"  NOT SCANNED {c.system} / {c.collector} / {c.target}: {c.error or 'no reason recorded'}",
               file=sys.stderr)
     if failing:
-        print(f"fail-on {args.fail_on}: {len(failing)} finding(s) at or above it are neither accepted nor "
-              f"dismissed", file=sys.stderr)
+        print(f"fail-on {args.fail_on}: {len(failing)}{' new' if args.baseline else ''} finding(s) at or above it "
+              "are neither accepted nor dismissed", file=sys.stderr)
         sys.exit(GATE_EXIT)
-    if unscanned or not coverage:
+    # A --diff scan that found no changed file looked at no code: most often a base equal to HEAD, or a checkout
+    # of the base instead of the change. It must not read as a clean pass.
+    nothing = _nothing_changed(coverage)
+    if unscanned or not coverage or nothing:
         print(f"fail-on {args.fail_on}: " + (f"{len(unscanned)} target(s) were not scanned" if unscanned
-                                             else "no target was scanned") + ", so the gate cannot pass",
-              file=sys.stderr)
+                                             else "no target was scanned" if not coverage
+                                             else f"--diff {next(c.diff_base for c in coverage if c.diff_base)}: "
+                                                  "no changed file is left to scan under any code target, so no code was scanned")
+              + ", so the gate cannot pass", file=sys.stderr)
         sys.exit(UNSCANNED_EXIT)
-    print(f"fail-on {args.fail_on}: no open finding at or above it")
+    new = " new" if args.baseline else ""
+    scope = (f" in the {len({(c.target, f) for c in coverage for f in c.changed or []})} changed file(s)"
+             if any(c.changed is not None for c in coverage) else "")
+    print(f"fail-on {args.fail_on}: no{new} open finding at or above it{scope}")
 
 
 def _restart_under(config: Path) -> None:

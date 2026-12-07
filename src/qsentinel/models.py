@@ -195,6 +195,12 @@ class Coverage(BaseModel):
     target_is_file: bool | None = None
     suppressed: list[Observation] = []  # matches a marker says describe cryptography, with its reason
     in_comments: list[Observation] = []  # matches in comments or docstrings: mentions, not use
+    # With `--diff`: the base the change was taken from, and the files under the target it changed (relative to
+    # the target, POSIX form), each renamed one mapped to its old name. None for a full scan, and for a target
+    # `--diff` cannot narrow (a host, a log), which is scanned in full.
+    diff_base: str | None = None
+    changed: list[str] | None = None
+    renamed: dict[str, str] = {}
 
 
 class Occurrence(BaseModel):

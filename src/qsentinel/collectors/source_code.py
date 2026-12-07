@@ -401,9 +401,20 @@ def is_non_production(relative: PurePath) -> bool:
         bool(NON_PRODUCTION_FILE.search(relative.name))
 
 
+# The option the pipeline sets for `--diff`: the changed files under the target, relative to it, in POSIX form.
+ONLY = "only"
+
+
+def only_files(options: dict) -> frozenset[PurePosixPath] | None:
+    """The files `--diff` limits a code collector to, or None for a full scan."""
+    return None if (only := options.get(ONLY)) is None else frozenset(map(PurePosixPath, only))
+
+
 def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset(),
-                      unread: Counter[str] | None = None) -> Iterator[Path]:
-    """Files to scan. Source files in languages it does not read are counted in ``unread``, by extension."""
+                      unread: Counter[str] | None = None, only: frozenset[PurePosixPath] | None = None) -> Iterator[Path]:
+    """Files to scan. Source files in languages it does not read are counted in ``unread``, by extension. With
+    ``only`` (``--diff``), just those files, relative to ``root``: the rest of the walk, excludes and skipped
+    folders included, is the same, so a changed file is read exactly as a full scan reads it."""
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a directory")
     for dirpath, dirnames, filenames in os.walk(root):
@@ -411,6 +422,8 @@ def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset(),
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and here / d not in exclude]
         for filename in sorted(filenames):
             path = Path(dirpath) / filename
+            if only is not None and PurePosixPath((here / filename).as_posix()) not in only:
+                continue
             if path.suffix.lower() in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
                     or path.name.endswith(CONFIG_SUFFIX_NAMES):
                 yield path
@@ -513,7 +526,7 @@ class SourceCodeCollector(Collector):
         unread: Counter[str] = Counter()
         notebooks: list[str] = []  # "file (why)" for each notebook not read
         tally = markers.Tally()
-        for path in iter_source_files(root, exclude, unread):
+        for path in iter_source_files(root, exclude, unread, only_files(options)):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
                 continue
