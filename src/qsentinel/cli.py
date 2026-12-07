@@ -11,13 +11,17 @@ from . import __version__, bundle, history, intake, intel, pipeline, review, rev
 from .agents import NO_CACHE_ENV, AgentLog
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
+from .engine.scoring import blocking
 from .intel import proposals
 from .knowledge import load_kb
 from .manifest import LLMConfig
-from .models import CryptoAsset
-from .report import backlog, dashboard
+from .models import Coverage, CryptoAsset, Priority
+from .report import backlog, dashboard, sarif
 
 KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
+# Exit status when --fail-on finds a finding at or above its threshold. Apart from 1, every error's
+# (and from 2, argparse's usage errors'), so a pipeline can tell "the gate failed" from "the scan failed".
+GATE_EXIT = 3
 # What collect, assess and the review commands read and write in an engagement directory.
 ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
@@ -75,6 +79,17 @@ def main() -> None:
     p.add_argument("out", type=Path, help="engagement directory written by `collect`")
     for name in ("run", "assess"):
         sub.choices[name].add_argument("--intel", type=Path, help="intel pack directory from `intel sync`")
+        sub.choices[name].add_argument(
+            "--fail-on", choices=[p.value for p in Priority], metavar="SEVERITY",
+            help=f"exit with status {GATE_EXIT} when a finding at or above this priority (critical, high, medium, "
+                 "low) is neither accepted as a risk nor dismissed by a person; a `describes-crypto` marker's "
+                 "matches are not findings. Errors exit with status 1",
+        )
+        sub.choices[name].add_argument(
+            "--sarif", type=Path, metavar="FILE",
+            help="also write the findings as SARIF 2.1.0 for code scanning; files under the current directory "
+                 "are written relative to it, so run from the repository root",
+        )
     for name in ("collect", "run", "assess"):
         sub.choices[name].add_argument(
             "--no-cache", action="store_true",
@@ -494,6 +509,8 @@ def _dispatch(args) -> None:
                 raise ValueError("--ship needs the upload URL in QSENTINEL_SHIP_URL")
             if (key := os.environ.get(KEY_ENV)) is not None and (problem := bundle.key_problem(key)):
                 raise ValueError(f"{KEY_ENV}: {problem}")
+        if getattr(args, "sarif", None) and args.out.is_dir():  # before collecting and assessing, as --ship is
+            _check_sarif(args)
         if args.no_cache:  # before collect, so `run --no-cache` asks the code analyst afresh too
             os.environ[NO_CACHE_ENV] = "1"
         if args.command in ("collect", "run"):
@@ -507,6 +524,41 @@ def _dispatch(args) -> None:
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
             print(f"report: {pipeline.assess(args.out, args.intel)}")
+            if args.sarif or args.fail_on:
+                _sarif_and_gate(args)
+
+
+def _check_sarif(args) -> None:
+    _refuse_own_file(args.sarif, args.out, "SARIF")
+    if not args.sarif.parent.is_dir():
+        raise ValueError(f"no directory {args.sarif.parent} to write {args.sarif.name} into")
+
+
+def _sarif_and_gate(args) -> None:
+    """Write --sarif, then apply --fail-on, from the assessment just written."""
+    assets = [CryptoAsset(**a) for a in json.loads((args.out / "inventory.json").read_text(encoding="utf-8"))]
+    if args.sarif:
+        _check_sarif(args)
+        coverage = [Coverage(**c) for c in json.loads((args.out / "coverage.json").read_text(encoding="utf-8"))]
+        files = {c.target: c.target_is_file for c in coverage if c.target_is_file is not None}
+        log, unplaced = sarif.to_sarif(assets, Path.cwd(), files)
+        try:
+            args.sarif.write_text(json.dumps(log, indent=2), encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"cannot write {args.sarif}: {exc}") from exc
+        print(f"sarif: {args.sarif} ({len(log['runs'][0]['results'])} result(s))"
+              + (f"; {unplaced} finding(s) seen only outside files (network, cloud) are not in it: see the report"
+                 if unplaced else ""))
+    if args.fail_on:
+        failing = blocking(assets, Priority(args.fail_on))
+        for a in failing:
+            print(f"  {a.priority.value:8} {a.system} / {a.algorithm} ({a.usage.value}) at "
+                  f"{a.locations[0] if a.locations else '?'}  [{a.id}]", file=sys.stderr)
+        if failing:
+            print(f"fail-on {args.fail_on}: {len(failing)} finding(s) at or above it are neither accepted nor "
+                  f"dismissed", file=sys.stderr)
+            sys.exit(GATE_EXIT)
+        print(f"fail-on {args.fail_on}: no open finding at or above it")
 
 
 def _restart_under(config: Path) -> None:
