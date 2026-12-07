@@ -9,18 +9,30 @@ the test needs no network.
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft4Validator
+from jsonschema import Draft4Validator, FormatChecker
+from test_dependencies import socket_run
 
 from helpers import TODAY, run, system
 from qsentinel import pipeline, review
-from qsentinel.cli import GATE_EXIT
+from qsentinel.cli import GATE_EXIT, UNSCANNED_EXIT
 from qsentinel.engine.scoring import blocking
-from qsentinel.models import Confidence, CryptoAsset, LocationKind, Occurrence, Priority, Review, Usage
+from qsentinel.models import (
+    Confidence,
+    Coverage,
+    CryptoAsset,
+    FindingKind,
+    LocationKind,
+    Occurrence,
+    Priority,
+    Review,
+    Usage,
+)
 from qsentinel.report.sarif import to_sarif
 
 SCHEMA = Path(__file__).parent / "data" / "sarif" / "sarif-schema-2.1.0.json"
@@ -122,6 +134,64 @@ def test_only_a_persons_ruling_settles_a_finding_for_the_gate():
                                    Priority.LOW)] == ["a", "d"]
 
 
+def test_the_threshold_is_read_in_any_case(tmp_path):
+    out = _engagement(tmp_path, {"tests/test_keys.py": IMPORT + GENUINE})
+    assert _gate(out, "LOW").returncode == GATE_EXIT and _gate(out, "Medium").returncode == 0
+
+
+def test_the_failure_names_where_the_finding_is_open_not_where_it_was_accepted(tmp_path):
+    """An acceptance lapses when the finding turns up in a new file. Pointing at the accepted file would send
+    someone to the place a person already settled."""
+    out = _engagement(tmp_path, {"app.py": IMPORT + GENUINE})
+    rsa = next(a for a in json.loads((out / "inventory.json").read_text()) if a["risk_score"] > 0)
+    review.accept(out, rsa["id"], by="Asha Rao", reason="replaced by ML-KEM in the next release")
+    (tmp_path / "repo" / "billing.py").write_text(IMPORT + GENUINE)  # same finding, a new file
+    pipeline.collect(tmp_path / "e" / "manifest.yaml", out)
+    pipeline.assess(out, today=TODAY)
+
+    result = _gate(out, "low")
+    assert result.returncode == GATE_EXIT
+    listed = result.stderr.split("fail-on")[0]
+    assert "billing.py" in listed and "app.py" not in listed
+
+
+# --- What was not scanned cannot pass ---
+
+def _with_missing_target(tmp_path, files):
+    repo, gone = tmp_path / "repo", tmp_path / "gone"
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    targets = [{"collector": "source_code", "target": str(t)} for t in (repo, gone)]
+    _, coverage, out = run(tmp_path / "e", [system(targets=targets)], scope_paths=(repo, gone))
+    assert [c.ok for c in coverage if c.target == str(gone)] == [False]
+    return out, gone
+
+
+def test_a_target_that_was_not_scanned_fails_the_gate_with_its_own_status(tmp_path):
+    """A repository that could not be read has no findings, and an empty result must not read as clean."""
+    out, gone = _with_missing_target(tmp_path, {"README.md": "nothing to see\n"})
+    result = _gate(out, "low")
+    assert result.returncode == UNSCANNED_EXIT, result.stderr
+    assert f"NOT SCANNED payments / source_code / {gone}" in result.stderr
+    assert UNSCANNED_EXIT not in (0, 1, 2, GATE_EXIT)
+
+
+def test_an_open_finding_still_reports_the_gate_status_when_a_target_was_not_scanned(tmp_path):
+    out, gone = _with_missing_target(tmp_path, {"app.py": IMPORT + GENUINE})
+    result = _gate(out, "low")
+    assert result.returncode == GATE_EXIT
+    assert str(gone) in result.stderr  # the gap is still named
+
+
+def test_no_target_scanned_at_all_fails_the_gate(tmp_path):
+    out = _engagement(tmp_path, {"README.md": "nothing to see\n"})
+    assert _gate(out, "low").returncode == 0
+    (out / "coverage.json").write_text("[]")
+    result = _gate(out, "low")
+    assert result.returncode == UNSCANNED_EXIT and "no target was scanned" in result.stderr
+
+
 # --- Errors and the gate exit differently ---
 
 def test_an_error_exits_1_not_the_gate_status(tmp_path):
@@ -139,7 +209,9 @@ def test_an_error_exits_1_not_the_gate_status(tmp_path):
 
 @pytest.fixture(scope="module")
 def sarif_validator():
-    return Draft4Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    # FormatChecker checks a format only where its library is installed (none for "uri" here): the URI tests
+    # below also check the characters themselves.
+    return Draft4Validator(json.loads(SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker())
 
 
 def test_the_sarif_validates_and_places_each_finding_on_its_line(tmp_path, sarif_validator):
@@ -179,42 +251,127 @@ def test_an_accepted_risk_is_in_the_sarif_as_suppressed_with_its_reason(tmp_path
     assert "ML-KEM" in suppression["justification"]
 
 
-def test_a_finding_with_no_file_is_counted_not_silently_dropped(tmp_path, sarif_validator):
-    """Code scanning needs a file and line, so a finding seen only on the network cannot be an alert. The
+def _at(target, *locations, kind=LocationKind.FILE):
+    return [Occurrence(target=str(target), location=loc, evidence="rsa", location_kind=kind) for loc in locations]
+
+
+def _uris(log):
+    return [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in log["runs"][0]["results"]]
+
+
+def test_each_result_carries_its_level_rule_and_a_fingerprint_of_its_own(tmp_path, sarif_validator):
+    """Code scanning sorts by level, groups by rule and tracks an alert across runs by its fingerprint: a wrong
+    level hides a critical finding, a wrong rule index shows the wrong description, and two places sharing a
+    fingerprint merge into one alert."""
+    assets = [
+        _asset("crit", Priority.CRITICAL, 95.0, occurrences=_at(tmp_path, "pay.py:3", "pay.py:40")),
+        _asset("med", Priority.MEDIUM, 40.0, occurrences=_at(tmp_path, "auth.py:5")),
+        _asset("md5", Priority.LOW, 10.0, occurrences=_at(tmp_path, "hash.py:1"), kind=FindingKind.DEFECT)
+        .model_copy(update={"algorithm": "MD5"}),
+        _asset("agent", Priority.HIGH, 70.0, occurrences=_at(tmp_path, "sig.py:9"), review=Review.FALSE_POSITIVE),
+        _asset("zero", Priority.LOW, 0.0, occurrences=_at(tmp_path, "aes.py:2")),  # inventory, not an alert
+    ]
+    log, unplaced = to_sarif(assets, tmp_path)
+    assert not list(sarif_validator.iter_errors(log)) and unplaced == 0
+    run_ = log["runs"][0]
+    rules = run_["tool"]["driver"]["rules"]
+    by_place = {(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                 r["locations"][0]["physicalLocation"]["region"]["startLine"]): r for r in run_["results"]}
+    assert set(by_place) == {("pay.py", 3), ("pay.py", 40), ("auth.py", 5), ("hash.py", 1), ("sig.py", 9)}
+    assert [by_place[p]["level"] for p in (("pay.py", 3), ("auth.py", 5), ("hash.py", 1))] == \
+        ["error", "warning", "note"]
+    assert sorted(r["id"] for r in rules) == ["qsentinel/defect/MD5", "qsentinel/exposure/RSA"]
+    for r in run_["results"]:
+        assert rules[r["ruleIndex"]]["id"] == r["ruleId"]
+        assert "suppressions" not in r  # nothing here was accepted: an agent's verdict suppresses nothing
+    prints = [r["partialFingerprints"]["qsentinelFinding/v1"] for r in run_["results"]]
+    assert len(set(prints)) == len(prints) == 5
+    assert by_place[("pay.py", 3)]["partialFingerprints"]["qsentinelFinding/v1"].startswith("crit:")
+
+
+def test_a_finding_a_person_dismissed_is_not_an_open_alert(tmp_path, sarif_validator):
+    """The gate ignores it; an `error` alert for it would contradict the build and the reviewer."""
+    dismissed = _asset("d", occurrences=_at(tmp_path, "a.py:1"), review=Review.FALSE_POSITIVE, decided_by="Asha Rao")
+    agent_only = _asset("g", occurrences=_at(tmp_path, "b.py:1"), review=Review.FALSE_POSITIVE)
+    log, _ = to_sarif([dismissed, agent_only], tmp_path)
+    assert not list(sarif_validator.iter_errors(log))
+    assert [(r["properties"]["finding_id"], "suppressions" in r) for r in log["runs"][0]["results"]] == [("g", False)]
+
+
+def test_paths_with_spaces_and_reserved_characters_become_valid_uris(tmp_path, sarif_validator):
+    """A path with a space must not be cut at it, and `#` or `%` in a URI would name a different file."""
+    a = _asset("p", occurrences=_at(tmp_path, "my docs/x.py:2", "docs/C#/100%.py:4", "certs/a b.pem:7 (certificate key)"))
+    log, unplaced = to_sarif([a], tmp_path)
+    assert not list(sarif_validator.iter_errors(log)) and unplaced == 0
+    assert _uris(log) == ["my%20docs/x.py", "docs/C%23/100%25.py", "certs/a%20b.pem"]
+    lines = [r["locations"][0]["physicalLocation"]["region"]["startLine"] for r in log["runs"][0]["results"]]
+    assert lines == [2, 4, 7]
+    for uri in _uris(log):  # RFC 3986: only unreserved, reserved and valid percent-escapes
+        assert re.fullmatch(r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-F]{2})+", uri), uri
+
+
+def test_a_place_with_no_file_and_line_is_counted_not_silently_dropped(tmp_path, sarif_validator):
+    """Code scanning needs a file and line, so a place seen only on the network cannot be an alert. The
     command says how many were left out, so nobody reads a short SARIF file as the whole picture."""
-    network = _asset("n", occurrences=[Occurrence(target="api.example.com:443", location="api.example.com:443",
-                                                  evidence="TLSv1.3")])
-    in_file = _asset("f", occurrences=[Occurrence(target=str(tmp_path), location="a.py:7", evidence="rsa",
-                                                  location_kind=LocationKind.FILE)])
+    network = _asset("n", occurrences=_at("api.example.com:443", "api.example.com:443", kind=LocationKind.NETWORK))
+    in_file = _asset("f", occurrences=_at(tmp_path, "a.py:7", "notes.txt"))  # the second has no line
     log, unplaced = to_sarif([network, in_file], tmp_path)
     assert not list(sarif_validator.iter_errors(log))
-    assert unplaced == 1
+    assert unplaced == 2
     assert [r["properties"]["finding_id"] for r in log["runs"][0]["results"]] == ["f"]
     assert log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 7
 
 
-def test_a_file_outside_the_checkout_gets_an_absolute_uri(tmp_path, sarif_validator):
-    """A relative path is resolved against the checkout; one for a file elsewhere would point at the wrong file."""
-    elsewhere = tmp_path / "other"
-    a = _asset("x", occurrences=[Occurrence(target=str(elsewhere), location="b.py:3", evidence="rsa",
-                                            location_kind=LocationKind.FILE)])
-    log, _ = to_sarif([a], tmp_path / "checkout")
+def test_a_file_outside_the_checkout_is_left_out_not_published_as_a_local_path(tmp_path, sarif_validator):
+    """An absolute path would publish the scanning machine's layout to code scanning, and point at no file
+    in the repository."""
+    a = _asset("x", occurrences=_at(tmp_path / "other", "b.py:3"))
+    log, unplaced = to_sarif([a], tmp_path / "checkout")
     assert not list(sarif_validator.iter_errors(log))
-    uri = log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-    assert uri.startswith("file://") and uri == (elsewhere / "b.py").resolve().as_uri()
+    assert (unplaced, log["runs"][0]["results"]) == (1, [])
+    assert str(tmp_path) not in json.dumps(log)
 
 
-def test_a_windows_target_never_puts_a_backslash_in_a_uri_on_any_os(tmp_path, sarif_validator):
-    """An engagement collected on Windows may be assessed anywhere. A URI with backslashes names no file code
-    scanning can find, and on a POSIX host `C:\\work\\repo` is a legal file name that must not be mistaken for
-    a folder under the checkout."""
-    a = _asset("w", occurrences=[Occurrence(target="C:\\work\\repo", location="src/pay/keys.py:12", evidence="rsa",
-                                            location_kind=LocationKind.FILE)])
+def test_a_windows_target_is_never_written_with_backslashes_on_any_os(tmp_path, sarif_validator, monkeypatch):
+    """An engagement collected on Windows may be assessed anywhere. On a POSIX host `C:\\work\\repo` is a legal
+    file name, and must not be taken for a folder under the checkout."""
+    monkeypatch.chdir(tmp_path)  # where a POSIX host would resolve the name, so it would land in the checkout
+    a = _asset("w", occurrences=_at("C:\\work\\repo", "src/pay/keys.py:12"))
     log, unplaced = to_sarif([a], tmp_path)
-    assert not list(sarif_validator.iter_errors(log)) and unplaced == 0
-    location = log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
-    assert location["artifactLocation"]["uri"] == "file:///C:/work/repo/src/pay/keys.py"
-    assert location["region"]["startLine"] == 12
+    assert not list(sarif_validator.iter_errors(log))
+    assert (unplaced, log["runs"][0]["results"]) == (1, [])
+    assert "\\" not in json.dumps(log)
+
+
+def test_a_file_targets_locations_are_resolved_beside_it(tmp_path, sarif_validator):
+    """A Socket export's locations name the lockfiles beside it. Whether a target is a file is recorded at collect
+    time; guessing from its name would put them under the export itself."""
+    export = tmp_path / "socket-alerts.txt"
+    a = _asset("s", occurrences=_at(export, "package-lock.json:3"))
+    coverage = [Coverage(collector="socket_report", system="s", target=str(export), ok=True, target_is_file=True)]
+    log, _ = to_sarif([a], tmp_path, coverage)
+    assert not list(sarif_validator.iter_errors(log))
+    assert _uris(log) == ["package-lock.json"]
+
+
+def test_the_command_resolves_a_file_targets_locations_beside_it(tmp_path, sarif_validator):
+    """End to end: the command hands the recorded coverage over, for an export whose name gives no hint."""
+    out = socket_run(tmp_path, "socket-export.txt")
+    sarif_file = tmp_path / "q.sarif"
+    result = _cli("assess", out, "--sarif", sarif_file, cwd=tmp_path / "repo")
+    assert result.returncode == 0, result.stderr
+    log = json.loads(sarif_file.read_text(encoding="utf-8"))
+    assert not list(sarif_validator.iter_errors(log))
+    assert _uris(log) and set(_uris(log)) == {"package-lock.json"}
+
+
+def test_a_bad_sarif_path_is_refused_before_assessing(tmp_path):
+    """Found after a long assessment, a typo in the path would waste it; and nothing is half written."""
+    out = _engagement(tmp_path, {"app.py": IMPORT + GENUINE})
+    (out / "report.md").unlink()
+    result = _cli("assess", out, "--sarif", tmp_path / "no-such-dir" / "q.sarif")
+    assert result.returncode == 1 and "no directory" in result.stderr
+    assert not (out / "report.md").exists()
 
 
 def test_the_sarif_path_may_not_overwrite_the_engagement(tmp_path):

@@ -11,6 +11,7 @@ from . import __version__, bundle, history, intake, intel, pipeline, review, rev
 from .agents import NO_CACHE_ENV, AgentLog
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
+from .decisions import files as decision_files
 from .engine.scoring import blocking
 from .intel import proposals
 from .knowledge import load_kb
@@ -22,6 +23,9 @@ KEY_ENV = "QSENTINEL_BUNDLE_KEY"  # shared secret that authenticates bundles
 # Exit status when --fail-on finds a finding at or above its threshold. Apart from 1, every error's
 # (and from 2, argparse's usage errors'), so a pipeline can tell "the gate failed" from "the scan failed".
 GATE_EXIT = 3
+# Exit status when --fail-on finds no open finding but a target was not scanned (or none was): the gate cannot
+# pass what nobody looked at. A finding at the threshold still exits GATE_EXIT.
+UNSCANNED_EXIT = 4
 # What collect, assess and the review commands read and write in an engagement directory.
 ARTEFACTS = {
     "manifest.yaml", "observations.jsonl", "coverage.json", "agent_log.jsonl", "bundle.json", "bundle.tar.gz",
@@ -80,15 +84,16 @@ def main() -> None:
     for name in ("run", "assess"):
         sub.choices[name].add_argument("--intel", type=Path, help="intel pack directory from `intel sync`")
         sub.choices[name].add_argument(
-            "--fail-on", choices=[p.value for p in Priority], metavar="SEVERITY",
+            "--fail-on", type=str.lower, choices=[p.value for p in Priority], metavar="SEVERITY",
             help=f"exit with status {GATE_EXIT} when a finding at or above this priority (critical, high, medium, "
-                 "low) is neither accepted as a risk nor dismissed by a person; a `describes-crypto` marker's "
-                 "matches are not findings. Errors exit with status 1",
+                 "low; any case) is neither accepted as a risk nor dismissed by a person; a `describes-crypto` "
+                 f"marker's matches are not findings. Otherwise exit with status {UNSCANNED_EXIT} when a target "
+                 "was not scanned, or none was. Errors exit with status 1",
         )
         sub.choices[name].add_argument(
             "--sarif", type=Path, metavar="FILE",
-            help="also write the findings as SARIF 2.1.0 for code scanning; files under the current directory "
-                 "are written relative to it, so run from the repository root",
+            help="also write the findings as SARIF 2.1.0 for code scanning; only files under the current "
+                 "directory are written, relative to it, so run from the repository root",
         )
     for name in ("collect", "run", "assess"):
         sub.choices[name].add_argument(
@@ -534,31 +539,53 @@ def _check_sarif(args) -> None:
         raise ValueError(f"no directory {args.sarif.parent} to write {args.sarif.name} into")
 
 
+def _open_places(a: CryptoAsset, ruling) -> list[str]:
+    """Where a finding failing the gate is open: beyond the files a lapsed ruling covered, else everywhere."""
+    if ruling is not None and ruling.files:
+        covered = {tuple(f) for f in ruling.files}
+        if new := [f"{file} in {target}" for target, file in decision_files(a) if (target, file) not in covered]:
+            return new
+    return a.locations
+
+
 def _sarif_and_gate(args) -> None:
     """Write --sarif, then apply --fail-on, from the assessment just written."""
     assets = [CryptoAsset(**a) for a in json.loads((args.out / "inventory.json").read_text(encoding="utf-8"))]
+    coverage = [Coverage(**c) for c in json.loads((args.out / "coverage.json").read_text(encoding="utf-8"))]
     if args.sarif:
         _check_sarif(args)
-        coverage = [Coverage(**c) for c in json.loads((args.out / "coverage.json").read_text(encoding="utf-8"))]
-        files = {c.target: c.target_is_file for c in coverage if c.target_is_file is not None}
-        log, unplaced = sarif.to_sarif(assets, Path.cwd(), files)
+        log, unplaced = sarif.to_sarif(assets, Path.cwd(), coverage)
         try:
             args.sarif.write_text(json.dumps(log, indent=2), encoding="utf-8")
         except OSError as exc:
             raise ValueError(f"cannot write {args.sarif}: {exc}") from exc
         print(f"sarif: {args.sarif} ({len(log['runs'][0]['results'])} result(s))"
-              + (f"; {unplaced} finding(s) seen only outside files (network, cloud) are not in it: see the report"
-                 if unplaced else ""))
-    if args.fail_on:
-        failing = blocking(assets, Priority(args.fail_on))
-        for a in failing:
-            print(f"  {a.priority.value:8} {a.system} / {a.algorithm} ({a.usage.value}) at "
-                  f"{a.locations[0] if a.locations else '?'}  [{a.id}]", file=sys.stderr)
-        if failing:
-            print(f"fail-on {args.fail_on}: {len(failing)} finding(s) at or above it are neither accepted nor "
-                  f"dismissed", file=sys.stderr)
-            sys.exit(GATE_EXIT)
-        print(f"fail-on {args.fail_on}: no open finding at or above it")
+              + (f"; {unplaced} place(s) findings were seen are not in it (no file and line, or a file outside the "
+                 "current directory): see the report" if unplaced else ""))
+    if not args.fail_on:
+        return
+    failing = blocking(assets, Priority(args.fail_on))
+    rulings = DecisionStore(args.out).latest("finding")
+    for a in failing:
+        places = _open_places(a, rulings.get(a.id))
+        shown = ", ".join(places[:3]) + (f" (+{len(places) - 3} more)" if len(places) > 3 else "")
+        print(f"  {a.priority.value:8} {a.system} / {a.algorithm} ({a.usage.value}) at {shown or '?'}  [{a.id}]",
+              file=sys.stderr)
+    # A target that was not scanned could hold anything: the gate cannot vouch for it.
+    unscanned = [c for c in coverage if not c.ok]
+    for c in unscanned:
+        print(f"  NOT SCANNED {c.system} / {c.collector} / {c.target}: {c.error or 'no reason recorded'}",
+              file=sys.stderr)
+    if failing:
+        print(f"fail-on {args.fail_on}: {len(failing)} finding(s) at or above it are neither accepted nor "
+              f"dismissed", file=sys.stderr)
+        sys.exit(GATE_EXIT)
+    if unscanned or not coverage:
+        print(f"fail-on {args.fail_on}: " + (f"{len(unscanned)} target(s) were not scanned" if unscanned
+                                             else "no target was scanned") + ", so the gate cannot pass",
+              file=sys.stderr)
+        sys.exit(UNSCANNED_EXIT)
+    print(f"fail-on {args.fail_on}: no open finding at or above it")
 
 
 def _restart_under(config: Path) -> None:

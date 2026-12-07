@@ -1,28 +1,35 @@
 """SARIF 2.1.0 export, so code scanning (``github/codeql-action/upload-sarif``) shows findings on the lines they
 were seen.
 
-One result per finding and file it was seen in, at its line. Only findings that carry risk are written: a
-post-quantum or resistant algorithm is inventory, not an alert. A finding seen only on the network or in a cloud
-account has no file to point at, and code scanning needs one, so it is left out and counted (see ``to_sarif``);
-the report and the CBOM still list it. A risk a person accepted stays in, marked with a SARIF suppression that
-carries their reason, so it is listed apart from open alerts rather than lost.
+One result per finding and place it was seen in a file, at its line. Only findings that carry risk are written: a
+post-quantum or resistant algorithm is inventory, not an alert. A finding a person dismissed as a false positive is
+left out, as it is from the ``--fail-on`` gate; an agent's false-positive verdict is advice, so such a finding stays
+open. A risk a person accepted stays in, marked with a SARIF suppression that carries their reason, so it is
+listed apart from open alerts rather than lost.
+
+Only files under the checkout (the current directory) are written, as paths relative to it. A place with no file and
+line (a network endpoint, a cloud key) or a file elsewhere is left out: code scanning cannot show it, and an absolute
+path would publish the layout of the machine that ran the scan. ``to_sarif`` counts what it leaves out; the report
+and the CBOM still list it.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from urllib.parse import quote
 
 from .. import __version__
 from ..collectors import guess_location_kind
-from ..engine.scoring import accepted
-from ..models import CryptoAsset, LocationKind, Priority
+from ..engine.scoring import accepted, dismissed
+from ..models import Coverage, CryptoAsset, LocationKind, Priority
 from .cbom import location_root
 
 SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 LEVEL = {Priority.CRITICAL: "error", Priority.HIGH: "error", Priority.MEDIUM: "warning", Priority.LOW: "note"}
+# file:line, optionally followed by " (what was seen)". The path may itself hold spaces and colons.
+_FILE_LINE = re.compile(r"(?P<path>.+?):(?P<line>\d+)(?: \(.*\))?")
 
 
 def rule_id(a: CryptoAsset) -> str:
@@ -30,47 +37,43 @@ def rule_id(a: CryptoAsset) -> str:
     return f"qsentinel/{a.kind.value}/{re.sub(r'[^A-Za-z0-9._-]+', '-', a.algorithm).strip('-') or 'unknown'}"
 
 
-def _uri(root: str, path: str, base: Path) -> str:
-    """The file as code scanning resolves it, always with forward slashes: relative to ``base`` (the checkout)
-    when it is inside it, else an absolute file URI, else (a relative target) as it is. A target is read in its
-    own form, as ``location_root`` writes it: a Windows path assessed elsewhere keeps its drive and backslashes
-    apart from the host's paths, so it is never mistaken for a file under the checkout."""
-    if "\\" not in root or os.name == "nt":  # a path this host can resolve
-        try:
-            return Path(root, path).resolve().relative_to(base.resolve()).as_posix()
-        except ValueError:
-            pass
-    pure = PureWindowsPath(root, path) if "\\" in root or os.name == "nt" else PurePosixPath(root, path)
-    if not pure.is_absolute():
-        return pure.as_posix()
-    posix = pure.as_posix()  # C:/work/repo/a.py or /work/repo/a.py
-    return "file://" + ("" if posix.startswith("/") else "/") + quote(posix, safe="/:")
+def _uri(root: str, path: str, base: Path) -> str | None:
+    """The file relative to ``base`` (the checkout), with forward slashes and percent-encoded, or None if it is
+    not under it. A target written with backslashes is a Windows path: on any other host it names nothing here."""
+    if "\\" in root and os.name != "nt":
+        return None
+    try:
+        relative = Path(root, path).resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return None
+    return quote(relative, safe="/")
 
 
-def _files(a: CryptoAsset) -> list[tuple[str, str, int]]:
-    """(target, path, line) for every place the finding was seen in a file."""
-    out = []
+def _places(a: CryptoAsset, files: dict[str, bool], base: Path) -> tuple[list[tuple[str, str, int]], int]:
+    """(uri, path, line) for every place the finding was seen in a file under ``base``, and how many places
+    it was seen that are not."""
+    placed, unplaced = [], 0
     for o in a.occurrences:
-        if (o.location_kind or guess_location_kind(o.target)) is not LocationKind.FILE:
-            continue
-        path, _, line = o.location.partition(" ")[0].rpartition(":")
-        if path and line.isdigit():
-            out.append((o.target, path, int(line)))
-    return out
+        match = _FILE_LINE.fullmatch(o.location)
+        if match is None or (o.location_kind or guess_location_kind(o.target)) is not LocationKind.FILE or (uri := _uri(location_root(o.target, files.get(o.target)), match["path"], base)) is None:
+            unplaced += 1
+        else:
+            placed.append((uri, match["path"], int(match["line"])))
+    return placed, unplaced
 
 
-def to_sarif(assets: list[CryptoAsset], base: Path, files: dict[str, bool] | None = None) -> tuple[dict, int]:
-    """The SARIF log, and how many findings carrying risk it leaves out for want of a file location.
-    ``files`` maps a target to whether it is a file (``Coverage.target_is_file``), as for the CBOM."""
-    files = files or {}
+def to_sarif(assets: list[CryptoAsset], base: Path, coverage: list[Coverage] | None = None) -> tuple[dict, int]:
+    """The SARIF log, and how many places findings carrying risk were seen that it leaves out (no file and line,
+    or a file outside ``base``). ``coverage`` says which targets are files, whose locations sit beside them."""
+    files = {c.target: c.target_is_file for c in coverage or [] if c.target_is_file is not None}
     rules: dict[str, dict] = {}
     results, unplaced = [], 0
     for a in sorted(assets, key=lambda a: (list(Priority).index(a.priority), -a.risk_score, a.id)):
-        if a.risk_score <= 0:
+        if a.risk_score <= 0 or dismissed(a):
             continue
-        places = _files(a)
+        places, missed = _places(a, files, base)
+        unplaced += missed
         if not places:
-            unplaced += 1
             continue
         rid = rule_id(a)
         if rid not in rules:
@@ -85,18 +88,19 @@ def to_sarif(assets: list[CryptoAsset], base: Path, files: dict[str, bool] | Non
         text = f"{a.algorithm} ({a.usage.value}) in {a.system}: {a.priority.value} priority, risk {a.risk_score:g}."
         if detail := a.recommendation or a.attacker_gain:
             text += f" {detail}"
-        for target, path, line in places:
+        for uri, path, line in places:
             result: dict = {
                 "ruleId": rid,
                 "ruleIndex": list(rules).index(rid),
                 "level": LEVEL[a.priority],
                 "message": {"text": text},
                 "locations": [{"physicalLocation": {
-                    "artifactLocation": {"uri": _uri(location_root(target, files.get(target)), path, base)},
+                    "artifactLocation": {"uri": uri},
                     "region": {"startLine": max(line, 1)},
                 }}],
-                # The finding's id ties alerts to the inventory and to reviewers' rulings across runs.
-                "partialFingerprints": {"qsentinelFinding/v1": f"{a.id}:{path}"},
+                # The finding's id ties alerts to the inventory and to reviewers' rulings across runs; the file
+                # and line tell apart the places one finding was seen.
+                "partialFingerprints": {"qsentinelFinding/v1": f"{a.id}:{path}:{line}"},
                 "properties": {"finding_id": a.id, "priority": a.priority.value, "risk_score": a.risk_score,
                                "system": a.system, "non_production": a.non_production},
             }

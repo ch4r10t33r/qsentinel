@@ -370,9 +370,13 @@ jobs:
 is open. A finding is not open when a person accepted its risk or dismissed it as a false positive (an
 agent's false-positive verdict is advice and does not count), and a match a
 [`describes-crypto` marker](#code-that-describes-cryptography) covers is not a finding at all. Findings
-that carry no risk, such as a post-quantum algorithm, never fail it. Any error (an unreadable manifest, a
-file that cannot be written) exits with status 1, and a mistyped option with status 2, so a pipeline can
-tell a failed gate from a failed run. The failing findings are listed on standard error.
+that carry no risk, such as a post-quantum algorithm, never fail it. The threshold is read in any case
+(`HIGH` works too). With no open finding at the threshold, a target that was not scanned (unreadable,
+unreachable, or outside the manifest's `scope`), or no target scanned at all, exits with status 4: the gate
+cannot pass what nobody looked at. Any error (an unreadable manifest, a file that cannot be written) exits
+with status 1, and a mistyped option with status 2, so a pipeline can tell a failed gate from a failed run.
+The failing findings, with the places they are open, and the targets not scanned are listed on standard
+error.
 
 **Accepted risks in CI.** Rulings live in the engagement directory's `decisions.jsonl`, and a CI run starts
 with an empty one. To carry acceptances into CI, commit the file (for example as
@@ -382,10 +386,13 @@ Code that only names algorithms is better marked than accepted.
 
 **What the SARIF file holds.** One result per finding and file, at the line it was seen, with rule id
 `qsentinel/<kind>/<algorithm>` (for example `qsentinel/exposure/RSA`) and level `error` for critical and
-high, `warning` for medium and `note` for low. Paths under the current directory are written relative to
-it, so run qsentinel from the repository root. Findings seen only on the network or in a cloud account have
-no file to point at and are left out; the command prints how many, and the report lists them. An accepted
-risk is kept, marked as a suppression with who accepted it and why.
+high, `warning` for medium and `note` for low. Only files under the current directory are written, as
+paths relative to it, so run qsentinel from the repository root. A place with no file and line (a network
+endpoint, a cloud key) or a file outside the current directory is left out, so no local path of the
+scanning machine is published; the command prints how many places were left out, and the report lists
+them. An accepted risk is kept, marked as a suppression with who accepted it and why. A finding a person
+dismissed as a false positive is left out, as the gate ignores it; an agent's verdict alone changes
+nothing.
 
 ### Authenticate reviewers and use the review queue
 
@@ -896,8 +903,8 @@ and the collectors (the image has it).
 |---|---|---|
 | `-o`, `--out <dir>` | `run`, `collect`, `plan` | Engagement directory to write (created if missing) |
 | `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
-| `--fail-on <priority>` | `run`, `assess` | Exit with status 3 when a finding of this priority (`critical`, `high`, `medium`, `low`) or above is neither accepted as a risk nor dismissed by a person. Errors exit with status 1. See [Gate a build](#gate-a-build-and-show-findings-in-code-scanning) |
-| `--sarif <file>` | `run`, `assess` | Also write the findings as SARIF 2.1.0 for code scanning; paths under the current directory are relative to it |
+| `--fail-on <priority>` | `run`, `assess` | Exit with status 3 when a finding of this priority (`critical`, `high`, `medium`, `low`, any case) or above is neither accepted as a risk nor dismissed by a person; otherwise with status 4 when a target was not scanned, or none was. Errors exit with status 1. See [Gate a build](#gate-a-build-and-show-findings-in-code-scanning) |
+| `--sarif <file>` | `run`, `assess` | Also write the findings as SARIF 2.1.0 for code scanning; only files under the current directory are written, relative to it |
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
 | `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
