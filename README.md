@@ -1406,7 +1406,9 @@ uv run pytest -q
 ```
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
-chart, and builds the container image.
+chart, and builds the container image. To save Actions minutes, a pull request tests only Python 3.11 and 3.13 and skips
+Windows unless it has the `windows` label (add it to changes that touch file I/O, paths or locking). Every push to
+`main` runs the full set, and changes to Markdown or `docs/` alone run nothing.
 
 **Agents against a live model.** The test suite runs every agent on a stand-in model. Two opt-in checks run them
 on Claude itself, and cost model calls:
