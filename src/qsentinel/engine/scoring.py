@@ -233,6 +233,15 @@ def accepted(asset: CryptoAsset) -> bool:
     return asset.review is Review.ACCEPTED and bool(asset.decided_by)
 
 
+def blocking(assets: list[CryptoAsset], threshold: Priority) -> list[CryptoAsset]:
+    """The findings that fail a build gated at ``threshold`` (``--fail-on``): those carrying risk at or above it
+    that no person has dismissed or accepted. Matches a ``qsentinel: describes-crypto`` marker covers never
+    become findings (the pipeline moves them to coverage), so they cannot fail it either. An agent's
+    false-positive verdict is advice, not a dismissal: such a finding still fails the build until a person rules."""
+    return [a for a in assets if a.risk_score > 0 and not dismissed(a) and not accepted(a)
+            and _SEVERITY.index(a.priority) <= _SEVERITY.index(threshold)]
+
+
 def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 

@@ -315,6 +315,85 @@ report through review to the exports.
 Code that only names algorithms, such as detection tables or lookups, should be marked rather than
 dismissed one by one; see [Code that describes cryptography](#code-that-describes-cryptography).
 
+### Gate a build and show findings in code scanning
+
+Fails a CI build on new quantum-vulnerable cryptography, and shows each finding on its line in GitHub code
+scanning.
+
+**You need:** a manifest in the repository that scans the checkout, for example `.github/qsentinel.yaml`:
+
+```yaml
+client_id: acme
+authorized_by: "acme engineering, CI on its own repository"
+scope:
+  paths: ["."]
+systems:
+  - name: acme-api
+    criticality: 4
+    confidentiality_years: 10
+    targets:
+      - {collector: source_code, target: "."}
+      - {collector: dependencies, target: "."}
+```
+
+**The workflow** (`.github/workflows/qsentinel.yml`):
+
+```yaml
+name: qsentinel
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write  # for upload-sarif
+jobs:
+  pq-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install qsentinel
+        env:
+          GH_TOKEN: ${{ secrets.QSENTINEL_RELEASES_TOKEN }}  # read access to ch4r10t33r/qsentinel
+        run: |
+          gh release download --repo ch4r10t33r/qsentinel --pattern 'qsentinel-*-linux-x86_64.tar.gz'
+          tar xzf qsentinel-*-linux-x86_64.tar.gz && sudo mv qsentinel-*/qsentinel /usr/local/bin/
+      - name: Assess
+        run: qsentinel run .github/qsentinel.yaml -o "$RUNNER_TEMP/qsentinel" --fail-on high --sarif qsentinel.sarif
+      - name: Upload to code scanning
+        # Also when the gate failed, so the alerts show what failed it; not when the run itself failed.
+        if: ${{ !cancelled() && hashFiles('qsentinel.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: qsentinel.sarif
+          category: qsentinel
+```
+
+**What fails the build.** `--fail-on high` exits with status 3 when any finding of high or critical priority
+is open. A finding is not open when a person accepted its risk or dismissed it as a false positive (an
+agent's false-positive verdict is advice and does not count), and a match a
+[`describes-crypto` marker](#code-that-describes-cryptography) covers is not a finding at all. Findings
+that carry no risk, such as a post-quantum algorithm, never fail it. The threshold is read in any case
+(`HIGH` works too). With no open finding at the threshold, a target that was not scanned (unreadable,
+unreachable, or outside the manifest's `scope`), or no target scanned at all, exits with status 4: the gate
+cannot pass what nobody looked at. Any error (an unreadable manifest, a file that cannot be written) exits
+with status 1, and a mistyped option with status 2, so a pipeline can tell a failed gate from a failed run.
+The failing findings, with the places they are open, and the targets not scanned are listed on standard
+error.
+
+**Accepted risks in CI.** Rulings live in the engagement directory's `decisions.jsonl`, and a CI run starts
+with an empty one. To carry acceptances into CI, commit the file (for example as
+`.github/qsentinel-decisions.jsonl`) and copy it into the output directory before `run`:
+`mkdir -p "$RUNNER_TEMP/qsentinel" && cp .github/qsentinel-decisions.jsonl "$RUNNER_TEMP/qsentinel/decisions.jsonl"`.
+Code that only names algorithms is better marked than accepted.
+
+**What the SARIF file holds.** One result per finding and file, at the line it was seen, with rule id
+`qsentinel/<kind>/<algorithm>` (for example `qsentinel/exposure/RSA`) and level `error` for critical and
+high, `warning` for medium and `note` for low. Only files under the current directory are written, as
+paths relative to it, so run qsentinel from the repository root. A place with no file and line (a network
+endpoint, a cloud key) or a file outside the current directory is left out, so no local path of the
+scanning machine is published; the command prints how many places were left out, and the report lists
+them. An accepted risk is kept, marked as a suppression with who accepted it and why. A finding a person
+dismissed as a false positive is left out, as the gate ignores it; an agent's verdict alone changes
+nothing.
+
 ### Authenticate reviewers and use the review queue
 
 By default `--by` is free text, so nothing shows that the named person made the decision. To make
@@ -815,15 +894,17 @@ and the collectors (the image has it).
 
 | Command | Where it runs | What it does |
 |---|---|---|
-| `run <manifest> -o <dir> [--intel <pack>] [--no-cache]` | Anywhere with access to the targets | `collect`, then `assess` |
+| `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
 | `collect <manifest> -o <dir> [--ship] [--no-cache]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
-| `assess <dir> [--intel <pack>] [--no-cache]` | Anywhere | Classifies, scores and writes the report from the evidence |
+| `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
 | Option | Commands | Meaning |
 |---|---|---|
 | `-o`, `--out <dir>` | `run`, `collect`, `plan` | Engagement directory to write (created if missing) |
 | `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
+| `--fail-on <priority>` | `run`, `assess` | Exit with status 3 when a finding of this priority (`critical`, `high`, `medium`, `low`, any case) or above is neither accepted as a risk nor dismissed by a person; otherwise with status 4 when a target was not scanned, or none was. Errors exit with status 1. See [Gate a build](#gate-a-build-and-show-findings-in-code-scanning) |
+| `--sarif <file>` | `run`, `assess` | Also write the findings as SARIF 2.1.0 for code scanning; only files under the current directory are written, relative to it |
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
 | `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
