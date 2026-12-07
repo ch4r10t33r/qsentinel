@@ -42,7 +42,7 @@ libraries:
               https://github.com/nodejs/node/blob/v22.20.0/src/crypto/crypto_context.cc]
     verified: true
     notes: >-
-      24.7.0 adds ML-KEM (crypto.encapsulate) and ML-DSA to node:crypto and WebCrypto. Official builds
+      24.6.0 adds ML-DSA to node:crypto; 24.7.0 adds ML-KEM (crypto.encapsulate) to node:crypto, and ML-KEM and ML-DSA to WebCrypto. Official builds
       bundle OpenSSL 3.5.1 from 24.5.0 and OpenSSL 3.5.2 from 22.20.0; with the default ecdhCurve
       'auto' Node keeps OpenSSL's default groups, so TLS offers X25519MLKEM768 on both lines. Node 23.x
       is not marked (its bundled OpenSSL was not read). Node 22.x node:crypto has no
@@ -73,7 +73,7 @@ libraries:
     pq: {from: "10.0", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
     sources: [https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries]
     verified: true
-    notes: "ML-DSA and SLH-DSA are marked experimental. Needs OS support (Windows CNG with PQC, or OpenSSL 3.5+). TLS uses the OS stack."
+    notes: "MLDsa is supported; SlhDsa and CompositeMLDsa are marked experimental (SYSLIB5006). Needs OS support (Windows CNG with PQC, or OpenSSL 3.5+). TLS uses the OS stack."
   - name: Python
     ecosystem: runtime
     packages: [python]
@@ -102,7 +102,7 @@ libraries:
     pq: {from: "48.0.0", algorithms: [ML-KEM, ML-DSA]}
     sources: [https://cryptography.io/en/latest/changelog/]
     verified: true
-    notes: "47.0.0 added ML-KEM and ML-DSA for AWS-LC and BoringSSL builds only; 48.0.0 for the OpenSSL 3.5 wheels."
+    notes: "47.0.0 added ML-KEM and ML-DSA for AWS-LC and BoringSSL builds only; 48.0.0 when using OpenSSL 3.5 or later, as its wheels do (they ship OpenSSL 4.0 from 47.0.0)."
   - name: Bouncy Castle (Java)
     ecosystem: maven
     packages: ["org.bouncycastle:bcprov-jdk18on", "org.bouncycastle:bcprov-jdk15to18", "org.bouncycastle:bcprov-jdk15on",
