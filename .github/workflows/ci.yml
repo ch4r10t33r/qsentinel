@@ -3,17 +3,29 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    # labeled: adding the "windows" label to a PR runs the Windows job on it (see python-windows)
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+# A new push to a PR cancels its run still in progress; runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'labeled' && 'label' || 'code' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   python:
+    if: github.event.action != 'labeled'  # a label adds the Windows job; it does not re-run the rest
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        # PRs test the oldest and newest supported Python; main and manual runs test all three.
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.11", "3.13"]' || '["3.11", "3.12", "3.13"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -36,6 +48,12 @@ jobs:
           head -1 runs/ci/report.md | grep -q DRAFT
 
   python-windows:
+    # Windows minutes are billed at twice the Linux rate. It runs on main, on manual runs, and on a PR
+    # only when the PR has the "windows" label: add it to PRs that touch file I/O, paths or locking.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'windows') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'windows'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +72,7 @@ jobs:
           head -1 runs/ci/report.md | grep -q DRAFT
 
   helm:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +100,7 @@ jobs:
           grep -q "observation(s)" job.log
 
   image:
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
