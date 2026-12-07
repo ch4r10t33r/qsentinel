@@ -20,7 +20,7 @@ from helpers import TODAY, run, system
 from qsentinel import pipeline, review
 from qsentinel.cli import GATE_EXIT
 from qsentinel.engine.scoring import blocking
-from qsentinel.models import Confidence, CryptoAsset, Occurrence, Priority, Review, Usage
+from qsentinel.models import Confidence, CryptoAsset, LocationKind, Occurrence, Priority, Review, Usage
 from qsentinel.report.sarif import to_sarif
 
 SCHEMA = Path(__file__).parent / "data" / "sarif" / "sarif-schema-2.1.0.json"
@@ -156,7 +156,7 @@ def test_the_sarif_validates_and_places_each_finding_on_its_line(tmp_path, sarif
     rules = run_["tool"]["driver"]["rules"]
     placed = {(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
                r["locations"][0]["physicalLocation"]["region"]["startLine"]): r for r in run_["results"]}
-    assert set(placed) == {("app.py", 2), ("tests/test_keys.py", 2)}
+    assert set(placed) == {("app.py", 2), ("tests/test_keys.py", 2)}  # forward slashes on Windows too
     for r in placed.values():
         assert rules[r["ruleIndex"]]["id"] == r["ruleId"] == "qsentinel/exposure/RSA"
     # Severity is the level code scanning sorts and filters by.
@@ -184,7 +184,8 @@ def test_a_finding_with_no_file_is_counted_not_silently_dropped(tmp_path, sarif_
     command says how many were left out, so nobody reads a short SARIF file as the whole picture."""
     network = _asset("n", occurrences=[Occurrence(target="api.example.com:443", location="api.example.com:443",
                                                   evidence="TLSv1.3")])
-    in_file = _asset("f", occurrences=[Occurrence(target=str(tmp_path), location="a.py:7", evidence="rsa")])
+    in_file = _asset("f", occurrences=[Occurrence(target=str(tmp_path), location="a.py:7", evidence="rsa",
+                                                  location_kind=LocationKind.FILE)])
     log, unplaced = to_sarif([network, in_file], tmp_path)
     assert not list(sarif_validator.iter_errors(log))
     assert unplaced == 1
@@ -195,11 +196,25 @@ def test_a_finding_with_no_file_is_counted_not_silently_dropped(tmp_path, sarif_
 def test_a_file_outside_the_checkout_gets_an_absolute_uri(tmp_path, sarif_validator):
     """A relative path is resolved against the checkout; one for a file elsewhere would point at the wrong file."""
     elsewhere = tmp_path / "other"
-    a = _asset("x", occurrences=[Occurrence(target=str(elsewhere), location="b.py:3", evidence="rsa")])
+    a = _asset("x", occurrences=[Occurrence(target=str(elsewhere), location="b.py:3", evidence="rsa",
+                                            location_kind=LocationKind.FILE)])
     log, _ = to_sarif([a], tmp_path / "checkout")
     assert not list(sarif_validator.iter_errors(log))
     uri = log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
     assert uri.startswith("file://") and uri == (elsewhere / "b.py").resolve().as_uri()
+
+
+def test_a_windows_target_never_puts_a_backslash_in_a_uri_on_any_os(tmp_path, sarif_validator):
+    """An engagement collected on Windows may be assessed anywhere. A URI with backslashes names no file code
+    scanning can find, and on a POSIX host `C:\\work\\repo` is a legal file name that must not be mistaken for
+    a folder under the checkout."""
+    a = _asset("w", occurrences=[Occurrence(target="C:\\work\\repo", location="src/pay/keys.py:12", evidence="rsa",
+                                            location_kind=LocationKind.FILE)])
+    log, unplaced = to_sarif([a], tmp_path)
+    assert not list(sarif_validator.iter_errors(log)) and unplaced == 0
+    location = log["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert location["artifactLocation"]["uri"] == "file:///C:/work/repo/src/pay/keys.py"
+    assert location["region"]["startLine"] == 12
 
 
 def test_the_sarif_path_may_not_overwrite_the_engagement(tmp_path):

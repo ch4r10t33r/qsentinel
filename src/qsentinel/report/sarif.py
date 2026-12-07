@@ -10,8 +10,10 @@ carries their reason, so it is listed apart from open alerts rather than lost.
 
 from __future__ import annotations
 
+import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
 from .. import __version__
 from ..collectors import guess_location_kind
@@ -29,13 +31,20 @@ def rule_id(a: CryptoAsset) -> str:
 
 
 def _uri(root: str, path: str, base: Path) -> str:
-    """The file as code scanning resolves it: relative to ``base`` (the checkout) when it is inside it, else an
-    absolute file URI, else (a relative target) as it is."""
-    full = Path(root, path)
-    try:
-        return full.resolve().relative_to(base.resolve()).as_posix()
-    except ValueError:
-        return full.as_uri() if full.is_absolute() else full.as_posix()
+    """The file as code scanning resolves it, always with forward slashes: relative to ``base`` (the checkout)
+    when it is inside it, else an absolute file URI, else (a relative target) as it is. A target is read in its
+    own form, as ``location_root`` writes it: a Windows path assessed elsewhere keeps its drive and backslashes
+    apart from the host's paths, so it is never mistaken for a file under the checkout."""
+    if "\\" not in root or os.name == "nt":  # a path this host can resolve
+        try:
+            return Path(root, path).resolve().relative_to(base.resolve()).as_posix()
+        except ValueError:
+            pass
+    pure = PureWindowsPath(root, path) if "\\" in root or os.name == "nt" else PurePosixPath(root, path)
+    if not pure.is_absolute():
+        return pure.as_posix()
+    posix = pure.as_posix()  # C:/work/repo/a.py or /work/repo/a.py
+    return "file://" + ("" if posix.startswith("/") else "/") + quote(posix, safe="/:")
 
 
 def _files(a: CryptoAsset) -> list[tuple[str, str, int]]:
