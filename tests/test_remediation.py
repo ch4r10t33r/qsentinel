@@ -255,3 +255,14 @@ def test_recipes_state_versions_as_their_sources_do():
         assert "OpenSSL 3.5 wheels" not in python and "OpenSSL 4.0 from 47.0.0" in python
     rust = _stack_text("pq-key-exchange", "rust")
     assert "rustls 0.23.48" in rust and "on rustls 0.23.27 to 0.23.47, default-features = false" in rust
+
+
+def test_library_notes_agree_with_the_corrected_recipes():
+    """libraries.yaml is shown to clients next to the recipes. If its notes still carry the claims the recipes
+    corrected, the report contradicts itself and a client may act on the wrong one (same sources as above)."""
+    from qsentinel.knowledge import load_libraries
+
+    notes = {lib.name: lib.notes for lib in load_libraries().libraries}
+    assert "OpenSSL 3.5 wheels" not in notes["cryptography"] and "OpenSSL 4.0 from 47.0.0" in notes["cryptography"]
+    assert "ML-DSA and SLH-DSA are marked experimental" not in notes[".NET"] and "MLDsa is supported" in notes[".NET"]
+    assert "24.6.0 adds ML-DSA to node:crypto" in notes["Node.js"]
