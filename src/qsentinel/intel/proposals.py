@@ -55,7 +55,7 @@ def apply_change(kb: KnowledgeBase, proposal: dict) -> KnowledgeBase:
         algorithms.append(new)
     else:
         raise ValueError(f"{kind} changes are applied by hand")
-    return KnowledgeBase(kb.version, algorithms, kb.as_of, kb.nsa_basis, kb.containment, kb.released)
+    return KnowledgeBase(kb.version, algorithms, kb.as_of, kb.nsa_basis, kb.containment, kb.released, kb.recipes)
 
 
 def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
@@ -77,7 +77,7 @@ def with_overlay(kb: KnowledgeBase, directory: Path | None) -> KnowledgeBase:
         except ValueError as exc:  # e.g. a newer release already made the change
             raise ValueError(f"{path}: accepted proposal {entry['id']} no longer applies ({exc}); remove it") from exc
     version = f"{kb.version}+overlay.{hashlib.sha256(text.encode()).hexdigest()[:8]}"
-    return KnowledgeBase(version, kb.algorithms, kb.as_of, kb.nsa_basis, kb.containment, kb.released)
+    return KnowledgeBase(version, kb.algorithms, kb.as_of, kb.nsa_basis, kb.containment, kb.released, kb.recipes)
 
 
 def merge(directory: Path, found: list[dict]) -> None:
@@ -424,10 +424,11 @@ def _entry(algorithm: Algorithm) -> list[str]:
 
 
 def _section_end(lines: list[str], header: int) -> int:
-    """The index after the last non-blank line of the top-level section starting at ``header``."""
+    """The index after the last line of the top-level section starting at ``header``: blank lines and comments
+    at the left margin just before the next section (such as the one introducing ``recipes``) belong to that one."""
     end = header + 1
     while end < len(lines) and not (lines[end] and lines[end][0] not in " #"):
         end += 1
-    while end > header + 1 and not lines[end - 1].strip():
+    while end > header + 1 and (not lines[end - 1].strip() or lines[end - 1].startswith("#")):
         end -= 1
     return end

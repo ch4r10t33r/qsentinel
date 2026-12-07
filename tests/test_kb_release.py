@@ -65,6 +65,16 @@ def accepted_pack(tmp_path):
     return directory, ids
 
 
+def test_a_release_carries_the_remediation_recipes_unchanged(tmp_path):
+    """Recipes live in algorithms.yaml, so a release (and its signature) covers them. Rewriting an algorithm a
+    proposal changed (RSA here) must keep which recipes it points to, and no recipe may be lost or altered."""
+    directory, _ = accepted_pack(tmp_path / "pack")
+    proposals.release(directory, next_version(), tmp_path / "rel", "Release Manager")
+    released, packaged = load_kb((tmp_path / "rel" / "algorithms.yaml").read_text(encoding="utf-8")), load_kb()
+    assert released.recipes == packaged.recipes and released.recipes
+    assert released.lookup("RSA").remediation == packaged.lookup("RSA").remediation != {}
+
+
 def test_a_release_folds_accepted_changes_into_a_new_version_with_who_accepted_each(tmp_path):
     """The overlay serves one intel pack; every client gets a change only through a release. The release must be
     exactly the packaged knowledge base plus what people accepted, under a new version, and say who accepted what."""
@@ -83,7 +93,9 @@ def test_a_release_folds_accepted_changes_into_a_new_version_with_who_accepted_e
     # A reviewable diff: the header, comments and every unchanged entry are kept as they were.
     before, after = kb_text().splitlines(), text.splitlines()
     assert after[0] == before[0] and "  # --- Public-key algorithms broken by Shor's algorithm ---" in after
-    assert len(set(after) - set(before)) <= 12
+    # version, released list, RSA rewritten (with its 6-line remediation map and the break) and HQC appended
+    assert len(set(after) - set(before)) <= 18
+    assert after.index("  - name: HQC") < after.index("recipes:")  # appended to the algorithms, not the recipes
 
     assert notes["base_version"] == load_kb().version and notes["released_by"] == "Release Manager"
     assert [(c["id"], c["accepted_by"]) for c in notes["changes"]] == [(ids[BREAK], "Asha Rao"), (ids[HQC], "Ben Ode")]

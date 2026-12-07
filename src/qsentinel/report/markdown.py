@@ -32,6 +32,7 @@ from ..models import (
     Review,
 )
 from ..review import DRAFT
+from . import recipes
 
 _SEVERITY = list(Priority)
 _ROUTE_ORDER = list(FixRoute)
@@ -59,6 +60,45 @@ def _refs(scored: list[CryptoAsset], test_code: list[CryptoAsset], risks: list[C
     """Short references (F1, F2, ...) in report order: production, then test code, then accepted risks. Each
     points to its entry in the appendix, which lists every place the finding was seen."""
     return {a.id: f"F{n}" for n, a in enumerate(_ranked(scored) + _ranked(test_code) + _ranked(risks), 1)}
+
+
+def _recipe_refs(scored: list[CryptoAsset], assets: list[CryptoAsset]) -> dict[str, str]:
+    """Short references (R1, R2, ...) to the remediation recipes, by finding id, in report order: findings, then
+    TLS contexts to confirm. Findings with the same recipe for the same stacks share one."""
+    numbers: dict[tuple, str] = {}
+    out = {}
+    for a in _ranked(scored) + _to_confirm(assets):
+        if a.remedy is not None:
+            out[a.id] = numbers.setdefault(recipes.key(a.remedy), f"R{len(numbers) + 1}")
+    return out
+
+
+def _advice(a: CryptoAsset, rrefs: dict[str, str]) -> str:
+    """The finding's recommendation, and the recipe that says how to carry it out."""
+    if a.id not in rrefs:
+        return a.recommendation
+    return f"{a.recommendation} (how: recipe {rrefs[a.id]})" if a.recommendation else f"How: recipe {rrefs[a.id]}"
+
+
+def _recipes(scored: list[CryptoAsset], assets: list[CryptoAsset], refs: dict[str, str],
+             rrefs: dict[str, str]) -> list[str]:
+    if not rrefs:
+        return []
+    by_ref: dict[str, list[CryptoAsset]] = defaultdict(list)
+    for a in _ranked(scored) + _to_confirm(assets):
+        if a.id in rrefs:
+            by_ref[rrefs[a.id]].append(a)
+    parts = ["## Remediation recipes",
+             "How to carry out each recommendation, from the knowledge base: the target, the minimum library or "
+             "runtime version on each stack the finding was seen in (every stack, where the evidence does not say), "
+             "the overrides to remove, and how to make the change without breaking peers."]
+    for ref, found in by_ref.items():
+        recipe = found[0].remedy
+        assert recipe is not None
+        applies = ", ".join(refs.get(a.id, f"TLS context {a.id}") for a in found)
+        parts.append(f"### {ref}. {recipes.heading(recipe)}\n\nApplies to: {applies}.\n\n"
+                     + "\n".join(f"- {line}" for line in recipes.lines(recipe)))
+    return parts
 
 
 def _ranked(assets: list[CryptoAsset]) -> list[CryptoAsset]:
@@ -149,7 +189,7 @@ def _where(scored: list[CryptoAsset], test_code: list[CryptoAsset], risks: list[
     return parts
 
 
-def _defects(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
+def _defects(scored: list[CryptoAsset], refs: dict[str, str], rrefs: dict[str, str]) -> list[str]:
     defects = [a for a in _ranked(scored) if a.kind is FindingKind.DEFECT]
     return [
         "## Defects",
@@ -158,11 +198,11 @@ def _defects(scored: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
                 "Owner", "Recommendation"],
                [[refs[a.id], a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.protocol or "",
                  _seen(a),
-                 a.fix_route.value, a.fix_owner, a.recommendation] for a in defects]) if defects else "None.",
+                 a.fix_route.value, a.fix_owner, _advice(a, rrefs)] for a in defects]) if defects else "None.",
     ]
 
 
-def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str]) -> list[str]:
+def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str], rrefs: dict[str, str]) -> list[str]:
     own = [a for a in _ranked(scored)
            if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED and a.package is None]
     return [
@@ -176,7 +216,7 @@ def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str]
                 "Confidence", "Observed", "Seen at", "Fix route", "Owner", "Recommendation"],
                [[refs[a.id], a.priority.value, a.risk_score, a.system, _name(a), a.usage.value, a.exposure.value,
                  a.nsa_status.value, _at_risk_now(a), a.confidence.value,
-                 f"{a.observation_count:,}x", _seen(a), a.fix_route.value, a.fix_owner, a.recommendation]
+                 f"{a.observation_count:,}x", _seen(a), a.fix_route.value, a.fix_owner, _advice(a, rrefs)]
                 for a in own]) if own else "None.",
     ]
 
@@ -215,10 +255,11 @@ def _unexamined(assets: list[CryptoAsset]) -> tuple[dict[str, int], dict[str, in
     return dict(servers), dict(unknown)
 
 
-def _runtime(assets: list[CryptoAsset], coverage: list[Coverage]) -> list[str]:
+def _runtime(assets: list[CryptoAsset], coverage: list[Coverage], rrefs: dict[str, str] | None = None) -> list[str]:
     found = _to_confirm(assets)
     if not found:
         return []
+    rrefs = rrefs or {}
     scans = _endpoint_scans(coverage)
     rows = []
     for a in sorted(found, key=lambda a: (a.system, a.role or "~", a.locations[0])):
@@ -231,7 +272,7 @@ def _runtime(assets: list[CryptoAsset], coverage: list[Coverage]) -> list[str]:
             scan = "NO: no tls_endpoint scan of this system"
         rows.append([a.system, a.role or "not shown in code",
                      "set in code" if "set in code" in a.algorithm else "by the TLS library at run time",
-                     ", ".join(a.locations), scan, a.review_note if _ruled(a) else "none", a.recommendation,
+                     ", ".join(a.locations), scan, a.review_note if _ruled(a) else "none", _advice(a, rrefs),
                      a.id])
     return [
         "## TLS set up in code: confirm at run time",
@@ -642,6 +683,7 @@ def render(
     exposure = Counter(a.exposure.value for a in assets
                        if not dismissed(a) and not a.non_production and a.kind is not FindingKind.RUNTIME)
     refs = _refs(scored, test_code, risks)
+    rrefs = _recipe_refs(scored, assets)
     parts = [
         *_header(run, profile, len(waiting)),
         *_confirmed_break(scored, risks, kb),
@@ -655,14 +697,15 @@ def render(
         *_changes(changes),
         "## Exposure overview",
         _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
-        *_defects(scored, refs),
-        *_exposure(scored, kb, refs),
-        *_runtime(assets, coverage),
+        *_defects(scored, refs, rrefs),
+        *_exposure(scored, kb, refs, rrefs),
+        *_runtime(assets, coverage, rrefs),
         *_dependencies(dependencies or [], refs, unattributed(assets)),
         *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
         *_non_production(test_code, refs),
         *_routes(scored),
+        *_recipes(scored, assets, refs, rrefs),
         *_migration(migration),
         *_review(waiting, cleared),
         *_accepted(risks, refs),

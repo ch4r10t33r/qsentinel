@@ -207,6 +207,37 @@ class Occurrence(BaseModel):
     location_kind: LocationKind | None = None  # None in runs from before it was recorded
 
 
+# Stacks a remediation recipe gives steps for, with the name a report shows for each.
+STACKS = {
+    "go": "Go", "python": "Python", "node": "Node.js", "java": "Java", "dotnet": ".NET", "rust": "Rust",
+    "openssl": "OpenSSL and web servers", "openssh": "OpenSSH",
+}
+
+
+class StackFix(BaseModel):
+    """How to reach a recipe's target on one stack."""
+
+    minimum: list[str]  # the library or runtime versions that offer the target (or make it the default)
+    steps: str
+    remove: list[str] = []  # overrides that block the default and should be removed
+    pq_path: bool = True  # False: this stack offers no post-quantum replacement yet; steps say what to do meanwhile
+    sources: list[str] = []
+
+
+class Recipe(BaseModel):
+    """How to fix one kind of finding, from the knowledge base. On a finding, ``stacks`` holds only the stacks
+    its evidence points to, or every stack when the evidence does not say."""
+
+    id: str = ""
+    title: str
+    target: str
+    pq_path: bool = True  # False: no post-quantum replacement yet; steps say what to do meanwhile
+    steps: str = ""  # whatever the stack
+    transition: list[str] = []
+    sources: list[str]
+    stacks: dict[str, StackFix] = {}
+
+
 class CryptoAsset(BaseModel):
     """A normalised, classified and scored inventory entry."""
 
@@ -241,6 +272,7 @@ class CryptoAsset(BaseModel):
     risk_score: float = 0.0
     priority: Priority = Priority.LOW
     recommendation: str = ""
+    remedy: Recipe | None = None  # the knowledge base's recipe for this finding, for the stacks it was seen in
     kind: FindingKind = FindingKind.EXPOSURE
     nsa_status: NSAStatus = NSAStatus.UNKNOWN
     publicly_broken: bool = False  # the knowledge base records a public break for this algorithm

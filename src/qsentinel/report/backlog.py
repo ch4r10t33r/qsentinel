@@ -18,6 +18,7 @@ from collections import defaultdict
 from ..decisions import Decision, ruling_on
 from ..engine.scoring import accepted, dismissed
 from ..models import CryptoAsset, FixRoute, Priority
+from . import recipes
 
 _PRIORITY = list(Priority)
 _ROUTE = list(FixRoute)
@@ -85,9 +86,17 @@ def items(assets: list[CryptoAsset]) -> list[dict]:
         labels += ["awaiting-review"] if any(a.awaiting_review for a in found) else []
         lines = [f"{_ROUTE_TITLE[route]} in {system} (owner: {owner}): {', '.join(algorithms)}.", ""]
         tagged: list[tuple[str, str]] = []  # (finding id, line), so a cut can say whose locations it dropped
+        # How to fix comes first, once per recipe, so a long list of locations is what a cut drops.
+        written: set[tuple] = set()
+        for a in found:
+            if a.remedy is not None and recipes.key(a.remedy) not in written:
+                written.add(recipes.key(a.remedy))
+                tagged.append((a.id, f"How to fix: {recipes.heading(a.remedy)}"))
+                tagged += [(a.id, f"> {line}") for line in recipes.lines(a.remedy)]
         for a in found:
             tagged.append((a.id, f"- [{a.priority.value}] {a.algorithm} ({a.usage.value}): "
                            f"{a.recommendation or 'see report'}"
+                           + (f" (how: {recipes.heading(a.remedy)})" if a.remedy else "")
                            + (" (awaiting review: not yet confirmed)" if a.awaiting_review else "")))
             tagged += [(a.id, f"  - {loc}") for loc in a.locations]
         size = sum(map(_cost, lines))
@@ -96,7 +105,8 @@ def items(assets: list[CryptoAsset]) -> list[dict]:
                 cut = tagged[n:]
                 ids = list(dict.fromkeys(fid for fid, _ in cut))
                 locations = sum(line.startswith("  - ") for _, line in cut)
-                lines.append(f"... and {len(cut) - locations} more finding(s) and {locations} more location(s); "
+                findings = sum(line.startswith("- [") for _, line in cut)
+                lines.append(f"... and {findings} more finding(s) and {locations} more location(s); "
                              f"see inventory.json (finding ids {', '.join(ids[:20])}{', ...' if len(ids) > 20 else ''})")
                 break
             lines.append(line)

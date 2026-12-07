@@ -9,10 +9,11 @@
 # usage              what the algorithm can only be used for; fills in an unknown usage
 # runtime            decided at run time, not in code (a TLS context): listed to confirm, never scored
 # replacement        advice keyed by usage, or for a TLS context by role (server, client), with a default
+# remediation        recipe ids (see recipes at the end), keyed like replacement and also by usage@protocol
 # broken             a public, practical break: {date, source, note, max_bits}. Switches the report
 #                    to containment first. Add one only on a published, verified result.
-version: "2026.12.6"
-as_of: "2026-12-05"
+version: "2026.12.7"
+as_of: "2026-12-07"
 nsa_basis: "NSA advisory PP-26-4956 (2 December 2026) and CNSA 2.0"
 
 # Lead section of the report when any algorithm in use has a recorded public break.
@@ -39,6 +40,7 @@ algorithms:
       signature: ML-DSA (FIPS 204)
       key_exchange: ML-KEM (FIPS 203)
       default: ML-KEM (FIPS 203) for key establishment, ML-DSA (FIPS 204) for signatures
+    remediation: {signature: pq-signature, signature@TLS: tls-certificate, key_exchange: pq-key-exchange, encryption: pq-key-exchange, default: pq-signature}
   - name: ECDSA
     family: ECC
     usage: signature
@@ -48,6 +50,7 @@ algorithms:
     nsa: flagged
     interim_from_bits: 384
     replacement: {default: "ML-DSA (FIPS 204), or SLH-DSA (FIPS 205) where a hash-based scheme is preferred"}
+    remediation: {default: pq-signature, signature@TLS: tls-certificate}
   - name: Ed25519
     family: ECC
     usage: signature
@@ -55,6 +58,7 @@ algorithms:
     aliases: [EdDSA, Ed448]
     nsa: flagged
     replacement: {default: "ML-DSA (FIPS 204)"}
+    remediation: {default: pq-signature, signature@TLS: tls-certificate}
   - name: ECDH
     family: ECC
     usage: key_exchange
@@ -64,6 +68,7 @@ algorithms:
     nsa: flagged
     interim_from_bits: 384
     replacement: {default: "ML-KEM (FIPS 203), typically as a hybrid such as X25519MLKEM768"}
+    remediation: {default: pq-key-exchange}
   - name: ECC
     family: ECC
     exposure: vulnerable
@@ -72,6 +77,7 @@ algorithms:
     interim_from_bits: 384
     note: Elliptic-curve key whose use (signature or key agreement) was not determined.
     replacement: {default: "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key agreement"}
+    remediation: {signature: pq-signature, signature@TLS: tls-certificate, key_exchange: pq-key-exchange, default: pq-signature}
   - name: X25519
     family: ECC
     usage: key_exchange
@@ -79,6 +85,7 @@ algorithms:
     aliases: [X448, curve25519]
     nsa: flagged
     replacement: {default: "Hybrid X25519MLKEM768 (supported by current OpenSSL, BoringSSL and Go)"}
+    remediation: {default: pq-key-exchange}
   - name: DH
     family: DH
     usage: key_exchange
@@ -89,6 +96,7 @@ algorithms:
     interim_from_bits: 3072
     defect_below_bits: 2048
     replacement: {default: "ML-KEM (FIPS 203)"}
+    remediation: {default: pq-key-exchange}
   - name: DSA
     family: DSA
     usage: signature
@@ -96,6 +104,7 @@ algorithms:
     nsa: flagged
     note: Withdrawn for new signatures by FIPS 186-5.
     replacement: {default: "ML-DSA (FIPS 204)"}
+    remediation: {default: pq-signature}
 
   # --- Symmetric and hash: Grover reduces the margin but does not break them ---
   - name: AES-128
@@ -105,6 +114,7 @@ algorithms:
     aliases: [AES128]
     nsa: below_cnsa
     replacement: {default: "AES-256 where CNSA 2.0 applies; otherwise no change needed"}
+    remediation: {default: aes-key-size}
   - name: AES
     family: AES
     usage: encryption
@@ -112,6 +122,7 @@ algorithms:
     nsa: below_cnsa
     note: Key size not determined; treated as AES-128 until confirmed.
     replacement: {default: "Confirm key size; AES-256 where CNSA 2.0 applies"}
+    remediation: {default: aes-key-size}
   - name: AES-192
     family: AES
     usage: encryption
@@ -162,6 +173,7 @@ algorithms:
     exposure: classically_weak
     nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
+    remediation: {default: weak-hash}
   - name: SHA-1
     family: SHA-1
     usage: hash
@@ -169,6 +181,7 @@ algorithms:
     aliases: [SHA1]
     nsa: below_cnsa
     replacement: {default: "SHA-256 or stronger"}
+    remediation: {default: weak-hash}
   - name: 3DES
     family: DES
     usage: encryption
@@ -176,6 +189,7 @@ algorithms:
     aliases: [DES-EDE3, TripleDES, DESede]
     nsa: below_cnsa
     replacement: {default: "AES-256"}
+    remediation: {default: weak-cipher}
   - name: DES
     family: DES
     usage: encryption
@@ -183,6 +197,7 @@ algorithms:
     aliases: [DES-CBC, DES-ECB]
     nsa: below_cnsa
     replacement: {default: "AES-256"}
+    remediation: {default: weak-cipher}
   - name: RC4
     family: RC4
     usage: encryption
@@ -190,6 +205,7 @@ algorithms:
     aliases: [ARC4, ARCFOUR]
     nsa: below_cnsa
     replacement: {default: "AES-256-GCM or ChaCha20-Poly1305"}
+    remediation: {default: weak-cipher}
   - name: Blowfish
     family: Blowfish
     usage: encryption
@@ -197,6 +213,7 @@ algorithms:
     aliases: [BF]
     nsa: below_cnsa
     replacement: {default: "AES-256"}
+    remediation: {default: weak-cipher}
   - name: BLAKE2
     family: BLAKE2
     usage: hash
@@ -234,12 +251,14 @@ algorithms:
     aliases: [HmacMD5]
     nsa: below_cnsa
     replacement: {default: "HMAC-SHA256"}
+    remediation: {default: weak-hash}
   - name: Legacy TLS
     family: TLS
     exposure: classically_weak
     aliases: [SSLv2, SSLv3, TLSv1, TLSv1.0, TLSv1.1, TLS1.0, TLS1.1]
     note: Protocol versions deprecated by RFC 8996.
     replacement: {default: "TLS 1.3 with hybrid key exchange (X25519MLKEM768)"}
+    remediation: {default: legacy-tls}
   # TLS set up in code. The code shows the endpoint and often its role, not what it negotiates, so
   # these are inventoried to confirm at run time (runtime: true) and never scored. Advice is by role.
   - name: TLS key exchange
@@ -262,6 +281,7 @@ algorithms:
         The key exchange is decided by the TLS library linked at run time, not by this code. If it serves
         TLS, scan it with tls_endpoint; if it connects out, confirm the library version with an SBOM
         (OpenSSL 3.5 and later offer X25519MLKEM768 first).
+    remediation: {default: pq-key-exchange}
   - name: TLS key exchange set in code
     family: TLS
     usage: key_exchange
@@ -284,6 +304,7 @@ algorithms:
         The code sets the key-exchange groups (set_ecdh_curve or CurvePreferences), or points OpenSSL at a
         configuration file that can (OPENSSL_CONF); each group the code names is reported as its own finding.
         If it serves TLS, scan it with tls_endpoint to confirm the group and the certificate key.
+    remediation: {default: pq-key-exchange}
 
   # --- Post-quantum ---
   - name: ML-KEM
@@ -331,3 +352,287 @@ algorithms:
     aliases: [XMSS, HSS]
     nsa: post_quantum
     note: Stateful. Reusing a one-time index allows forgery, so state handling must be reviewed.
+
+# Remediation recipes: how to fix a finding, not only what to move to. An algorithm's `remediation` maps a
+# TLS role, a usage@protocol (signature@TLS), a usage or "default" to a recipe id below, looked up in that order.
+# Each recipe gives the target, then per stack the minimum library or runtime version, the overrides that
+# block the post-quantum default (remove), and the steps. pq_path: false marks a use with no post-quantum
+# replacement yet, and says what to do meanwhile. Versions are only those read in the cited source; the
+# library versions match libraries.yaml. Stacks: go, python, node, java, dotnet, rust, openssl, openssh.
+recipes:
+  pq-key-exchange:
+    title: Move key exchange to hybrid ML-KEM
+    target: >-
+      Hybrid X25519MLKEM768 for TLS 1.3 and mlkem768x25519-sha256 for SSH. For key establishment in
+      application code, ML-KEM-768 (FIPS 203), preferably combined with X25519 (a hybrid KEM such as X-Wing).
+    transition:
+      - >-
+        Key exchange comes first: traffic recorded today can be decrypted once a quantum computer exists
+        (harvest now, decrypt later), and the fix is usually a library upgrade or a removed override.
+      - >-
+        Hybrid first: X25519MLKEM768 stays as strong as X25519 if ML-KEM is ever weakened, and it is the
+        group browsers, CDNs and current TLS libraries already negotiate.
+      - >-
+        Peers negotiate, so each side can upgrade on its own. Keep X25519 in any group list you set until
+        every peer offers the hybrid; a peer without it falls back to X25519.
+      - >-
+        The client hello grows by about 1.2 KB (an ML-KEM-768 encapsulation key is 1,184 bytes), so it
+        spans more than one packet. Test through load balancers, firewalls and middleboxes before rollout.
+      - >-
+        Data encrypted at rest under a wrapped key: readers accept the old and the new key-wrapping format
+        first, then writers switch, then stored keys are re-wrapped and the old format is retired.
+    sources:
+      - https://csrc.nist.gov/pubs/fips/203/final
+      - https://csrc.nist.gov/pubs/ir/8547/final
+      - https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
+    stacks:
+      go:
+        minimum: ["Go 1.24: crypto/tls offers X25519MLKEM768 by default; crypto/mlkem",
+                  "Go 1.26: SecP256r1MLKEM768 and SecP384r1MLKEM1024 also on by default",
+                  "golang.org/x/crypto v0.38.0: mlkem768x25519-sha256 in x/crypto/ssh (built with Go 1.24+)"]
+        remove:
+          - tls.Config.CurvePreferences set to classical curves only (an explicit list replaces the defaults)
+          - GODEBUG=tlsmlkem=0 (or tlssecpmlkem=0) in the environment, a //go:debug directive or a godebug line in go.mod
+        steps: >-
+          Build with Go 1.24 or later and leave CurvePreferences unset; if a list is required, put
+          tls.X25519MLKEM768 first and keep tls.X25519. For application-level key establishment use
+          crypto/mlkem (ML-KEM-768).
+        sources: [https://go.dev/doc/go1.24, https://go.dev/doc/go1.26, https://go.dev/doc/godebug,
+                  https://pkg.go.dev/crypto/tls#Config]
+      python:
+        minimum: ["Python linked against OpenSSL 3.5 (check ssl.OPENSSL_VERSION): ssl then offers X25519MLKEM768 by default",
+                  "Python 3.15: SSLContext.set_groups() to set a group list",
+                  "cryptography 48.0.0: ML-KEM with its OpenSSL 3.5 wheels (47.0.0 on AWS-LC or BoringSSL builds)",
+                  "Paramiko 5.1.0: mlkem768x25519-sha256, when cryptography exposes ML-KEM"]
+        remove:
+          - SSLContext.set_ecdh_curve(...), which sets that one curve as the only group
+          - an OPENSSL_CONF file or openssl.cnf Groups line that lists classical groups only
+        steps: >-
+          Run on a Python build or base image whose ssl.OPENSSL_VERSION is 3.5 or later, so ssl, requests,
+          httpx and aiohttp offer the hybrid without code changes. Delete set_ecdh_curve calls; on 3.15 use
+          set_groups("X25519MLKEM768:X25519:...") if a list is needed. For application code, cryptography's
+          ML-KEM; fail at start-up if the installed backend lacks it.
+        sources: [https://docs.python.org/3.15/whatsnew/3.15.html, https://cryptography.io/en/latest/changelog/,
+                  https://github.com/python/cpython/blob/3.13/Modules/_ssl.c,
+                  https://github.com/paramiko/paramiko/blob/main/sites/www/changelog.rst]
+      node:
+        minimum: ["Node.js 22.20.0 or 24.5.0: bundled OpenSSL 3.5, so TLS offers X25519MLKEM768 by default",
+                  "Node.js 24.7.0: ML-KEM in node:crypto (crypto.encapsulate) and WebCrypto"]
+        remove:
+          - an ecdhCurve option other than 'auto' in tls, https or http2 options
+          - an assignment to tls.DEFAULT_ECDH_CURVE
+          - a Node.js built against a system OpenSSL older than 3.5
+        steps: >-
+          Upgrade to Node.js 22.20.0, 24.5.0 or later (official builds) and leave ecdhCurve at 'auto'. For
+          application-level key establishment use crypto.encapsulate with ML-KEM-768 (24.7.0 or later).
+        sources: [https://nodejs.org/en/blog/release/v24.7.0,
+                  https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V22.md,
+                  https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md]
+      java:
+        minimum: ["JDK 27: X25519MLKEM768 is the preferred TLS 1.3 group (JEP 527)",
+                  "JDK 24: ML-KEM through the javax.crypto.KEM API (JEP 496)",
+                  "Bouncy Castle 1.79: ML-KEM on older JDKs"]
+        remove:
+          - the jdk.tls.namedGroups system property listing classical groups only (JAVA_TOOL_OPTIONS, start scripts)
+          - SSLParameters.setNamedGroups(...) with a classical-only list
+        steps: >-
+          Run on JDK 27 or later, or a vendor update that backports JEP 527, with no group override. On
+          JDK 17 or 21 terminate TLS at a proxy built on OpenSSL 3.5 until the JDK is upgraded. For
+          application code use KEM.getInstance("ML-KEM") with ML-KEM-768.
+        sources: [https://openjdk.org/jeps/527, https://openjdk.org/jeps/496, https://bouncycastle.org/releasenotes.html]
+      dotnet:
+        minimum: [".NET 10: System.Security.Cryptography.MLKem, needing OpenSSL 3.5+ on Linux or Windows CNG with PQC",
+                  "Windows Schannel: X25519_MLKEM768 in the 2026 cumulative updates (Windows 11 24H2 and later, Server 2025), off by default",
+                  "BouncyCastle.Cryptography 2.5.0: ML-KEM on older runtimes"]
+        remove:
+          - an OpenSSL configuration in the Linux image that lists classical groups only
+          - a Windows TLS curve order (Group Policy or Disable-TlsEccCurve) that leaves out the hybrid
+        steps: >-
+          SslStream, Kestrel and HttpClient use the operating system's TLS. On Linux use a base image with
+          OpenSSL 3.5 or later. On Windows install the update and enable the group, for example
+          Enable-TlsEccCurve -Name X25519_MLKEM768 -Position 0. For application code check MLKem.IsSupported
+          at start-up and fail loudly when it is false.
+        sources: [https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries,
+                  https://techcommunity.microsoft.com/blog/post-quantum-crypto-tech-blog/windows-tls-1-3-and-post-quantum-crypto-faq/4556389,
+                  https://github.com/bcgit/bc-csharp/blob/master/crypto/ReleaseNotes.md]
+      rust:
+        minimum: ["rustls 0.23.27 with the aws-lc-rs provider: X25519MLKEM768 is the preferred group by default",
+                  "rustls 0.23.22: offers it at low priority (preferred with the prefer-post-quantum feature)",
+                  "ml-kem (RustCrypto) 0.2.0: FIPS 203 ML-KEM in pure Rust"]
+        remove:
+          - the ring crypto provider (ring has no ML-KEM); select aws-lc-rs
+          - a custom CryptoProvider kx_groups list that leaves out X25519MLKEM768
+          - default-features = false on rustls without prefer-post-quantum
+        steps: >-
+          Use rustls 0.23.27 or later with aws-lc-rs (check cargo tree -i ring for crates that pull ring in,
+          such as older reqwest or hyper-rustls features). native-tls and openssl crates follow the system
+          OpenSSL: 3.5 or later.
+        sources: [https://github.com/rustls/rustls/releases/tag/v%2F0.23.27,
+                  https://github.com/rustls/rustls/releases/tag/v%2F0.23.22,
+                  https://github.com/RustCrypto/KEMs/blob/master/ml-kem/CHANGELOG.md]
+      openssl:
+        minimum: ["OpenSSL 3.5.0: default key shares X25519MLKEM768 and X25519"]
+        remove:
+          - Groups or Curves in openssl.cnf listing classical groups only
+          - nginx ssl_ecdh_curve set to a classical list (its default, auto, uses OpenSSL's list)
+          - Apache SSLOpenSSLConfCmd Groups or Curves set to a classical list
+        steps: >-
+          Upgrade OpenSSL to 3.5 or later and make sure the server is linked against it (nginx -V shows the
+          OpenSSL it was built with). Remove group overrides; if a list is required, start it with
+          X25519MLKEM768 and keep X25519.
+        sources: [https://openssl-library.org/news/openssl-3.5-notes/,
+                  https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve,
+                  https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslopensslconfcmd]
+      openssh:
+        minimum: ["OpenSSH 10.0: mlkem768x25519-sha256 is the default key exchange",
+                  "OpenSSH 9.9: offers mlkem768x25519-sha256",
+                  "OpenSSH 10.1: warns when a non-post-quantum key exchange is negotiated (WarnWeakCrypto)"]
+        remove:
+          - KexAlgorithms in sshd_config or ssh_config pinned to classical algorithms (curve25519-sha256, ecdh-sha2-*, diffie-hellman-*)
+        steps: >-
+          Upgrade client and server to OpenSSH 10.0 or later and delete KexAlgorithms overrides, or put
+          mlkem768x25519-sha256 first. sntrup761x25519-sha512 (default since 9.0) is post-quantum too, but
+          not NIST-standardised.
+        sources: [https://www.openssh.org/releasenotes.html]
+
+  pq-signature:
+    title: Move signatures to ML-DSA, verifiers first
+    target: >-
+      ML-DSA-65 (FIPS 204). SLH-DSA (FIPS 205) where a conservative, hash-based scheme is wanted, such as
+      long-lived roots and firmware signing.
+    transition:
+      - >-
+        Verifiers first: everywhere a signature is checked, accept both the classical and the ML-DSA signature
+        (chosen by key id or algorithm identifier). Switch signers only when every verifier accepts ML-DSA,
+        and remove the classical path last.
+      - >-
+        Signatures cannot be harvested and forged later, so this usually follows key exchange, unless signed
+        records must stay verifiable for years (documents, firmware, audit evidence): then start now.
+      - >-
+        JWT and JWS: publish the ML-DSA key in the JWKS under its own kid (key type AKP, alg ML-DSA-65, RFC
+        9964) and select the verification key by kid. An ML-DSA-65 signature is 3,309 bytes, about 4.4 KB in
+        base64url, against 64 bytes for ES256: tokens in cookies or headers can exceed size limits.
+      - HS256 and other HMAC-signed tokens are not broken by a quantum computer; keep them.
+      - >-
+        WebPKI TLS certificates stay classical for now (see the TLS certificate recipe): mark them
+        TODO(pqc) rather than migrating them.
+    sources:
+      - https://csrc.nist.gov/pubs/fips/204/final
+      - https://csrc.nist.gov/pubs/fips/205/final
+      - https://csrc.nist.gov/pubs/ir/8547/final
+      - https://datatracker.ietf.org/doc/rfc9964/
+    stacks:
+      go:
+        minimum: ["Go 1.27: crypto/mldsa, ML-DSA keys and signatures in crypto/x509 and TLS 1.3",
+                  "CIRCL v1.5.0: ML-DSA before Go 1.27"]
+        steps: >-
+          Use crypto/mldsa on Go 1.27 or later. golang-jwt has ML-DSA signing methods on main but in no
+          release: keep JWT signing classical with kid-based rotation, TODO(pqc).
+        sources: [https://go.dev/doc/go1.27, https://github.com/cloudflare/circl/releases/tag/v1.5.0]
+      python:
+        minimum: ["cryptography 48.0.0: ML-DSA with its OpenSSL 3.5 wheels (47.0.0 on AWS-LC or BoringSSL builds)"]
+        steps: >-
+          Sign and verify with cryptography's ML-DSA, failing at start-up if the backend lacks it. PyJWT,
+          python-jose and Authlib have no ML-DSA: keep JWT signing classical with kid-based rotation,
+          TODO(pqc).
+        sources: [https://cryptography.io/en/latest/changelog/]
+      node:
+        minimum: ["Node.js 24.7.0: ML-DSA in node:crypto and WebCrypto",
+                  "jose 6.1.0: ML-DSA JWS algorithms and AKP JWKs",
+                  "@noble/post-quantum 0.2.0: ML-DSA and SLH-DSA in JavaScript"]
+        steps: >-
+          Use node:crypto ML-DSA (24.7.0 or later). For tokens, move from jsonwebtoken (no ML-DSA) to jose
+          6.1.0 or later.
+        sources: [https://nodejs.org/en/blog/release/v24.7.0, https://github.com/panva/jose/blob/main/CHANGELOG.md,
+                  https://github.com/paulmillr/noble-post-quantum/releases/tag/0.2.0]
+      java:
+        minimum: ["JDK 24: ML-DSA through KeyPairGenerator and Signature (JEP 497)",
+                  "Bouncy Castle 1.79: ML-DSA and SLH-DSA on older JDKs"]
+        steps: >-
+          Use Signature.getInstance("ML-DSA") on JDK 24 or later, or Bouncy Castle. Nimbus JOSE+JWT and JJWT
+          have no ML-DSA: keep JWT signing classical with kid-based rotation, TODO(pqc).
+        sources: [https://openjdk.org/jeps/497, https://bouncycastle.org/releasenotes.html]
+      dotnet:
+        minimum: [".NET 10: MLDsa and SlhDsa (marked experimental), needing OpenSSL 3.5+ on Linux or Windows CNG with PQC",
+                  "Microsoft.IdentityModel.Tokens 8.19.0: ML-DSA JWT signatures",
+                  "BouncyCastle.Cryptography 2.5.0: ML-DSA and SLH-DSA"]
+        steps: >-
+          Check MLDsa.IsSupported at start-up and fail loudly when it is false; record the decision to use an
+          experimental API.
+        sources: [https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries,
+                  https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/releases/tag/8.19.0]
+      rust:
+        minimum: ["aws-lc-rs 1.18.0: ML-DSA in aws_lc_rs::signature (1.13.0 behind the unstable feature)"]
+        steps: >-
+          Use aws-lc-rs ML-DSA. The RustCrypto ml-dsa crate is pre-1.0. jsonwebtoken has no ML-DSA signing:
+          keep JWT signing classical with kid-based rotation, TODO(pqc).
+        sources: [https://github.com/aws/aws-lc-rs/releases, https://github.com/Keats/jsonwebtoken/blob/master/CHANGELOG.md]
+      openssl:
+        minimum: ["OpenSSL 3.5.0: ML-DSA and SLH-DSA keys and signatures"]
+        steps: >-
+          Generate keys with openssl genpkey -algorithm ML-DSA-65. Publicly trusted TLS certificates stay
+          classical; private PKI you control (internal mTLS, code signing) can pilot ML-DSA.
+        sources: [https://openssl-library.org/news/openssl-3.5-notes/]
+      openssh:
+        minimum: ["OpenSSH 10.6: hybrid ssh-mldsa44-ed25519 signatures, enabled by default",
+                  "OpenSSH 10.6p2: ssh-mldsa44-ed25519 allowed as a CA signature algorithm"]
+        steps: >-
+          Generate ssh-mldsa44-ed25519 host and user keys on OpenSSH 10.6 or later and add them next to the
+          existing keys, so older clients keep the classical key. OpenSSH has no pure ML-DSA or SLH-DSA key.
+        sources: [https://www.openssh.org/releasenotes.html]
+
+  tls-certificate:
+    title: Keep WebPKI certificates classical for now
+    target: >-
+      No post-quantum certificate a browser accepts yet. Keep RSA (2048 bits or more) or ECDSA P-256/P-384
+      certificates and mark them TODO(pqc).
+    pq_path: false
+    steps: >-
+      The CA/Browser Forum Baseline Requirements allow only RSA and ECDSA keys in publicly trusted TLS
+      certificates, and Chrome plans Merkle Tree Certificates rather than post-quantum X.509 certificates in
+      its root store. Meanwhile: make key exchange hybrid (it protects confidentiality now), automate
+      issuance (ACME) so the switch is a re-issue, and keep certificate lifetimes short. Private PKI you
+      control can pilot ML-DSA (see the signature recipe).
+    sources:
+      - https://cabforum.org/working-groups/server/baseline-requirements/documents/
+      - https://security.googleblog.com/2026/02/cultivating-robust-and-efficient.html
+      - https://csrc.nist.gov/pubs/ir/8547/final
+
+  aes-key-size:
+    title: Use 256-bit keys where CNSA 2.0 applies
+    target: AES-256 where CNSA 2.0 applies; otherwise no change is needed.
+    steps: >-
+      Grover's algorithm halves the effective key length but does not break AES: NIST IR 8547 places
+      AES-128 in post-quantum security category 1. Systems that must meet CNSA 2.0 move to AES-256 (in GCM mode for new code). Where the
+      key size was not determined, confirm it first.
+    sources: [https://csrc.nist.gov/pubs/ir/8547/final,
+              https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF]
+
+  weak-hash:
+    title: Replace MD5 and SHA-1
+    target: SHA-256 or stronger; HMAC-SHA256 in place of HMAC-MD5.
+    steps: >-
+      A defect today, not a quantum migration: SHA-1 is disallowed for digital signatures and MD5 is not an
+      approved hash. Switch to SHA-256, SHA-384 or SHA-3, and accept the old digest only while stored values
+      are rehashed. A non-security use (a cache key, a checksum) can be marked so instead, for example
+      hashlib.md5(usedforsecurity=False).
+    sources: [https://csrc.nist.gov/pubs/sp/800/131/a/r2/final, https://www.rfc-editor.org/rfc/rfc6151]
+
+  weak-cipher:
+    title: Replace DES, 3DES, RC4 and Blowfish
+    target: AES-256-GCM or ChaCha20-Poly1305.
+    steps: >-
+      A defect today, not a quantum migration: DES and RC4 are broken, and 64-bit block ciphers (3DES,
+      Blowfish) leak plaintext over long sessions (Sweet32). Decrypt the old format and write only the new one
+      until stored data is re-encrypted; remove these suites from TLS configuration.
+    sources: [https://csrc.nist.gov/pubs/sp/800/131/a/r2/final, https://www.rfc-editor.org/rfc/rfc7465,
+              https://sweet32.info/]
+
+  legacy-tls:
+    title: Disable TLS 1.1 and earlier
+    target: TLS 1.3 with hybrid key exchange (X25519MLKEM768), TLS 1.2 as the floor.
+    steps: >-
+      A defect today: RFC 8996 deprecates TLS 1.0 and 1.1. Set the minimum version to TLS 1.2 (ssl_protocols in
+      nginx, SSLProtocol in Apache, MinProtocol in openssl.cnf, MinVersion in Go, minimum_version in Python),
+      then follow the key-exchange recipe: hybrid ML-KEM needs TLS 1.3.
+    sources: [https://www.rfc-editor.org/rfc/rfc8996, https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/]

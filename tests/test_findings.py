@@ -17,8 +17,8 @@ from qsentinel.knowledge import Algorithm, Break, KnowledgeBase, load_kb
 from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
 from qsentinel.report import markdown
 
-# sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.6.
-KB_DIGEST = "37924c62667d824f"
+# sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.7.
+KB_DIGEST = "6de287d167116a03"
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -938,7 +938,7 @@ def test_the_knowledge_base_version_changes_with_its_content():
     without a new version would pass off different ratings as the same. Bump both together."""
     text = (Path(knowledge.__file__).parent / "algorithms.yaml").read_text()
     body = "\n".join(line for line in text.splitlines() if not line.startswith(("version:", "as_of:")))
-    assert (load_kb().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.6", KB_DIGEST)
+    assert (load_kb().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.7", KB_DIGEST)
 
 
 def test_triage_never_reclassifies_an_algorithm_the_knowledge_base_knows(tmp_path):

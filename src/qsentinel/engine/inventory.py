@@ -5,19 +5,23 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
+from pathlib import PurePosixPath
 
 from ..collectors import REGISTRY, location_kind
 from ..knowledge import Algorithm, KnowledgeBase
 from ..models import (
+    STACKS,
     Confidence,
     CryptoAsset,
     Exposure,
     FindingKind,
     FixRoute,
+    LocationKind,
     NSAStatus,
     Observation,
     Occurrence,
     Readiness,
+    Recipe,
     Usage,
 )
 from .scoring import TRAFFIC_COLLECTORS
@@ -29,11 +33,13 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
     """Set everything that derives from the knowledge base. The only place exposure is assigned."""
     if algo is None:
         asset.family, asset.exposure, asset.readiness, asset.recommendation = "unknown", Exposure.UNKNOWN, None, ""
+        asset.remedy = None
         asset.nsa_status, asset.kind, asset.publicly_broken = NSAStatus.UNKNOWN, FindingKind.EXPOSURE, False
         return
     asset.algorithm, asset.family, asset.exposure = algo.name, algo.family, algo.exposure
     asset.recommendation = (algo.replacement.get(asset.role or "") or algo.replacement.get(asset.usage.value)
                             or algo.replacement.get("default", ""))
+    asset.remedy = remedy(asset, kb.recipe(algo, asset.usage.value, asset.role, asset.protocol))
     asset.nsa_status = algo.nsa_status(asset.key_bits)
     asset.publicly_broken = algo.is_broken(asset.key_bits)
     asset.kind = finding_kind(asset, algo, kb)
@@ -44,6 +50,48 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
         asset.readiness = Readiness.ENABLED if asset.confidence is Confidence.HIGH else Readiness.CAPABLE
     else:
         asset.readiness = None
+
+
+_ECOSYSTEM_STACK = {"npm": "node", "pypi": "python", "golang": "go", "maven": "java", "cargo": "rust", "nuget": "dotnet"}
+_RUNTIME_STACK = {"openssl": "openssl", "node": "node", "go": "go", "java": "java", "dotnet": "dotnet", "python": "python"}
+_SUFFIX_STACK = {
+    ".go": "go", ".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "node", ".mts": "node",
+    ".cts": "node", ".jsx": "node", ".tsx": "node", ".java": "java", ".kt": "java", ".kts": "java", ".scala": "java",
+    ".groovy": "java", ".cs": "dotnet", ".fs": "dotnet", ".vb": "dotnet", ".rs": "rust", ".cnf": "openssl",
+}
+_FILE_STACK = {"sshd_config": "openssh", "ssh_config": "openssh", "nginx.conf": "openssl", "httpd.conf": "openssl",
+               "apache2.conf": "openssl", "ssl.conf": "openssl", "go.mod": "go", "cargo.toml": "rust",
+               "package.json": "node", "pom.xml": "java", "build.gradle": "java", "requirements.txt": "python",
+               "pyproject.toml": "python"}
+
+
+def stacks(asset: CryptoAsset) -> list[str]:
+    """The stacks the finding's evidence points to: its package, its protocol, its files.
+    Empty when the evidence does not say (an endpoint scanned on the network could run on anything)."""
+    seen: set[str] = set()
+    if asset.package:
+        name = asset.package.name.lower()
+        stack = _RUNTIME_STACK.get(name) if asset.package.ecosystem == "runtime" else _ECOSYSTEM_STACK.get(
+            asset.package.ecosystem)
+        if stack:
+            seen.add(stack)
+    if (asset.protocol or "").upper().startswith("SSH"):
+        seen.add("openssh")
+    for o in asset.occurrences:
+        if o.location_kind not in (LocationKind.FILE, None):
+            continue
+        path = PurePosixPath(re.sub(r":\d+$", "", o.location).replace("\\", "/"))  # file:line, any separator
+        if stack := _FILE_STACK.get(path.name.lower()) or _SUFFIX_STACK.get(path.suffix.lower()):
+            seen.add(stack)
+    return [s for s in STACKS if s in seen]
+
+
+def remedy(asset: CryptoAsset, recipe: Recipe | None) -> Recipe | None:
+    """The recipe as the finding carries it: only the stacks its evidence points to, or all of them if none."""
+    if recipe is None:
+        return None
+    found = [s for s in stacks(asset) if s in recipe.stacks] or list(recipe.stacks)
+    return recipe.model_copy(update={"stacks": {s: recipe.stacks[s].model_copy(deep=True) for s in found}})
 
 
 def finding_kind(asset: CryptoAsset, algo: Algorithm, kb: KnowledgeBase) -> FindingKind:
