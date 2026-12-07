@@ -122,8 +122,13 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None, diff: str | 
                     keep = frozenset(map(PurePosixPath, change.files))
                     found = [o for o in found if not outside(o.location, keep)]
                     record.diff_base, record.changed, record.renamed = diff, change.files, change.renamed
+                    record.not_scanned = change.not_scanned
                     record.limitations.insert(0, f"--diff {diff}: only the {len(change.files)} file(s) changed "
                                                  f"since {change.merge_base[:12]} were scanned.")
+                    if change.not_scanned:
+                        record.limitations.insert(1, f"NOT SCANNED: {len(change.not_scanned)} changed path(s) "
+                                                     "that are no file to read (a submodule or nested repository): "
+                                                     f"{', '.join(change.not_scanned)}. Scan them on their own.")
                 elif diff is not None:
                     record.limitations.insert(0, f"--diff {diff}: {t.collector} cannot be limited to changed "
                                                  "files, so this target was scanned in full.")

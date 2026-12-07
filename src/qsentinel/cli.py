@@ -98,11 +98,12 @@ def main() -> None:
         sub.choices[name].add_argument(
             "--baseline", type=Path, metavar="FILE",
             help="report, gate (--fail-on) and write to SARIF only the places findings are seen that are not in "
-                 "this baseline; places are matched by finding id, file and what matched, not by line",
+                 "this baseline; places are matched by finding id, file and what matched, not by line. With "
+                 "--diff, a baseline git tracks is read as of the merge base, so the change cannot edit it",
         )
         sub.choices[name].add_argument(
             "--write-baseline", type=Path, metavar="FILE",
-            help="write every place a finding is seen as a baseline for --baseline (no absolute paths or lines, "
+            help="write every place a finding is seen as a baseline for --baseline (finding ids and digests only, "
                  "so it can be committed); not from a --diff scan, which saw only the changed files",
         )
     for name in ("collect", "run"):
@@ -541,7 +542,8 @@ def _dispatch(args) -> None:
             if args.out.is_dir():  # checked again once assessed, as --sarif is
                 _refuse_own_file(args.write_baseline, args.out, "baseline")
         if getattr(args, "baseline", None):  # read now, so a bad file fails before the scan, not after it
-            args.baseline_keys = baseline.read(args.baseline)
+            diff_base = args.diff if args.command in ("collect", "run") else _recorded_diff(args.out)
+            args.baseline_data = baseline.load(args.baseline, diff_base)
         if args.no_cache:  # before collect, so `run --no-cache` asks the code analyst afresh too
             os.environ[NO_CACHE_ENV] = "1"
         if args.command in ("collect", "run"):
@@ -550,7 +552,9 @@ def _dispatch(args) -> None:
                 print(f"{c.system} / {c.collector} / {c.target}: "
                       + (f"{c.observations} observation(s)" if c.ok else f"NOT SCANNED ({c.error})")
                       + (f" in {len(c.changed)} file(s) changed since {args.diff}" if c.changed is not None
-                         else f", scanned in full (--diff cannot narrow {c.collector})" if args.diff and c.ok else ""))
+                         else f", scanned in full (--diff cannot narrow {c.collector})" if args.diff and c.ok else "")
+                      + (f"; NOT SCANNED, changed but no file to read: {', '.join(c.not_scanned)}" if c.not_scanned
+                         else ""))
             if args.diff and _nothing_changed(coverage):
                 print(f"--diff {args.diff}: no changed file is left to scan under any code target, so no code was scanned",
                       file=sys.stderr)
@@ -580,6 +584,15 @@ def _open_places(a: CryptoAsset, ruling) -> list[str]:
     return a.locations
 
 
+def _recorded_diff(out: Path) -> str | None:
+    """The --diff base an engagement's evidence was collected with, or None for a full scan."""
+    try:
+        recorded = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    return next((c["diff_base"] for c in recorded if c.get("diff_base")), None)
+
+
 def _nothing_changed(coverage: list[Coverage]) -> bool:
     """A --diff scan in which no code target had a changed file: it looked at no code at all."""
     diffed = [c for c in coverage if c.changed is not None]
@@ -596,11 +609,16 @@ def _sarif_and_gate(args) -> None:
             raise ValueError("this assessment is of a --diff scan, which saw only the changed files: write the "
                              "baseline from a full scan")
         _refuse_own_file(args.write_baseline, args.out, "baseline")
-        print(f"baseline: {args.write_baseline} ({baseline.write(args.write_baseline, assets)} place(s))")
+        kb_version = json.loads((args.out / "run.json").read_text(encoding="utf-8")).get("kb_version", "unknown")
+        print(f"baseline: {args.write_baseline} ({baseline.write(args.write_baseline, assets, kb_version)} place(s))")
     if args.baseline:
         everything = len(assets)
-        assets, matched = baseline.new_findings(assets, args.baseline_keys, coverage)
-        print(f"baseline: {matched} place(s) already in {args.baseline} are left out; {len(assets)} of "
+        known = args.baseline_data
+        if note := known.version_note(
+                json.loads((args.out / "run.json").read_text(encoding="utf-8")).get("kb_version", "unknown")):
+            print(f"baseline: {note}", file=sys.stderr)
+        assets, matched = baseline.new_findings(assets, known.places, coverage)
+        print(f"baseline: read {known.source}; {matched} place(s) already in {args.baseline} are left out; {len(assets)} of "
               f"{everything} finding(s) are seen in places it does not hold")
     if args.sarif:
         _check_sarif(args)
@@ -622,10 +640,11 @@ def _sarif_and_gate(args) -> None:
         print(f"  {a.priority.value:8} {a.system} / {a.algorithm} ({a.usage.value}) at {shown or '?'}  [{a.id}]",
               file=sys.stderr)
     # A target that was not scanned could hold anything: the gate cannot vouch for it.
-    unscanned = [c for c in coverage if not c.ok]
+    unscanned = [c for c in coverage if not c.ok or c.not_scanned]
     for c in unscanned:
-        print(f"  NOT SCANNED {c.system} / {c.collector} / {c.target}: {c.error or 'no reason recorded'}",
-              file=sys.stderr)
+        why = (c.error or "no reason recorded") if not c.ok else \
+            f"changed path(s) that are no file to read (a submodule or nested repository): {', '.join(c.not_scanned)}"
+        print(f"  NOT SCANNED {c.system} / {c.collector} / {c.target}: {why}", file=sys.stderr)
     if failing:
         print(f"fail-on {args.fail_on}: {len(failing)}{' new' if args.baseline else ''} finding(s) at or above it "
               "are neither accepted nor dismissed", file=sys.stderr)

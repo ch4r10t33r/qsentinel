@@ -201,6 +201,9 @@ class Coverage(BaseModel):
     diff_base: str | None = None
     changed: list[str] | None = None
     renamed: dict[str, str] = {}
+    # Changed paths under the target that could not be scanned (a submodule whose commit moved, a nested
+    # repository): the gate treats the target as not scanned.
+    not_scanned: list[str] = []
 
 
 class Occurrence(BaseModel):
