@@ -39,7 +39,8 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
     asset.algorithm, asset.family, asset.exposure = algo.name, algo.family, algo.exposure
     asset.recommendation = (algo.replacement.get(asset.role or "") or algo.replacement.get(asset.usage.value)
                             or algo.replacement.get("default", ""))
-    asset.remedy = remedy(asset, kb.recipe(algo, asset.usage.value, asset.role, asset.protocol))
+    asset.remedy = remedy(asset, kb.recipe(algo, asset.usage.value, asset.role, asset.protocol,
+                                           certificate=asset.fix_route is FixRoute.CERTIFICATE_REISSUE))
     asset.nsa_status = algo.nsa_status(asset.key_bits)
     asset.publicly_broken = algo.is_broken(asset.key_bits)
     asset.kind = finding_kind(asset, algo, kb)

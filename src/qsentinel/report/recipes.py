@@ -10,6 +10,21 @@ def key(recipe: Recipe) -> tuple[str, tuple[str, ...]]:
     return recipe.id, tuple(recipe.stacks)
 
 
+def merged(found: list[Recipe | None]) -> list[Recipe]:
+    """One recipe per id, in first-seen order, with the stacks of every finding that carries it, in the usual
+    stack order: findings seen in different stacks share one rendering instead of repeating the recipe."""
+    out: dict[str, Recipe] = {}
+    for r in found:
+        if r is None:
+            continue
+        if r.id not in out:
+            out[r.id] = r.model_copy(update={"stacks": dict(r.stacks)})
+        else:
+            stacks = out[r.id].stacks | r.stacks
+            out[r.id].stacks = {s: stacks[s] for s in STACKS if s in stacks}
+    return list(out.values())
+
+
 def heading(recipe: Recipe) -> str:
     """The recipe's title, with the stacks it gives steps for when it gives them for some only."""
     some = recipe.stacks and len(recipe.stacks) < len(STACKS)

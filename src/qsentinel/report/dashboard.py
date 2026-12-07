@@ -152,17 +152,17 @@ def _live(assets: list[CryptoAsset]) -> Counter:
 
 
 def _how_to_fix(assets: list[CryptoAsset]) -> str:
-    """One entry per recipe the findings that need work call for, most urgent first, collapsed to its title."""
-    grouped: dict[tuple, list[CryptoAsset]] = {}
+    """One entry per recipe the findings that need work call for, most urgent first, collapsed to its title, with
+    the steps for every stack those findings were seen in."""
+    grouped: dict[str, list[CryptoAsset]] = {}  # by recipe id: one entry, with every stack it was seen in
     for a in sorted(filter(_needs_work, assets), key=lambda a: (_PRIORITY.index(a.priority), -a.risk_score, a.id)):
         if a.remedy is not None:
-            grouped.setdefault(recipes.key(a.remedy), []).append(a)
+            grouped.setdefault(a.remedy.id, []).append(a)
     if not grouped:
         return "<p>None.</p>"
     out = []
     for found in grouped.values():
-        recipe = found[0].remedy
-        assert recipe is not None
+        (recipe,) = recipes.merged([a.remedy for a in found])
         algorithms = ", ".join(sorted({a.algorithm for a in found}))
         body = "".join(f"<li>{escape(line)}</li>" for line in recipes.lines(recipe))
         out.append(f"<details><summary>{escape(recipes.heading(recipe))}: {len(found)} finding(s), highest "

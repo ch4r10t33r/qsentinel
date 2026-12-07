@@ -402,7 +402,7 @@ recipes:
       python:
         minimum: ["Python linked against OpenSSL 3.5 (check ssl.OPENSSL_VERSION): ssl then offers X25519MLKEM768 by default",
                   "Python 3.15: SSLContext.set_groups() to set a group list",
-                  "cryptography 48.0.0: ML-KEM with its OpenSSL 3.5 wheels (47.0.0 on AWS-LC or BoringSSL builds)",
+                  "cryptography 48.0.0: ML-KEM when using OpenSSL 3.5 or later, as its wheels do (they ship OpenSSL 4.0 from 47.0.0); 47.0.0 only on AWS-LC or BoringSSL builds",
                   "Paramiko 5.1.0: mlkem768x25519-sha256, when cryptography exposes ML-KEM"]
         remove:
           - SSLContext.set_ecdh_curve(...), which sets that one curve as the only group
@@ -456,18 +456,20 @@ recipes:
                   https://techcommunity.microsoft.com/blog/post-quantum-crypto-tech-blog/windows-tls-1-3-and-post-quantum-crypto-faq/4556389,
                   https://github.com/bcgit/bc-csharp/blob/master/crypto/ReleaseNotes.md]
       rust:
-        minimum: ["rustls 0.23.27 with the aws-lc-rs provider: X25519MLKEM768 is the preferred group by default",
+        minimum: ["rustls 0.23.48: the aws-lc-rs provider prefers X25519MLKEM768 whatever the crate features",
+                  "rustls 0.23.27 with the aws-lc-rs provider: X25519MLKEM768 is the preferred group by default",
                   "rustls 0.23.22: offers it at low priority (preferred with the prefer-post-quantum feature)",
                   "ml-kem (RustCrypto) 0.2.0: FIPS 203 ML-KEM in pure Rust"]
         remove:
           - the ring crypto provider (ring has no ML-KEM); select aws-lc-rs
           - a custom CryptoProvider kx_groups list that leaves out X25519MLKEM768
-          - default-features = false on rustls without prefer-post-quantum
+          - on rustls 0.23.27 to 0.23.47, default-features = false without prefer-post-quantum (0.23.48 prefers the hybrid regardless)
         steps: >-
-          Use rustls 0.23.27 or later with aws-lc-rs (check cargo tree -i ring for crates that pull ring in,
+          Use rustls 0.23.48 or later with aws-lc-rs (check cargo tree -i ring for crates that pull ring in,
           such as older reqwest or hyper-rustls features). native-tls and openssl crates follow the system
           OpenSSL: 3.5 or later.
-        sources: [https://github.com/rustls/rustls/releases/tag/v%2F0.23.27,
+        sources: [https://github.com/rustls/rustls/releases/tag/v%2F0.23.48,
+                  https://github.com/rustls/rustls/releases/tag/v%2F0.23.27,
                   https://github.com/rustls/rustls/releases/tag/v%2F0.23.22,
                   https://github.com/RustCrypto/KEMs/blob/master/ml-kem/CHANGELOG.md]
       openssl:
@@ -530,20 +532,22 @@ recipes:
           release: keep JWT signing classical with kid-based rotation, TODO(pqc).
         sources: [https://go.dev/doc/go1.27, https://github.com/cloudflare/circl/releases/tag/v1.5.0]
       python:
-        minimum: ["cryptography 48.0.0: ML-DSA with its OpenSSL 3.5 wheels (47.0.0 on AWS-LC or BoringSSL builds)"]
+        minimum: ["cryptography 48.0.0: ML-DSA when using OpenSSL 3.5 or later, as its wheels do (they ship OpenSSL 4.0 from 47.0.0); 47.0.0 only on AWS-LC or BoringSSL builds"]
         steps: >-
           Sign and verify with cryptography's ML-DSA, failing at start-up if the backend lacks it. PyJWT,
           python-jose and Authlib have no ML-DSA: keep JWT signing classical with kid-based rotation,
           TODO(pqc).
         sources: [https://cryptography.io/en/latest/changelog/]
       node:
-        minimum: ["Node.js 24.7.0: ML-DSA in node:crypto and WebCrypto",
+        minimum: ["Node.js 24.6.0: ML-DSA keys, sign and verify in node:crypto",
+                  "Node.js 24.7.0: ML-DSA in WebCrypto",
                   "jose 6.1.0: ML-DSA JWS algorithms and AKP JWKs",
                   "@noble/post-quantum 0.2.0: ML-DSA and SLH-DSA in JavaScript"]
         steps: >-
-          Use node:crypto ML-DSA (24.7.0 or later). For tokens, move from jsonwebtoken (no ML-DSA) to jose
+          Use node:crypto ML-DSA (24.6.0 or later; 24.7.0 for WebCrypto). For tokens, move from jsonwebtoken (no ML-DSA) to jose
           6.1.0 or later.
-        sources: [https://nodejs.org/en/blog/release/v24.7.0, https://github.com/panva/jose/blob/main/CHANGELOG.md,
+        sources: [https://nodejs.org/en/blog/release/v24.6.0, https://nodejs.org/en/blog/release/v24.7.0,
+                  https://github.com/panva/jose/blob/main/CHANGELOG.md,
                   https://github.com/paulmillr/noble-post-quantum/releases/tag/0.2.0]
       java:
         minimum: ["JDK 24: ML-DSA through KeyPairGenerator and Signature (JEP 497)",
@@ -553,13 +557,15 @@ recipes:
           have no ML-DSA: keep JWT signing classical with kid-based rotation, TODO(pqc).
         sources: [https://openjdk.org/jeps/497, https://bouncycastle.org/releasenotes.html]
       dotnet:
-        minimum: [".NET 10: MLDsa and SlhDsa (marked experimental), needing OpenSSL 3.5+ on Linux or Windows CNG with PQC",
+        minimum: [".NET 10: MLDsa, and SlhDsa (marked experimental), needing OpenSSL 3.5+ on Linux or Windows CNG with PQC",
                   "Microsoft.IdentityModel.Tokens 8.19.0: ML-DSA JWT signatures",
                   "BouncyCastle.Cryptography 2.5.0: ML-DSA and SLH-DSA"]
         steps: >-
-          Check MLDsa.IsSupported at start-up and fail loudly when it is false; record the decision to use an
-          experimental API.
+          Check MLDsa.IsSupported at start-up and fail loudly when it is false. SlhDsa and CompositeMLDsa are
+          experimental (SYSLIB5006): record the decision if you use them.
         sources: [https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries,
+                  "https://learn.microsoft.com/dotnet/api/system.security.cryptography.mldsa?view=net-10.0",
+                  "https://learn.microsoft.com/dotnet/api/system.security.cryptography.slhdsa?view=net-10.0",
                   https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/releases/tag/8.19.0]
       rust:
         minimum: ["aws-lc-rs 1.18.0: ML-DSA in aws_lc_rs::signature (1.13.0 behind the unstable feature)"]

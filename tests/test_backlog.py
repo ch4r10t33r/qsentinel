@@ -117,8 +117,9 @@ def test_a_huge_item_stays_importable_and_points_at_the_inventory_for_the_rest()
         assert len(text.encode("utf-16-le")) // 2 < 32_767
     shown = item["description"].count("  - services/")
     assert 0 < shown < 5000
-    # the three later findings lose their header line too, so the trailer must count them, not only locations
-    assert (f"and 3 more finding(s) and {5000 - shown + 3} more location(s); see inventory.json "
+    # A cut drops locations, which inventory.json lists, never a finding: the three later findings keep their line.
+    assert item["description"].count("- [low]") == 3
+    assert (f"and {5000 - shown + 3} more location(s); see inventory.json "
             "(finding ids monorepo, later-0, later-1, later-2)") in item["description"]
 
 

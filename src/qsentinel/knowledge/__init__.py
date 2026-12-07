@@ -84,15 +84,32 @@ class KnowledgeBase:
     def lookup(self, raw: str) -> Algorithm | None:
         return self._index.get(_key(raw))
 
-    def recipe(self, algo: Algorithm, usage: str, role: str | None = None, protocol: str | None = None) -> Recipe | None:
-        """The recipe for this use of the algorithm: by TLS role, then usage over its protocol, usage, default."""
-        keys = [role or "", f"{usage}@{protocol}" if protocol else "", usage, "default"]
+    def recipe(self, algo: Algorithm, usage: str, role: str | None = None, protocol: str | None = None,
+               certificate: bool = False) -> Recipe | None:
+        """The recipe for this use of the algorithm: by TLS role, then usage over its protocol family, usage, default.
+
+        A certificate (a finding fixed by reissuing one) counts as TLS: X.509 certificates are what the WebPKI
+        recipe is about, and collectors that read them often record no protocol (Zeek x509 logs, cloud stores)."""
+        family = protocol_family(protocol) or ("TLS" if certificate else None)
+        keys = [role or "", f"{usage}@{family}" if family else "", usage, "default"]
         found = next((algo.remediation[k] for k in keys if k and k in algo.remediation), None)
         return self.recipes.get(found) if found else None
 
     def implied_bits(self, raw: str) -> int | None:
         """Key size a name carries on its own (secp384r1, ffdhe3072), if any."""
         return self._bits.get(_key(raw))
+
+
+def protocol_family(protocol: str | None) -> str | None:
+    """TLS or SSH for a protocol as collectors record it (TLSv1.3, "TLSv1.0, TLSv1.1", SSLv3, SSH-2); else as given."""
+    if not protocol:
+        return None
+    upper = protocol.strip().upper()
+    if upper.startswith(("TLS", "SSL", "DTLS")):
+        return "TLS"
+    if upper.startswith("SSH"):
+        return "SSH"
+    return protocol
 
 
 class DimensionOverride(BaseModel):

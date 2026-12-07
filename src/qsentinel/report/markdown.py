@@ -80,6 +80,15 @@ def _advice(a: CryptoAsset, rrefs: dict[str, str]) -> str:
     return f"{a.recommendation} (how: recipe {rrefs[a.id]})" if a.recommendation else f"How: recipe {rrefs[a.id]}"
 
 
+_MD_SPECIAL = re.compile(r"(https?://\S+)|([\\`*_<>\[\]#|~])")
+
+
+def _md(text: str) -> str:
+    """Knowledge-base text as literal Markdown: `ecdh-sha2-*, diffie-hellman-*` must not turn into emphasis and lose
+    its wildcards. Links are left as they are, so they stay clickable."""
+    return _MD_SPECIAL.sub(lambda m: m.group(1) or "\\" + m.group(2), text)
+
+
 def _recipes(scored: list[CryptoAsset], assets: list[CryptoAsset], refs: dict[str, str],
              rrefs: dict[str, str]) -> list[str]:
     if not rrefs:
@@ -96,8 +105,8 @@ def _recipes(scored: list[CryptoAsset], assets: list[CryptoAsset], refs: dict[st
         recipe = found[0].remedy
         assert recipe is not None
         applies = ", ".join(refs.get(a.id, f"TLS context {a.id}") for a in found)
-        parts.append(f"### {ref}. {recipes.heading(recipe)}\n\nApplies to: {applies}.\n\n"
-                     + "\n".join(f"- {line}" for line in recipes.lines(recipe)))
+        parts.append(f"### {ref}. {_md(recipes.heading(recipe))}\n\nApplies to: {applies}.\n\n"
+                     + "\n".join(f"- {_md(line)}" for line in recipes.lines(recipe)))
     return parts
 
 
