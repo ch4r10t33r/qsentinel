@@ -96,8 +96,25 @@ and makes one TLS handshake with `example.com`.
 
 ### 3. Scan your own code
 
-Follow [Assess a code repository](#assess-a-code-repository). Read
-[Before you start](#how-to-guides) first: only what the manifest's `scope` lists is ever touched.
+Let `qsentinel init` write the manifest. It asks for the repository (a local path, or a GitHub or GitLab link,
+which it clones into `repos/<name>`), then reads the repository to work out its systems: each folder with its
+own project file (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `pom.xml` and the like, outside
+tests, examples and vendored code) becomes a system, scanned once. It then asks for each system's criticality
+and data classification (or one setting for all), the profile, who authorised the scan, and whether to use the
+LLM, and checks the result before writing it:
+
+```bash
+qsentinel init
+```
+
+```bash
+qsentinel run engagement.yaml -o runs/my-repo
+```
+
+Edit the manifest afterwards for anything `init` does not ask, such as TLS endpoints or log collectors
+([Engagement manifest](#engagement-manifest)). [Assess a code repository](#assess-a-code-repository) covers
+review and sign-off. Read [Before you start](#how-to-guides) first: only what the manifest's `scope` lists is
+ever touched.
 
 ### What a run writes
 
@@ -908,6 +925,7 @@ and the collectors (the image has it).
 
 | Command | Where it runs | What it does |
 |---|---|---|
+| `init [-o <file>]` | Anywhere | Asks a few questions and writes an engagement manifest for a repository, with its systems detected from the code; clones a GitHub or GitLab link first |
 | `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
 | `collect <manifest> -o <dir> [--ship] [--no-cache]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
 | `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
