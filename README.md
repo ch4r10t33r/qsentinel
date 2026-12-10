@@ -75,10 +75,13 @@ To build and install it as a normal command in one step, run this from the check
 scripts/deploy-local.sh
 ```
 
-It runs the checks CI runs, installs `qsentinel` into `~/.local/bin` with every optional feature, builds the
+It needs only bash and curl (or wget): it installs what is missing, namely [uv](https://docs.astral.sh/uv), a
+Python 3.11 or later through uv, and Semgrep at the version qsentinel is tested with. It then runs the checks CI
+runs, installs `qsentinel` into `~/.local/bin` with every optional feature, builds the
 `qsentinel:local` image if Docker is running, and runs the example engagement with both. `--quick` skips the
 checks (seconds instead of minutes), `--no-image` skips the image, and `QSENTINEL_EXTRAS` picks the optional
 features (`QSENTINEL_EXTRAS= scripts/deploy-local.sh` installs none, for a smaller image).
+Docker is not installed for you; without it the script skips the image and says how to get Docker.
 
 ### 2. Run the example
 
