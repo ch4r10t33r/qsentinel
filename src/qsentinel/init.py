@@ -226,7 +226,9 @@ def interview(ask: Ask = input, say: Callable[[str], None] = print) -> tuple[dic
         options = {"exclude": system["exclude"]} if system["exclude"] else {}
         systems.append({
             "name": system["name"], "criticality": criticality, "data_classification": classification,
-            "targets": [{"collector": c, "target": str(system["path"]), **({"options": options} if options else {})}
+            # A copy per target: a shared dict would be written as a YAML anchor and alias, hard to edit by hand.
+            "targets": [{"collector": c, "target": str(system["path"]),
+                         **({"options": {k: list(v) for k, v in options.items()}} if options else {})}
                         for c in ("source_code", "dependencies")],
         })
     profile = _profile(iv)

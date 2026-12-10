@@ -21,9 +21,49 @@ qsentinel scans an organisation's cryptography and produces a post-quantum (PQ) 
 
 ## Getting started
 
+**In short**, on macOS or Linux with only bash, git and curl:
+
+```bash
+git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && scripts/deploy-local.sh
+```
+
+```bash
+qsentinel init
+```
+
+```bash
+qsentinel run engagement.yaml -o runs/my-repo
+```
+
+Then open `runs/my-repo/report.md`. Each step is explained below.
+
 ### 1. Install
 
-Pick one. Every option gives the same `qsentinel` command.
+**From source, in one command (recommended).** From a clone of this repository:
+
+```bash
+scripts/deploy-local.sh
+```
+
+The script installs whatever is missing ([uv](https://docs.astral.sh/uv), a Python 3.11 or later through uv, and
+Semgrep at the version qsentinel is tested with). Then it does four things:
+
+1. Runs the checks CI runs (lint, type check, tests).
+2. Installs the `qsentinel` command into `~/.local/bin`, with every optional feature.
+3. Builds the `qsentinel:local` container image, if Docker is running.
+4. Runs the example engagement with the command and the image, to prove both work.
+
+Re-run it after `git pull` to update. Open a new terminal afterwards if `qsentinel` is not found: the script
+prints the folder to add to `PATH`.
+
+| Option | What it does |
+|---|---|
+| `--quick` | Skip the checks: a few seconds instead of a few minutes |
+| `--no-image` | Skip the container image. Without Docker the image is skipped anyway, with a note on getting it |
+| `QSENTINEL_EXTRAS=llm,aws` | Install only these optional features (default `llm,aws,azure,gcp`; empty installs none and makes the image smaller) |
+| `--help` | Show these options |
+
+The script does not install Docker or git.
 
 **Standalone executable** (no Python needed). Each [release](https://github.com/ch4r10t33r/qsentinel/releases)
 has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). Download one from the
@@ -52,69 +92,139 @@ pipx install ./qsentinel-*.whl
 
 Use `pipx install './qsentinel-*.whl[llm]'` for the optional LLM features ([LLM use](#llm-use)).
 
-**Container image:**
-
-The image is private: log in with a GitHub token that has `read:packages`.
+**Container image.** The image is private: log in with a GitHub token that has `read:packages`.
 
 ```bash
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-docker pull ghcr.io/ch4r10t33r/qsentinel:0.2.0
 ```
-
-**From source:**
 
 ```bash
-git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && uv sync
+docker pull ghcr.io/ch4r10t33r/qsentinel:latest
 ```
 
-Then prefix commands with `uv run`, for example `uv run qsentinel --version`.
-
-To build and install it as a normal command in one step, run this from the checkout:
+Check the install:
 
 ```bash
-scripts/deploy-local.sh
+qsentinel --version
 ```
 
-It needs only bash and curl (or wget): it installs what is missing, namely [uv](https://docs.astral.sh/uv), a
-Python 3.11 or later through uv, and Semgrep at the version qsentinel is tested with. It then runs the checks CI
-runs, installs `qsentinel` into `~/.local/bin` with every optional feature, builds the
-`qsentinel:local` image if Docker is running, and runs the example engagement with both. `--quick` skips the
-checks (seconds instead of minutes), `--no-image` skips the image, and `QSENTINEL_EXTRAS` picks the optional
-features (`QSENTINEL_EXTRAS= scripts/deploy-local.sh` installs none, for a smaller image).
-Docker is not installed for you; without it the script skips the image and says how to get Docker.
+### 2. Describe what to scan: `qsentinel init`
 
-### 2. Run the example
-
-From a clone of the repository:
-
-```bash
-qsentinel run examples/engagement.yaml -o runs/example
-```
-
-Open `runs/example/report.md`. The example scans a small sample repository and its dependencies,
-and makes one TLS handshake with `example.com`.
-
-### 3. Scan your own code
-
-Let `qsentinel init` write the manifest. It asks for the repository (a local path, or a GitHub or GitLab link,
-which it clones into `repos/<name>`), then reads the repository to work out its systems: each folder with its
-own project file (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `pom.xml` and the like, outside
-tests, examples and vendored code) becomes a system, scanned once. It then asks for each system's criticality
-and data classification (or one setting for all), the profile, who authorised the scan, and whether to use the
-LLM, and checks the result before writing it:
+qsentinel scans only what an engagement manifest (a YAML file) lists. `qsentinel init` writes one for a code
+repository by asking a few questions. Press Enter to take the default shown in brackets.
 
 ```bash
 qsentinel init
 ```
 
+| Question | Default | What to answer |
+|---|---|---|
+| Repository to scan | none | A local folder, or a GitHub or GitLab link (`https://…`, `ssh://…` or `git@host:owner/repo`). A link is cloned |
+| Clone it into | `repos/<name>` | Only asked for a link. A folder already holding a checkout can be reused as it is |
+| Client or project ID | the repository's name | A short name for the engagement; it names the report |
+| Use criticality 3 and classification 'internal' for all of them? | yes | Answer `n` to set each detected system's criticality (1 low to 5 business-critical) and data classification (`public`, `internal`, `confidential`, `restricted`) |
+| Profile | `default` | How findings are scored for a sector: `default`, `financial_services` or `telecom`, or the path to your own profile YAML |
+| Authorized by | none (required) | Who approved this scan, for example `Jane Doe, CISO`. It is recorded in the report |
+| Enable the LLM? | no | With it on, finding metadata and source files are sent to the model provider. If yes: the provider (`anthropic`, `bedrock` or `vertex`), and the region and project they need |
+| Write the manifest to | `engagement.yaml` | Any path. An existing file is only overwritten if you say so. `-o <file>` sets the default |
+
+**Systems come from the repository, not from questions.** `init` reads the repository and makes one system for
+each folder that holds its own project file: `package.json`, `pyproject.toml`, `setup.py`, `go.mod`,
+`Cargo.toml`, `pom.xml`, Gradle, `.csproj`, `Gemfile`, `composer.json`, `mix.exs` or `Package.swift`.
+- **Skipped:** tests, examples, fixtures, docs, vendored and build folders.
+- **Names:** each system takes the name its project file gives, else the folder's name.
+- **No double counting:** an outer system leaves out the projects inside it.
+- **The root:** the repository root is a system only if it is a project itself or holds files no project does.
+
+`init` lists what it found before asking about criticality. For a monorepo, the result looks like this:
+
+```yaml
+client_id: shop
+profile: default
+authorized_by: Jane Doe, CISO
+scope:
+  paths:
+  - /home/jane/repos/shop
+systems:
+- name: shop                       # the root: everything the projects below do not hold
+  criticality: 3
+  data_classification: internal
+  targets:
+  - collector: source_code
+    target: /home/jane/repos/shop
+    options:
+      exclude: [packages/api, services/billing]
+  - collector: dependencies
+    target: /home/jane/repos/shop
+    options:
+      exclude: [packages/api, services/billing]
+- name: '@shop/api'                # packages/api/package.json
+  criticality: 3
+  data_classification: internal
+  targets:
+  - {collector: source_code, target: /home/jane/repos/shop/packages/api}
+  - {collector: dependencies, target: /home/jane/repos/shop/packages/api}
+# ... one entry per detected system
+llm:
+  enabled: false
+```
+
+The manifest is checked before it is written, so `run` accepts it as it stands. Edit it afterwards for anything
+`init` does not ask:
+- systems that face the internet (`exposure: external`) or keep signed records for years (`evidence_years`);
+- TLS and SSH endpoints, logs or cloud accounts to scan.
+
+[Engagement manifest](#engagement-manifest) lists every field, and [Collectors](#collectors) every collector.
+
+### 3. Run the scan
+
 ```bash
 qsentinel run engagement.yaml -o runs/my-repo
 ```
 
-Edit the manifest afterwards for anything `init` does not ask, such as TLS endpoints or log collectors
-([Engagement manifest](#engagement-manifest)). [Assess a code repository](#assess-a-code-repository) covers
-review and sign-off. Read [Before you start](#how-to-guides) first: only what the manifest's `scope` lists is
-ever touched.
+This collects the evidence and writes the report to `runs/my-repo/report.md`. Re-running into the same folder
+keeps earlier reviewer decisions and adds the run to the history. Useful options:
+
+| Option | Use it to |
+|---|---|
+| `--fail-on high` | Fail a build (exit status 3) when an open finding is high or critical ([Gate a build](#gate-a-build-and-show-findings-in-code-scanning)) |
+| `--sarif findings.sarif` | Also write the findings for GitHub code scanning |
+| `--intel <pack>` | Use guidance from `qsentinel intel sync` |
+| `--no-cache` | Ask the LLM agents afresh, rather than reusing their earlier answers |
+
+### 4. Review and sign off
+
+The report says DRAFT until a person has reviewed it.
+
+```bash
+qsentinel review runs/my-repo
+```
+
+This lists what is waiting. Each item has its own command:
+- `qsentinel decide runs/my-repo <id> approve|reject|accept --by "<name>" --reason "<why>"`: rule on a finding.
+- `qsentinel rate runs/my-repo <activity> <0-4> --by "<name>" --reason "<evidence>"`: rate a rubric activity
+  the scan cannot measure.
+- `qsentinel cover runs/my-repo <area> --by "<name>" --reason "<how>"`: record a coverage area you checked by
+  hand.
+
+When nothing is left, issue the report:
+
+```bash
+qsentinel signoff runs/my-repo --by "<name>"
+```
+
+[Assess a code repository](#assess-a-code-repository) walks through review in detail. With reviewers enrolled,
+`--as <id> --key <file>` replaces `--by` ([Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue)).
+
+### Try the example first
+
+To see a finished report without writing a manifest, from a clone of the repository:
+
+```bash
+qsentinel run examples/engagement.yaml -o runs/example
+```
+
+The example scans a small sample repository and its dependencies, and makes one TLS handshake with `example.com`.
 
 ### What a run writes
 

@@ -71,6 +71,7 @@ def test_the_written_manifest_runs_and_scans_each_system_without_double_counting
         "packages/api/src/sign.ts": "crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })\n"})
     ask, asked = answers(str(repo), "", "", "", "Jane Doe, CISO", "", str(tmp_path / "engagement.yaml"))
     written = init.main(tmp_path / "unused.yaml", ask, lambda _: None)
+    assert "&id" not in written.read_text()  # plain YAML a person can edit, without anchors and aliases
     manifest = load_manifest(written)
     assert (manifest.client_id, manifest.profile, manifest.authorized_by) == ("repo", "default", "Jane Doe, CISO")
     assert manifest.llm.enabled is False and manifest.scope.paths == [str(repo.resolve())]
