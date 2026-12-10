@@ -26,8 +26,8 @@ qsentinel scans an organisation's cryptography and produces a post-quantum (PQ) 
 Pick one. Every option gives the same `qsentinel` command.
 
 **Standalone executable** (no Python needed). Each [release](https://github.com/ch4r10t33r/qsentinel/releases)
-has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). The repository is
-private, so download with the GitHub CLI:
+has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). Download one from the
+releases page, or with the GitHub CLI:
 
 ```bash
 gh release download --repo ch4r10t33r/qsentinel --pattern 'qsentinel-*-linux-x86_64.tar.gz'
@@ -68,6 +68,17 @@ git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && uv sync
 ```
 
 Then prefix commands with `uv run`, for example `uv run qsentinel --version`.
+
+To build and install it as a normal command in one step, run this from the checkout:
+
+```bash
+scripts/deploy-local.sh
+```
+
+It runs the checks CI runs, installs `qsentinel` into `~/.local/bin` with every optional feature, builds the
+`qsentinel:local` image if Docker is running, and runs the example engagement with both. `--quick` skips the
+checks (seconds instead of minutes), `--no-image` skips the image, and `QSENTINEL_EXTRAS` picks the optional
+features (`QSENTINEL_EXTRAS= scripts/deploy-local.sh` installs none, for a smaller image).
 
 ### 2. Run the example
 
