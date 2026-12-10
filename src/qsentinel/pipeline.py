@@ -11,7 +11,7 @@ import json
 import shutil
 from collections import Counter
 from datetime import UTC, date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__, history, intel, review, reviewers
 from .agents import LLM, AgentLog, AnthropicLLM, Cached, parse_json_list
@@ -19,7 +19,9 @@ from .agents.narrative import draft_summary
 from .agents.planner import propose_targets
 from .agents.triage import triage
 from .bundle import transcripts
+from .changed import Changes, changed_under, outside
 from .collectors import REGISTRY
+from .collectors.source_code import ONLY
 from .decisions import DecisionStore, ruling_on
 from .engine.areas import area_statuses
 from .engine.context import apply_context
@@ -60,7 +62,9 @@ def plan(manifest_path: Path, out: Path, documents: list[Path], llm: LLM | None 
     return found
 
 
-def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Coverage]:
+def collect(manifest_path: Path, out: Path, llm: LLM | None = None, diff: str | None = None) -> list[Coverage]:
+    """Scan every target. With ``diff`` (a git base ref), code targets are limited to the files changed since it;
+    other targets cannot be, and are scanned in full, saying so."""
     manifest = load_manifest(manifest_path)
     out.mkdir(parents=True, exist_ok=True)
     if Path(manifest_path).resolve() != (out / "manifest.yaml").resolve():
@@ -80,6 +84,17 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
             llm = Cached(llm, AgentLog(out / "agent_log.jsonl"), "code_analyst",
                          usable=lambda r: r.strip() == "[]" or bool(parse_json_list(r)))
 
+    # Every code target's change is worked out before anything is scanned: a base the clone lacks fails the run
+    # at once, not after hours of scanning, and never as an empty scan that passes.
+    changes: dict[str, Changes] = {}
+    if diff is not None:
+        for ts in targets.values():
+            for t in ts:
+                c = REGISTRY.get(t.collector)
+                if c is not None and c.reads_code and manifest.scope.allows(c.kind, t.target) \
+                        and t.target not in changes:
+                    changes[t.target] = changed_under(t.target, diff)
+
     observations: list[Observation] = []
     coverage: list[Coverage] = []
     for system in manifest.systems:
@@ -87,6 +102,8 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
             record = Coverage(collector=t.collector, system=system.name, target=t.target, ok=False)
             coverage.append(record)
             collector = REGISTRY.get(t.collector)
+            change = changes.get(t.target) if collector is not None and collector.reads_code else None
+            options = t.options if change is None else {**t.options, ONLY: change.files}
             if collector is None:
                 record.error = "unknown collector"
             elif not manifest.scope.allows(collector.kind, t.target):
@@ -95,10 +112,26 @@ def collect(manifest_path: Path, out: Path, llm: LLM | None = None) -> list[Cove
                 if collector.kind == "path":  # the assessment may run where the target does not exist
                     record.target_is_file = Path(t.target).is_file()
                 try:
-                    found, record.limitations = collector(llm).collect(t.target, t.options)
+                    found, record.limitations = collector(llm).collect(t.target, options)
                 except Exception as exc:  # unreachable hosts are expected; record and move on
                     record.error = f"{type(exc).__name__}: {exc}"
                     continue
+                if change is not None:
+                    # Collectors that cannot be told which files to read (Semgrep reads the whole target) are
+                    # held to the change here.
+                    keep = frozenset(map(PurePosixPath, change.files))
+                    found = [o for o in found if not outside(o.location, keep)]
+                    record.diff_base, record.changed, record.renamed = diff, change.files, change.renamed
+                    record.not_scanned = change.not_scanned
+                    record.limitations.insert(0, f"--diff {diff}: only the {len(change.files)} file(s) changed "
+                                                 f"since {change.merge_base[:12]} were scanned.")
+                    if change.not_scanned:
+                        record.limitations.insert(1, f"NOT SCANNED: {len(change.not_scanned)} changed path(s) "
+                                                     "that are no file to read (a submodule or nested repository): "
+                                                     f"{', '.join(change.not_scanned)}. Scan them on their own.")
+                elif diff is not None:
+                    record.limitations.insert(0, f"--diff {diff}: {t.collector} cannot be limited to changed "
+                                                 "files, so this target was scanned in full.")
                 for o in found:
                     o.system = system.name
                     if o.fix_route is FixRoute.UNKNOWN:
@@ -304,5 +337,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
     (out / "report.md").write_text(text, encoding="utf-8")
     run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
-    history.snapshot(out)
+    # A --diff scan saw only the files a change touched: recorded in history, every finding elsewhere would read as
+    # resolved in `qsentinel diff`.
+    if not any(c.changed is not None for c in coverage):
+        history.snapshot(out)
     return text

@@ -20,6 +20,7 @@ import json
 import json.scanner
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -401,21 +402,46 @@ def is_non_production(relative: PurePath) -> bool:
         bool(NON_PRODUCTION_FILE.search(relative.name))
 
 
+# The option the pipeline sets for `--diff`: the changed files under the target, relative to it, in POSIX form.
+ONLY = "only"
+
+
+def only_files(options: dict) -> frozenset[PurePosixPath] | None:
+    """The files `--diff` limits a code collector to, or None for a full scan."""
+    return None if (only := options.get(ONLY)) is None else frozenset(PurePosixPath(_nfc(p)) for p in only)
+
+
+def _nfc(name: str) -> str:
+    """Names compared in NFC: git on macOS reports them composed, the file system may hold them decomposed."""
+    return unicodedata.normalize("NFC", name)
+
+
 def iter_source_files(root: Path, exclude: frozenset[Path] = frozenset(),
-                      unread: Counter[str] | None = None) -> Iterator[Path]:
-    """Files to scan. Source files in languages it does not read are counted in ``unread``, by extension."""
+                      unread: Counter[str] | None = None, only: frozenset[PurePosixPath] | None = None) -> Iterator[Path]:
+    """Files to scan. Source files in languages it does not read are counted in ``unread``, by extension. With
+    ``only`` (``--diff``), just those files, relative to ``root``: the rest of the walk, excludes and skipped
+    folders included, is the same, so a changed file is read exactly as a full scan reads it. A file in ``only``
+    the walk never reaches, outside the folders it skips, fails the scan: it would otherwise go unread unnoticed."""
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a directory")
+    reached: set[PurePosixPath] = set()
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath).relative_to(root)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and here / d not in exclude]
         for filename in sorted(filenames):
             path = Path(dirpath) / filename
+            if only is not None:
+                if (relative := PurePosixPath(_nfc((here / filename).as_posix()))) not in only:
+                    continue
+                reached.add(relative)
             if path.suffix.lower() in CODE | CONFIG | CERTIFICATES or path.name in CONFIG_NAMES \
                     or path.name.endswith(CONFIG_SUFFIX_NAMES):
                 yield path
             elif unread is not None and path.suffix.lower() in UNREAD_SOURCE:
                 unread[path.suffix.lower()] += 1
+    if only is not None and (missed := sorted(str(p) for p in only - reached if not any(
+            part in SKIP_DIRS for part in p.parts[:-1]) and not any(Path(q) in exclude for q in p.parents))):
+        raise FileNotFoundError(f"changed file(s) the scan did not reach: {', '.join(missed)}")
 
 
 class NotRead(ValueError):
@@ -513,7 +539,7 @@ class SourceCodeCollector(Collector):
         unread: Counter[str] = Counter()
         notebooks: list[str] = []  # "file (why)" for each notebook not read
         tally = markers.Tally()
-        for path in iter_source_files(root, exclude, unread):
+        for path in iter_source_files(root, exclude, unread, only_files(options)):
             if path.stat().st_size > MAX_BYTES:
                 skipped += 1
                 continue

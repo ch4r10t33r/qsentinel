@@ -405,6 +405,87 @@ them. An accepted risk is kept, marked as a suppression with who accepted it and
 dismissed as a false positive is left out, as the gate ignores it; an agent's verdict alone changes
 nothing.
 
+**Check only what a pull request introduces.** A full scan reports every finding the project already has, so
+a PR check gated on it fails until all of them are fixed. Two options narrow it to what the PR adds:
+
+- `--diff <base>` (on `run` and `collect`) scans only the files changed since the merge base of `<base>` and
+  HEAD: committed, uncommitted and untracked. Deleted files are skipped; a renamed file is scanned under its
+  new name and remembers its old one. Only code targets (`source_code`, `semgrep`, `code_analyst`) can be
+  narrowed; any other target (`dependencies`, a host, a log) is scanned in full, and the output says so. A
+  changed file is still scanned whole, so it reports a finding the file already had.
+- `--baseline <file>` (on `run` and `assess`) gates, prints and writes to SARIF only the places findings are
+  seen that the baseline does not hold. A place is matched on the finding id, the file (relative to the
+  target) and what matched there, never on the line, so code added above a finding does not make it new, and
+  places are counted, so a second RSA key generation in a file that had one is new. Write a baseline from a
+  full scan with `--write-baseline <file>`. It holds finding ids and digests only: no absolute path, line, file
+  or host name, or matched text. So it can be committed, and a scan does not read it as cryptography. It also
+  records the qsentinel and knowledge-base versions; when they differ from the run's, the output says so,
+  since finding ids follow the knowledge base's algorithm names and a renamed one reads as new.
+  `report.md`, `inventory.json` and the CBOM still list every finding.
+
+**A PR cannot whitelist its own findings.** A baseline in the checkout is part of the change under review.
+With `--diff` (and `assess` of evidence collected with it), a baseline that git tracks is read as it was at
+the merge base, never from the PR's copy, and the output says "as of the merge base". A baseline the PR itself
+adds is refused (status 1). A baseline outside the checkout, or one git ignores, is read from disk: the PR
+cannot have edited it.
+
+Together they fail a PR that adds classical cryptography and pass one that only edits code around what was
+already there. Write the baseline once from the default branch and commit it (refresh it as findings are
+fixed or accepted):
+
+```bash
+qsentinel run .github/qsentinel.yaml -o /tmp/qsentinel --write-baseline .github/qsentinel-baseline.json
+```
+
+Then run on pull requests:
+
+```yaml
+name: qsentinel-pr
+on: pull_request
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  pq-new-findings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # --diff needs the base branch; the default clone holds one commit
+      # ... install qsentinel as above ...
+      - name: Gate what this PR introduces
+        run: >
+          qsentinel run .github/qsentinel.yaml -o "$RUNNER_TEMP/qsentinel"
+          --diff "origin/${{ github.base_ref }}" --baseline .github/qsentinel-baseline.json
+          --fail-on high --sarif qsentinel.sarif
+      - name: Upload to code scanning
+        # A PR from a fork gets a read-only token: security-events: write is not granted and the upload fails.
+        if: ${{ !cancelled() && hashFiles('qsentinel.sarif') != '' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: qsentinel.sarif
+          category: qsentinel-pr
+      - name: Keep the SARIF file for a PR from a fork
+        if: ${{ !cancelled() && hashFiles('qsentinel.sarif') != '' && github.event.pull_request.head.repo.full_name != github.repository }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: qsentinel-sarif
+          path: qsentinel.sarif
+```
+
+The gate itself works the same for forks: the findings are listed on standard error either way.
+
+`--diff` never passes by scanning nothing. A base the clone does not hold (a shallow checkout), a target outside
+a git work tree, or git not installed stops the run with status 1 before anything is scanned. A change that
+leaves no changed file to scan under any code target (none touched, or only deleted ones) exits with status
+4, like a target that was not scanned: most often the base is HEAD or the job checked out the base, and a
+green build would vouch for code nobody read. A submodule whose commit the PR moves, or a nested repository,
+is not scanned (git shows a commit id, not files): it is named as NOT SCANNED and the gate exits 4; scan it
+on its own. A changed file the scan fails to reach for any other reason stops that target as not scanned. A PR that
+only changes files outside the code targets therefore exits 4; limit the workflow with `paths:` if that is
+expected. A `--diff` assessment is not recorded in the engagement's history, where every finding outside the
+changed files would read as resolved, and a baseline cannot be written from one.
+
 ### Authenticate reviewers and use the review queue
 
 By default `--by` is free text, so nothing shows that the named person made the decision. To make
@@ -905,9 +986,9 @@ and the collectors (the image has it).
 
 | Command | Where it runs | What it does |
 |---|---|---|
-| `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
-| `collect <manifest> -o <dir> [--ship] [--no-cache]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
-| `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
+| `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--diff <base>] [--baseline <file>] [--write-baseline <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
+| `collect <manifest> -o <dir> [--ship] [--no-cache] [--diff <base>]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
+| `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--baseline <file>] [--write-baseline <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
 | Option | Commands | Meaning |
@@ -916,6 +997,9 @@ and the collectors (the image has it).
 | `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
 | `--fail-on <priority>` | `run`, `assess` | Exit with status 3 when a finding of this priority (`critical`, `high`, `medium`, `low`, any case) or above is neither accepted as a risk nor dismissed by a person; otherwise with status 4 when a target was not scanned, or none was. Errors exit with status 1. See [Gate a build](#gate-a-build-and-show-findings-in-code-scanning) |
 | `--sarif <file>` | `run`, `assess` | Also write the findings as SARIF 2.1.0 for code scanning; only files under the current directory are written, relative to it |
+| `--diff <base>` | `collect`, `run` | Scan only the files changed since the merge base of this git ref and HEAD; code targets only, others are scanned in full. Fails if the clone lacks the base. See [Check only what a pull request introduces](#gate-a-build-and-show-findings-in-code-scanning) |
+| `--baseline <file>` | `run`, `assess` | Gate, print and write to SARIF only the places findings are seen that this baseline does not hold (matched by finding id, file and match, not line); with `--diff`, a tracked baseline is read as of the merge base |
+| `--write-baseline <file>` | `run`, `assess` | Write every place a finding is seen as a baseline for `--baseline`; not from a `--diff` scan |
 | `--ship` | `collect` | After collecting, sign the evidence and `PUT` it to `QSENTINEL_SHIP_URL` |
 | `--busy-wait <seconds>` | `collect --ship` | How long in all to keep retrying while the intake is busy with this engagement (default 900) |
 | `--docs <file>...` | `plan` | Architecture notes, asset lists or runbooks for the planner to read |
