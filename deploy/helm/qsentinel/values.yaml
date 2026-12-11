@@ -1,9 +1,9 @@
 image:
-  repository: ghcr.io/ch4r10t33r/qsentinel   # the released image; private, so the cluster needs a pull secret
+  repository: ghcr.io/ch4r10t33r/qsentinel   # the released image; public, so no pull secret is needed
   tag: "0.5.1"
   pullPolicy: IfNotPresent
 
-# Secrets for pulling the image, e.g. [{name: ghcr}] made with
+# Secrets for pulling from a private mirror, e.g. [{name: ghcr}] made with
 #   kubectl create secret docker-registry ghcr --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>
 imagePullSecrets: []
 

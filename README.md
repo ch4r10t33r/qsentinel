@@ -92,11 +92,9 @@ pipx install ./qsentinel-*.whl
 
 Use `pipx install './qsentinel-*.whl[llm]'` for the optional LLM features ([LLM use](#llm-use)).
 
-**Container image.** The image is private: log in with a GitHub token that has `read:packages`.
-
-```bash
-echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-```
+**Container image** (public; no login needed). From 0.5.2 it is built for x86_64 and arm64, and Docker pulls
+the one that matches the host. Versions up to 0.5.1 are x86_64 only: on Apple silicon or other arm64 hosts,
+run them with `--platform linux/amd64`.
 
 ```bash
 docker pull ghcr.io/ch4r10t33r/qsentinel:latest
@@ -308,16 +306,14 @@ report through review to the exports.
    Each target prints a line such as `acme-api / semgrep / /src/acme-api: 4 observation(s)`, or
    `NOT SCANNED (...)` with the reason.
 
-   **With the container image instead:** the image is private, so log in first with a GitHub token
-   that has `read:packages`. The image runs as uid 10001, which must be able to write the output
+   **With the container image instead:** the image is public, so no login is needed. It runs as uid 10001, which must be able to write the output
    directory. Mount the repository read-only at the path the manifest names, and put the manifest in a
    directory of its own:
 
    ```bash
-   echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
    mkdir -p config runs/acme && cp engagement.yaml config/ && sudo chown 10001 runs/acme
    docker run --rm -v /src/acme-api:/src/acme-api:ro -v "$PWD/config:/work/config:ro" \
-     -v "$PWD/runs/acme:/work/out" ghcr.io/ch4r10t33r/qsentinel:0.2.0 run config/engagement.yaml -o out
+     -v "$PWD/runs/acme:/work/out" ghcr.io/ch4r10t33r/qsentinel:0.5.1 run config/engagement.yaml -o out
    ```
 
 3. Open `runs/acme/report.md`. It starts with `> **DRAFT** Not signed off.` The key sections:
@@ -770,12 +766,10 @@ target), and a Kubernetes cluster or jump host that can read them.
          - {collector: gcp_audit_logs, target: /logs/gcp-kms}
    ```
 
-2. **On Kubernetes**, use the chart in [deploy/helm/qsentinel](deploy/helm/qsentinel). Create the image
-   pull secret as its [values.yaml](deploy/helm/qsentinel/values.yaml) shows, then write
-   `values-acme.yaml`:
+2. **On Kubernetes**, use the chart in [deploy/helm/qsentinel](deploy/helm/qsentinel). The image is public, so no
+   pull secret is needed. Write `values-acme.yaml`:
 
    ```yaml
-   imagePullSecrets: [{name: ghcr}]
    schedule: ""                       # empty: one Job. "0 2 * * 0": a weekly CronJob
    args: ["collect", "/config/engagement.yaml", "-o", "/work/out"]
    extraVolumes:
@@ -899,10 +893,9 @@ addresses.
   mirror port, a network TAP, or cloud traffic mirroring. Use an interface that carries nothing else.
 - Images. The compose file pins `zeek/zeek` by digest; review that digest before an engagement and
   re-pin deliberately, because this container runs with host networking and `NET_ADMIN`. It also pulls
-  `busybox` from Docker Hub. The qsentinel image is private and is used under a local name:
+  `busybox` from Docker Hub. The qsentinel image is public and is used under a local name:
 
   ```bash
-  echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
   docker pull ghcr.io/ch4r10t33r/qsentinel:0.2.0 && docker tag ghcr.io/ch4r10t33r/qsentinel:0.2.0 qsentinel:0.2.0
   ```
 
@@ -1575,7 +1568,7 @@ it, creating the tag `vX.Y.Z`. Merges that leave the version alone release nothi
 that matches `__version__` by hand still releases that version.
 
 The release workflow ([release.yml](.github/workflows/release.yml)) runs the tests, and builds the wheel and sdist, the standalone executables (each one runs
-the example engagement before it is published) and the container image. It then publishes a GitHub
+the example engagement before it is published) and the container image for x86_64 and arm64, each built and checked on its own architecture. It then publishes a GitHub
 release with `SHA256SUMS` and pushes the image to `ghcr.io/ch4r10t33r/qsentinel`. Publishing to PyPI
 runs only when the repository variable `PUBLISH_PYPI` is `true` and PyPI trusted publishing is set up
 for this workflow.

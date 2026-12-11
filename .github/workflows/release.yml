@@ -121,10 +121,16 @@ jobs:
           name: exe-${{ matrix.target }}
           path: qsentinel-*.*z*
 
-  image:
+  image-build:
+    # Each architecture is built and checked on its own hardware, not under emulation.
     needs: check
     if: needs.check.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {runner: ubuntu-latest, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -138,11 +144,33 @@ jobs:
       - name: Build, check and push
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY,,}
+          tag=${{ needs.check.outputs.version }}-${{ matrix.arch }}
+          docker build -t "$image:$tag" .
+          test "$(docker run --rm --entrypoint id "$image:$tag" -u)" != "0"
+          docker run --rm "$image:$tag" --version
+          docker run --rm --entrypoint semgrep "$image:$tag" --version
+          docker push "$image:$tag"
+
+  image:
+    # One tag for both architectures: docker pulls the one that matches the host.
+    needs: [check, image-build]
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join the architectures under the version and latest
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
           version=${{ needs.check.outputs.version }}
-          docker build -t "$image:$version" -t "$image:latest" .
-          test "$(docker run --rm --entrypoint id "$image:$version" -u)" != "0"
-          docker run --rm "$image:$version" --version
-          docker push "$image:$version" && docker push "$image:latest"
+          docker buildx imagetools create -t "$image:$version" -t "$image:latest" \
+            "$image:$version-amd64" "$image:$version-arm64"
+          docker buildx imagetools inspect "$image:$version" | tee /dev/stderr | grep -q linux/arm64
 
   release:
     needs: [check, python, executables, image]
