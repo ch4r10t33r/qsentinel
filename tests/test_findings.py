@@ -362,9 +362,11 @@ def test_native_image_and_keep_rule_files_list_classes_and_are_never_findings(tm
         "Args = --initialize-at-build-time=java.security.interfaces.RSAPublicKey\n")
     (meta / "proxy-config.json").write_text('[{"interfaces":["java.security.interfaces.RSAKey"]}]')
     (root / "proguard.cfg").write_text("-keep class java.security.interfaces.RSAPublicKey { *; }\n")
+    (root / "native-image-configs" / "reachability-metadata.json").write_text(  # as Kafka's: foreign calls only
+        '{"foreign": {"downcalls": [{"returnType": "void", "parameterTypes": ["java.security.interfaces.RSAKey"]}]}}')
     found, limitations = _collect(root)
     assert found == []
-    assert any(lim.startswith("6 file(s) listing class names") for lim in limitations)
+    assert any(lim.startswith("7 file(s) listing class names") for lim in limitations)
 
 
 def test_the_same_class_names_elsewhere_are_still_read(tmp_path):

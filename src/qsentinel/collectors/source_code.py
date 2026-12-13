@@ -72,7 +72,7 @@ NATIVE_IMAGE_CONFIGS = {"reflect-config.json", "resource-config.json", "jni-conf
                         "serialization-config.json", "predefined-classes-config.json", "reachability-metadata.json"}
 _NATIVE_IMAGE_ENTRY = {"name", "type", "interfaces", "condition", "classes"}  # keys of a list entry
 _NATIVE_IMAGE_TOP = {"resources", "bundles", "reflection", "jni", "serialization", "types",
-                     "lambdaCapturingTypes", "proxies", "globs"}  # keys of a document that is an object
+                     "lambdaCapturingTypes", "proxies", "globs", "foreign"}  # keys of a document that is an object
 KEEP_RULES = re.compile(r"(?i)^(?:proguard|r8)[\w.-]*\.(?:cfg|conf)$")
 # qsentinel: describes-crypto-begin detection rules: patterns and tables of algorithm names, not their use
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
