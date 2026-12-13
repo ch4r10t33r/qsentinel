@@ -17,7 +17,16 @@ from ..agents import parse_json_list
 from ..knowledge import UNRECOGNISED, known_name, load_kb
 from ..models import FixRoute, Observation, Usage
 from . import Collector, register
-from .source_code import CERTIFICATES, CONFIG, CONFIG_NAMES, CONFIG_SUFFIX_NAMES, NotRead, iter_source_files, readable
+from .source_code import (
+    CERTIFICATES,
+    CONFIG,
+    CONFIG_NAMES,
+    CONFIG_SUFFIX_NAMES,
+    NotRead,
+    iter_source_files,
+    only_files,
+    readable,
+)
 
 MAX_CHARS = 60_000
 CONTEXT_CHARS = 8_000  # budget for definitions from other files, per analysed file
@@ -63,7 +72,7 @@ class CodeAnalystCollector(Collector):
             raise RuntimeError("code_analyst needs the LLM enabled in the manifest")
         root = Path(target)
         out, no_hint, too_big, rejected, with_context, unknown, not_read, secret = [], 0, 0, 0, 0, 0, 0, 0
-        files = list(iter_source_files(root))
+        files = list(iter_source_files(root, only=only_files(options)))
         for path in files:
             if path.suffix.lower() in CERTIFICATES or SECRET_FILES.search(path.name):
                 secret += 1  # keys, certificates and secrets files never go to the model provider
