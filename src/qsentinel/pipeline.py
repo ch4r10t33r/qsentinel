@@ -185,7 +185,9 @@ def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, tod
 def rerender(out: Path) -> str:
     """The report the last assessment would write, computed again from the engagement's inputs as they are now:
     the manifest, the observations, the verified decision log and the intel pack it used, at the same time and
-    date, with the model's answers reused from the agent cache. ``signoff`` compares it with ``report.md``."""
+    date, with the model's answers reused from the agent cache. ``signoff`` compares it with ``report.md``.
+    Readiness is computed under the current scoring version whatever run.json recorded, and the report names that
+    version, so ``signoff`` refuses a run scored under another one before re-rendering it."""
     out = Path(out)
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     if "assessed_on" not in run:

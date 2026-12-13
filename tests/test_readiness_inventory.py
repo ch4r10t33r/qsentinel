@@ -82,20 +82,20 @@ def test_two_hundred_low_risk_findings_of_one_use_move_readiness_no_more_than_on
     assert readiness(risky() + aes128(200), CNSA) == readiness(risky() + aes128(1), CNSA)
 
 
-def test_a_new_low_risk_use_moves_readiness_by_exactly_its_share_of_the_average():
-    """The effect that remains, stated in docs/CALIBRATION.md: a use not seen before, of criticality c and risk r,
-    added to uses of total criticality W and average risk R, moves readiness by c(R - r) / (W + c), before
-    rounding. It is bounded by the number of distinct uses, not by the size of the scan."""
-    base = risky()
-    score(base, manifest(), CNSA, TODAY)
-    weight = {"core": 5, "wiki": 1}
-    total = sum(weight[a.system] for a in base)
-    mean = sum(weight[a.system] * a.risk_score for a in base) / total
-    added = aes128(1)
+def test_a_new_low_risk_use_lowers_readiness_by_its_weighted_risk():
+    """Under scoring version 2, an average, a use below the average risk raised readiness: the first AES-128
+    use under CNSA took this case from 28 to 44 (issue #123). Now it can only lower it: it ranks last, so it
+    takes off its risk times the next weight while the uses above it keep theirs, and it adds to the total."""
+    base, added = risky(), aes128(1)
     score(base + added, manifest(), CNSA, TODAY)
-    c, r = weight["core"], added[0].risk_score
-    assert 0 < r < mean
-    assert readiness(risky() + aes128(1), CNSA) == round(100 - mean + c * (mean - r) / (total + c))
+    mean = sum(a.risk_score for a in base) / len(base)
+    assert 0 < added[0].risk_score < mean
+    worst_first, r = sorted((a.risk_score for a in base), reverse=True), added[0].risk_score
+    head = 100 - sum(x / 2 ** (i + 1) for i, x in enumerate(worst_first))
+    before = head * 2000 / (2000 + sum(worst_first))
+    after = (head - r / 2 ** (len(base) + 1)) * 2000 / (2000 + sum(worst_first) + r)
+    assert (readiness(risky(), CNSA), readiness(risky() + aes128(1), CNSA)) == (round(before), round(after))
+    assert readiness(risky() + aes128(1), CNSA) < readiness(risky(), CNSA)
 
 
 def test_splitting_or_merging_the_findings_of_one_use_does_not_move_readiness():
@@ -112,17 +112,17 @@ def test_a_use_is_scored_at_its_worst_finding():
     m = manifest()
     worst, mild = finding(1, "core", "RSA", Exposure.VULNERABLE), finding(2, "core", "RSA", Exposure.VULNERABLE)
     worst.risk_score, mild.risk_score = 90.0, 30.0
-    assert readiness_score([worst, mild], m, DEFAULT) == readiness_score([worst], m, DEFAULT) == 10
+    assert readiness_score([worst, mild], m, DEFAULT) == readiness_score([worst], m, DEFAULT) == 53  # (100 - 90/2) x 2000/2090
 
 
-def test_readiness_is_the_criticality_weighted_average_over_risk_bearing_findings_alone():
+def test_readiness_is_the_worst_first_sum_over_risk_bearing_findings_alone():
+    """(100 - (r1/2 + r2/4 + r3/8)) x 2000 / (2000 + r1 + r2 + r3), worst first (scoring version 3, issue #123);
+    the inventory adds nothing to either part."""
     assets = risky() + inventory(10)
     got = readiness(assets)
-    bearing = [a for a in assets if a.risk_score > 0]
-    weight = {"core": 5, "wiki": 1}
+    bearing = sorted((a.risk_score for a in assets if a.risk_score > 0), reverse=True)
     assert len(bearing) == 3
-    assert got == round(100 - sum(weight[a.system] * a.risk_score for a in bearing)
-                        / sum(weight[a.system] for a in bearing))
+    assert got == round((100 - bearing[0] / 2 - bearing[1] / 4 - bearing[2] / 8) * 2000 / (2000 + sum(bearing)))
 
 
 def test_with_findings_but_none_risk_bearing_readiness_is_100_and_with_none_at_all_it_is_not_applicable():
@@ -149,22 +149,23 @@ def test_inventory_is_counted_by_exposure_and_ruled_or_test_findings_are_not_cou
     assert inventory_counts(risky() + inventory(4) + [pq, test_code], DEFAULT) == {"post_quantum": 1, "resistant": 4}
 
 
-def test_the_example_engagement_reads_11_with_its_inventory_counted_apart(tmp_path, monkeypatch):
-    """The figure the pull request states. Offline, under scoring version 1, the same findings read 23; with the
-    live probe of example.com, whose TLS adds 12 findings with no quantum risk, they read 35. Version 2 reads 11
-    offline and 10 with the probe, which also finds real risk (the certificates' signatures and its classical key
-    exchange): the inventory it adds does not move the score."""
+def test_the_example_engagement_reads_2_with_its_inventory_counted_apart(tmp_path, monkeypatch):
+    """Offline, under scoring version 1, the same findings read 23; with the live probe of example.com, whose TLS
+    adds 12 findings with no quantum risk, they read 35. Version 2 read 11 offline and 10 with the probe, which also
+    finds real risk (the certificates' signatures and its classical key exchange): the inventory it adds does not
+    move the score. Version 3 (issue #123) reads 2 offline: its worst uses are near 100, and the average no longer
+    lifts it with its milder ones."""
     monkeypatch.chdir(ROOT)  # the example engagement names its paths relative to the repository
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError("no network")))
     out = tmp_path / "out"
     pipeline.collect(Path("examples/engagement.yaml"), out)
     pipeline.assess(out, today=TODAY)
     recorded = json.loads((out / "run.json").read_text())
-    assert recorded["readiness_score"] == 11
-    assert recorded["scoring_version"] == SCORING_VERSION == 2
+    assert recorded["readiness_score"] == 2
+    assert recorded["scoring_version"] == SCORING_VERSION == 3
     assert recorded["inventory_no_quantum_risk"] == {"post_quantum": 1, "reduced_margin": 1}
     report = (out / "report.md").read_text()
-    assert "**Readiness score: 11/100**" in report
+    assert "**Readiness score: 2/100** (100 minus half the risk of the worst" in report
     assert "2 finding(s) carrying no quantum risk under this profile (1 post-quantum, 1 reduced-margin)" in report
     tile = dashboard.render(out).split("Inventory, no quantum risk</span><b>")[1]
     assert tile.startswith("2</b>")

@@ -121,10 +121,16 @@ def asset(system_name, risk=0.0, count=1, confidence=Confidence.HIGH, **extra):
 
 
 def test_readiness_weights_findings_by_system_criticality():
-    """Exposure in a core payments system should move readiness more than the same score in a wiki."""
+    """Exposure in a core payments system should move readiness more than the same exposure in a wiki. Since
+    scoring version 3 criticality acts through each finding's risk score, not as a second weight (issue #123)."""
     m = manifest([{"name": "payments", "criticality": 5}, {"name": "wiki", "criticality": 1}])
-    assert readiness_score([asset("payments", 60), asset("wiki", 0)], m, load_profile("default")) == 50  # 100 - (5x60 + 1x0) / 6
-    assert readiness_score([asset("payments", 0), asset("wiki", 60)], m, load_profile("default")) == 90  # 100 - (5x0 + 1x60) / 6
+    core, wiki = asset("payments"), asset("wiki")
+    score([core, wiki], m, load_profile("default"), TODAY)
+    assert core.risk_score > wiki.risk_score > 0
+    assert readiness_score([core], m, load_profile("default")) < readiness_score([wiki], m, load_profile("default"))
+    # Worst first: half the payments risk, then a quarter of the wiki's, scaled by the total.
+    assert readiness_score([core, wiki], m, load_profile("default")) == round(
+        (100 - core.risk_score / 2 - wiki.risk_score / 4) * 2000 / (2000 + core.risk_score + wiki.risk_score))
 
 
 def test_traffic_raises_risk_within_bounds_and_never_past_the_exposure_cap():

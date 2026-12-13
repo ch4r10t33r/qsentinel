@@ -185,6 +185,7 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
             and any(credits(asset, loc) for loc in in_code.get((asset.system, asset.algorithm), ()))
         if dismissed(asset) or asset.kind is FindingKind.RUNTIME:  # runtime: confirmed there, not rated
             asset.hndl_exposed, asset.risk_score, asset.priority = False, 0.0, Priority.LOW
+            asset.readiness_risk = 0.0
             asset.attacker_gain = ""
             continue
         system = systems[asset.system]
@@ -207,11 +208,11 @@ def score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile, today
             urgency = 1.0  # the time left is zero
 
         w = profile.weights
-        asset.risk_score = round(min(
-            100.0,
-            100 * exposure_weight(asset.exposure, profile)
-            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency) * prevalence(asset, shares.get(asset.id), profile),
-        ), 1)
+        base = 100 * exposure_weight(asset.exposure, profile) \
+            * (w["base"] + w["criticality"] * system.criticality / 5 + w["urgency"] * urgency)
+        asset.risk_score = round(min(100.0, base * prevalence(asset, shares.get(asset.id), profile)), 1)
+        # Readiness must not move when another finding comes or goes (issue #123), so it counts no share.
+        asset.readiness_risk = round(min(100.0, base * prevalence(asset, None, profile)), 1)
         capped = asset.kind is FindingKind.EXPOSURE and not asset.publicly_broken
         asset.priority = band(asset.risk_score, capped)
         if asset.package is not None and not asset.used_in_code and \
@@ -248,12 +249,25 @@ def blocking(assets: list[CryptoAsset], threshold: Priority) -> list[CryptoAsset
 # 1: 100 minus the criticality-weighted average risk over every rated finding, inventory included.
 # 2: the same average over risk-bearing uses of cryptography, one per system, algorithm and usage (issue #86), so
 #    neither inventory nor the number of places a use is seen can move it.
-SCORING_VERSION = 2
+# 3: worst first (half the worst use's risk, a quarter of the next, and so on), scaled down by the total risk of
+#    every use, instead of an average (issue #123), and with no traffic share, so removing or lowering a risk never
+#    lowers readiness and adding one never raises it.
+SCORING_VERSION = 3
 # What each version changed, said when history compares scores across it.
 SCORING_CHANGES = {
     2: "findings with no quantum risk (resistant, post-quantum) are counted apart and no longer raise readiness, "
        "and each use of cryptography (system, algorithm, usage) counts once however many places it is seen",
+    3: "readiness is 100 minus a worst-first sum of the uses' risks (half the worst, a quarter of the next, and so "
+       "on), scaled by 2,000 / (2,000 + their total risk), instead of their average, so fixing or dismissing a "
+       "finding can no longer lower it",
 }
+# The tail: readiness is scaled by READINESS_TAIL / (READINESS_TAIL + the total risk of every use), so every use
+# counts a little and a total of 2,000 halves it. Chosen on the estates in docs/CALIBRATION.md, not calibrated.
+READINESS_TAIL = 2000
+# How readiness is computed, in one sentence, for the report and the dashboard.
+READINESS_FORMULA = ("100 minus half the risk of the worst risk-bearing use of cryptography, a quarter of the next "
+                     "worst, an eighth of the one after and so on, multiplied by 2,000 / (2,000 + the total risk of "
+                     "all of them)")
 
 
 def recorded_scoring_version(run: dict) -> int:
@@ -283,33 +297,47 @@ def inventory_counts(assets: list[CryptoAsset], profile: Profile) -> dict[str, i
     return dict(sorted(counts.items()))
 
 
+def readiness_value(risks: list[float]) -> float:
+    """Readiness before rounding, from the risks of the risk-bearing uses: 100 - (r1/2 + r2/4 + r3/8 + ...), worst
+    first, times READINESS_TAIL / (READINESS_TAIL + r1 + r2 + ...). Both factors are at least 0 and neither rises
+    when a risk is added or raised, so neither does their product (see readiness_score)."""
+    worst_first = sorted(risks, reverse=True)
+    head = 100 - sum(risk / 2 ** (rank + 1) for rank, risk in enumerate(worst_first))
+    return head * READINESS_TAIL / (READINESS_TAIL + sum(worst_first))
+
+
 def readiness_score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 
-    100 minus the average risk of the risk-bearing uses of cryptography, each weighted by its system's
-    criticality (1-5): a use in a core system moves readiness five times as much as one in a peripheral system.
+    The worst uses dominate: 100 minus half the risk of the worst risk-bearing use of cryptography, a quarter of
+    the next worst, an eighth of the one after, and so on. Every use then counts a little: that is multiplied by
+    2,000 / (2,000 + the total risk of all the uses), so fixing one medium among thirty shows, and thirty mediums
+    score well below one critical (issue #123; the estates are in docs/CALIBRATION.md).
+    Unlike an average (scoring versions 1 and 2), it is monotonic: removing, resolving or lowering the risk of any
+    finding never lowers readiness, and adding one never raises it. The worst-first sum equals a quarter of the
+    worst risk, plus an eighth of the two worst together, plus a sixteenth of the three worst together, and so on,
+    so it never falls when a risk goes or is lowered; the total never rises; both factors stay at least 0.
+    Each finding counts at ``readiness_risk``, its risk with traffic weighted by volume alone: a traffic share
+    depends on the other findings, so removing one would raise the others' risk.
     A use is a system, algorithm and usage (RSA for key exchange in payments), scored at its worst finding. So
     the number of places a use is seen (call sites, files, repositories, lockfiles) does not move readiness:
     seen once or 200 times, split into many findings or merged into one, it is one entry, and it stops counting
-    only when its last finding goes. Findings whose exposure the profile gives no weight (resistant, post-quantum,
-    reduced margin without CNSA 2.0) are inventory, counted apart (issue #86). See docs/CALIBRATION.md for what
-    can still move it.
+    only when its last finding goes. A system's criticality is already in each finding's risk score, so it is
+    not weighted again here. Findings whose exposure the profile gives no weight (resistant, post-quantum,
+    reduced margin without CNSA 2.0) are inventory, counted apart (issue #86). See docs/CALIBRATION.md.
     With findings but none risk-bearing, it is 100; with no findings at all, None (n/a): nothing was found to judge.
     Non-production findings are left out: a test fixture neither lowers nor raises readiness. So is
-    what is decided at run time (a TLS context in code): averaged in, it would move the score either way.
-    So are accepted risks: they are listed apart and are not open work. Leaving one out raises readiness as
-    fixing it would, so the report says how many accepted risks the score excludes.
+    what is decided at run time (a TLS context in code). So are accepted risks: they are listed apart and are
+    not open work. Leaving one out raises readiness as fixing it would, so the report says how many accepted
+    risks the score excludes.
     """
     counted = readiness_counted(assets)
     if not counted:
         return None
-    criticality = {s.name: s.criticality for s in manifest.systems}
     uses: dict[tuple[str, str, Usage], float] = {}
     for a in counted:
         if risk_bearing(a, profile):
             key = (a.system, a.algorithm, a.usage)
-            uses[key] = max(uses.get(key, 0.0), a.risk_score)
-    if not uses:
-        return 100
-    weights = {key: criticality[key[0]] for key in uses}
-    return round(100 - sum(weights[k] * risk for k, risk in uses.items()) / sum(weights.values()))
+            risk = a.risk_score if a.readiness_risk is None else a.readiness_risk
+            uses[key] = max(uses.get(key, 0.0), risk)
+    return round(readiness_value(list(uses.values())))

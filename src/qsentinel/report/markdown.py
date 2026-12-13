@@ -14,6 +14,9 @@ from ..engine.scoring import (
     EXPOSURE_WEIGHT,
     PREVALENCE_MAX,
     PREVALENCE_SATURATION,
+    READINESS_FORMULA,
+    READINESS_TAIL,
+    SCORING_VERSION,
     accepted,
     dismissed,
     unattributed,
@@ -677,12 +680,17 @@ def _method(profile: Profile) -> list[str]:
         f"x {1 + _most(profile)}, and at most 100; a finding that scores 0 stays 0. Priority caps apply after it, so "
         "traffic alone never makes quantum exposure critical. These weights are not yet calibrated on engagement "
         "data.\n"
-        "- Readiness score = 100 minus the average risk of the risk-bearing uses of cryptography, each weighted by "
-        "its system's criticality (1-5): sum(criticality x risk) / sum(criticality). A use is a system, algorithm "
-        "and usage, scored at its worst finding, so how many places it is seen does not move the score. Findings "
-        "with no quantum risk under this profile (resistant, post-quantum) are inventory: counted beside the score "
-        "and left out of it. With findings but none risk-bearing it is 100. It is an average, so read it with the "
-        "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed, or whose "
+        f"- Readiness score (scoring version {SCORING_VERSION}) = {READINESS_FORMULA}: (100 - (r1/2 + r2/4 + "
+        f"r3/8 + ...)) x {READINESS_TAIL:,} / ({READINESS_TAIL:,} + r1 + r2 + ...), risks worst first. The worst "
+        "uses dominate, and every use counts a little, so fixing any one shows. Fixing, dismissing or lowering any "
+        "risk never lowers it, and a new one never raises it. A system's criticality is already in each risk. "
+        "Traffic counts by volume alone: a finding's share of its system's connections depends on the others, so "
+        "it ranks findings but does not move readiness. A use is a system, algorithm and usage, scored at its "
+        "worst finding, so how many places it is seen does not move the score. Findings with no quantum risk "
+        "under this profile (resistant, post-quantum) are inventory: counted beside the score and left out of it. "
+        "With findings but none risk-bearing it is 100. An assessment scored under an earlier version is not "
+        "comparable, and is scored again this way when re-assessed. A finding a "
+        "reviewer dismissed, or whose "
         "risk a person accepted, is left out; the exposure overview and the rubric still count an accepted risk, "
         "because the algorithm is still in use.\n"
         "- Rubric: evidence-scored activities are computed from this scan; the others are rated by a named "
@@ -739,8 +747,9 @@ def render(
         *_confirmed_break(scored, risks, kb),
         "## Executive summary",
         summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
-        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
-        "coverage listed below."
+        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**"
+        + ("" if readiness is None else f" ({READINESS_FORMULA})")
+        + ", valid only for the coverage listed below."
         + (f" It excludes {excluded} accepted risk(s), listed under Accepted risks." if excluded else "")
         + _inventory_note(run.get("inventory_no_quantum_risk") or {})
         + _full_marks_caveat(readiness, sum(not c.ok for c in coverage), sum(not a.settled for a in areas)),

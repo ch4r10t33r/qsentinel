@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import history, reviewers
 from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
-from ..engine.scoring import accepted, dismissed, recorded_scoring_version
+from ..engine.scoring import READINESS_FORMULA, accepted, dismissed, recorded_scoring_version
 from ..intel import refresh
 from ..models import CryptoAsset, Priority
 from ..review import ISSUED, report_body
@@ -292,7 +292,8 @@ def render(out: Path) -> str:
         ("Readiness", "n/a" if score is None else f"{score}/100",
          "; ".join(note for note in ("may be overstated: coverage gaps" if gone else "",
                                      f"excludes {risks} accepted risk(s)" if risks else "",
-                                     full_marks_caveat(score, sum(not c.ok for c in coverage or []), len(gaps)))
+                                     full_marks_caveat(score, sum(not c.ok for c in coverage or []), len(gaps)),
+                                     READINESS_FORMULA if score is not None else "")
                    if note)),
         ("Inventory, no quantum risk", sum(no_risk.values()),
          ", ".join(f"{v} {k.replace('_', '-')}" for k, v in no_risk.items()) + "; left out of readiness"
