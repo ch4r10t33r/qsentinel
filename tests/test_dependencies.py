@@ -1,5 +1,6 @@
 """Dependencies and runtimes: what a system ships with, what it brings, and what to do about it."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -12,6 +13,8 @@ from qsentinel.collectors import lockfiles
 from qsentinel.engine.scoring import credits
 from qsentinel.knowledge import load_libraries
 from qsentinel.models import Confidence, Coverage, CryptoAsset, FixRoute, Package, Usage
+
+LIBRARIES_DIGEST = "b4423042c483ea86"  # libraries.yaml without its version lines: bump the version with it
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -661,3 +664,58 @@ def test_a_base_image_finding_in_a_real_run_is_named_as_an_image(tmp_path):
     out = dep_run(tmp_path, {"Dockerfile": "FROM eclipse-temurin:17-jre\n"})
     gains = [a["attacker_gain"] for a in assets(out) if a["package"] and a["attacker_gain"]]
     assert gains and all(g.startswith("The Java base image declared at Dockerfile:1 ships") for g in gains)
+
+
+# --- Java crypto artifacts beyond bcprov (#129) ---
+
+KAFKA_GRADLE = """dependencies {
+  implementation 'org.bouncycastle:bcpkix-jdk18on:1.86'
+  implementation 'org.bouncycastle:bctls-jdk18on:1.86.2'
+  implementation 'org.conscrypt:conscrypt-openjdk-uber:2.8.0'
+  implementation 'org.bitbucket.b_c:jose4j:0.9.6'
+}
+"""
+
+
+def test_kafkas_bouncy_castle_and_tls_providers_get_a_dependency_row(tmp_path):
+    """Since #117 the Gradle reader finds Kafka's bcpkix and bctls, but only bcprov was in libraries.yaml, so
+    the dependency table left out the jar that decides Kafka's TLS key exchange when BCJSSE is installed."""
+    found = deps(dep_run(tmp_path, {"build.gradle": KAFKA_GRADLE}))
+    assert {n: found[n]["library"] for n in found} == {
+        "org.bouncycastle:bcpkix-jdk18on": "Bouncy Castle PKIX (Java)",
+        "org.bouncycastle:bctls-jdk18on": "Bouncy Castle TLS (Java)",
+        "org.conscrypt:conscrypt-openjdk-uber": "Conscrypt",
+        "org.bitbucket.b_c:jose4j": "jose4j"}
+    assert found["org.bouncycastle:bcpkix-jdk18on"]["status"] == "supported"
+    assert found["org.conscrypt:conscrypt-openjdk-uber"]["action"].endswith("uses hybrid key exchange in TLS by default.")
+    assert found["org.bitbucket.b_c:jose4j"]["status"] == "unknown", "unresearched is unknown, never 'no support'"
+
+
+@pytest.mark.parametrize("version,expected", [
+    ("1.80", "Upgrade Bouncy Castle TLS (Java) to 1.81 or later for X25519MLKEM768"),
+    ("1.86.2", "its TLS lists the hybrid first by default only from 1.87: upgrade Bouncy Castle TLS (Java) to 1.87"),
+    ("1.87", "uses hybrid key exchange in TLS by default"),
+])
+def test_bctls_advice_follows_the_java_tls_recipe(tmp_path, version, expected):
+    """#115's Java recipe tells a client on JDK 17 or 21 to register Bouncy Castle 1.87's BCJSSE, the first that
+    lists X25519MLKEM768 first by default. 1.81 to 1.86 can negotiate the hybrid but do not prefer it, so calling
+    them done would leave a client's TLS classical."""
+    gradle = f"dependencies {{\n  implementation 'org.bouncycastle:bctls-jdk18on:{version}'\n}}\n"
+    assert expected in deps(dep_run(tmp_path, {"build.gradle": gradle}))["org.bouncycastle:bctls-jdk18on"]["action"]
+
+
+def test_every_bouncy_castle_jar_variant_is_known():
+    libraries = load_libraries()
+    for jar in ("bcpkix", "bctls", "bcutil", "bcpg"):
+        for jdk in ("jdk18on", "jdk15to18", "jdk15on"):
+            assert libraries.lookup("maven", f"org.bouncycastle:{jar}-{jdk}"), (jar, jdk)
+    for name in ("bcjmail-jdk18on", "bc-fips", "bctls-fips", "bcpkix-fips"):
+        assert libraries.lookup("maven", f"org.bouncycastle:{name}"), name
+
+
+def test_the_library_knowledge_base_version_changes_with_its_content():
+    """run.json records libraries_version: a content change without a new version would pass off different
+    dependency advice as the same. Bump both together (as KB_DIGEST does for algorithms.yaml)."""
+    text = (Path(lockfiles.__file__).parent.parent / "knowledge" / "libraries.yaml").read_text(encoding="utf-8")
+    body = "\n".join(line for line in text.splitlines() if not line.startswith(("version:", "as_of:")))
+    assert (load_libraries().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.13", LIBRARIES_DIGEST)

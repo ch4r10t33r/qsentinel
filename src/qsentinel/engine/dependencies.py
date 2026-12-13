@@ -76,6 +76,10 @@ def status(lib: Library, version: str | None) -> tuple[str, str]:
         return "upgrade", f"Upgrade {lib.name} to {pq.from_} or later for {algorithms}, then adopt them."
     if at_least_on_line(version, pq.tls_default_from):
         return "supported", f"This version offers {algorithms} and uses hybrid key exchange in TLS by default."
+    if pq.tls_default_from and lib.ecosystem != "runtime":  # a TLS library that offers the hybrid but prefers it later
+        floor = " or ".join(pq.tls_default_from)
+        return "supported", (f"This version offers {algorithms}, but its TLS lists the hybrid first by default only "
+                             f"from {floor}: upgrade {lib.name} to {floor} or later.")
     return "supported", f"This version offers {algorithms}; adopt them where it is used."
 
 
