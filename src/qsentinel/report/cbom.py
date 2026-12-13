@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import re
 import uuid
+import warnings
 from datetime import UTC, datetime
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .. import __version__
 from ..collectors import guess_location_kind
@@ -103,22 +106,64 @@ def _algorithm(a: CryptoAsset, facts: CbomFacts, ec: bool) -> dict[str, str | in
     return algorithm
 
 
-def _lineage(previous: dict | None, components: list[dict], generated: str) -> tuple[str, int, str]:
-    """(serialNumber, version, timestamp). One serial for the engagement's output folder, kept from the CBOM written
-    there before; the version goes up by one whenever the components change, so successive CBOMs can be told apart
-    and a re-assessment of unchanged evidence reproduces the last one."""
-    serial = previous.get("serialNumber") if previous else None
-    if not (isinstance(serial, str) and _SERIAL.match(serial) and isinstance(previous, dict)
-            and isinstance(previous.get("version"), int)):
-        return f"urn:uuid:{uuid.uuid4()}", 1, generated
-    if previous.get("components") == components and (stamp := previous.get("metadata", {}).get("timestamp")):
-        return serial, previous["version"], stamp
-    return serial, previous["version"] + 1, generated
+def previous_cbom(path: Path) -> dict | None:
+    """The engagement's last CBOM, which its serial number and version continue; None if there is none.
+
+    Read before an assessment writes anything: a CBOM that cannot be trusted stops the run with the old outputs intact,
+    rather than silently restarting the serial or sending the version backwards."""
+    if not path.exists():
+        return None
+    advice = "repair or remove it (removing it starts a new serial number)"
+    try:
+        bom = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read {path} ({exc}); {advice}") from exc
+    problem = (
+        "it is not a CycloneDX BOM" if not isinstance(bom, dict) or bom.get("bomFormat") != "CycloneDX" else
+        "its version is not a whole number from 1" if type(bom.get("version")) is not int or bom["version"] < 1 else
+        "its serialNumber is not a urn:uuid" if "serialNumber" in bom and not (
+            isinstance(bom["serialNumber"], str) and _SERIAL.match(bom["serialNumber"])) else
+        "its metadata is not an object" if not isinstance(bom.get("metadata", {}), dict) else
+        "its components are not a list" if not isinstance(bom.get("components", []), list) else None)
+    if problem:
+        raise ValueError(f"{path}: {problem}; {advice}")
+    return bom
+
+
+def _engagement(previous: dict) -> str | None:
+    props = previous.get("metadata", {}).get("properties", [])
+    return next((p.get("value") for p in props if isinstance(p, dict) and p.get("name") == "qsentinel:engagement"),
+                None) if isinstance(props, list) else None
+
+
+def _lineage(previous: dict | None, components: list[dict], engagement: str) -> tuple[str, int]:
+    """(serialNumber, version). One serial per engagement and output folder, kept from the CBOM written there before
+    (checked by ``previous_cbom``); the version goes up by one whenever the components change and never goes back.
+    A CBOM from another engagement or folder (a copied output folder) is not continued: its serial is never reused."""
+    if previous is None:
+        return f"urn:uuid:{uuid.uuid4()}", 1
+    version = previous["version"]
+    serial = previous.get("serialNumber")
+    if serial is None:  # written before CBOMs had serial numbers: a new serial, the count carried on
+        return f"urn:uuid:{uuid.uuid4()}", version + 1
+    if _engagement(previous) != engagement:
+        warnings.warn(f"the CBOM in this folder ({serial}) was written for another engagement or folder, perhaps "
+                      "a copy; it gets a new serial number so the two are never confused", stacklevel=3)
+        return f"urn:uuid:{uuid.uuid4()}", version + 1
+    return serial, version if previous.get("components") == components else version + 1
+
+
+def engagement_id(client_id: str, out: Path) -> str:
+    """What a CBOM's serial number belongs to: the client and the output folder, hashed so no path is disclosed."""
+    return hashlib.sha256(f"{client_id}\0{Path(out).resolve()}".encode()).hexdigest()[:16]
 
 
 def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] | None = None,
-            kb: KnowledgeBase | None = None, generated: str | None = None, previous: dict | None = None) -> dict:
-    """``generated`` is the assessment's time (run.json); ``previous`` the CBOM last written for the engagement."""
+            kb: KnowledgeBase | None = None, generated: str | None = None, previous: dict | None = None,
+            engagement: str | None = None) -> dict:
+    """``generated`` is the assessment's time (run.json), the CBOM's timestamp; ``previous`` the CBOM last written
+    for the engagement (``previous_cbom``) and ``engagement`` its ``engagement_id``, which the serial belongs to."""
+    engagement = engagement or hashlib.sha256(client_id.encode()).hexdigest()[:16]  # outside a pipeline: the client
     kb = kb or load_kb()
     files = {c.target: c.target_is_file for c in coverage or [] if c.target_is_file is not None}
     components = []
@@ -155,16 +200,17 @@ def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] 
             # TLS set up in code is confirmed by a scan or an SBOM: it has no priority and no fix to route.
             ] if a.kind is not FindingKind.RUNTIME or p["name"] not in ("qsentinel:priority", "qsentinel:fix_route")],
         })
-    serial, version, timestamp = _lineage(previous, components, generated or datetime.now(UTC).isoformat(timespec="seconds"))
+    serial, version = _lineage(previous, components, engagement)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "serialNumber": serial,
         "version": version,
         "metadata": {
-            "timestamp": timestamp,
+            "timestamp": generated or datetime.now(UTC).isoformat(timespec="seconds"),
             "tools": {"components": [{"type": "application", "name": "qsentinel", "version": __version__}]},
             "component": {"type": "application", "name": client_id},
+            "properties": [{"name": "qsentinel:engagement", "value": engagement}],
         },
         "components": components,
     }

@@ -14,10 +14,11 @@ from qsentinel import pipeline
 from qsentinel.collectors.common import ssh_cipher, suite_findings
 from qsentinel.collectors.semgrep import _algorithm as semgrep_name
 from qsentinel.engine.inventory import build_inventory
+from qsentinel.intel import proposals
 from qsentinel.knowledge import Algorithm, KnowledgeBase, load_kb
 from qsentinel.models import Exposure, Observation, Usage
 from qsentinel.report import cbom as cbom_module
-from qsentinel.report.cbom import to_cbom
+from qsentinel.report.cbom import engagement_id, previous_cbom, to_cbom
 
 KB = load_kb()
 # Post-quantum algorithms NIST assigns no security category: listed here, with the source, rather than given one.
@@ -250,19 +251,67 @@ def test_the_version_goes_up_when_the_engagements_inventory_changes_and_the_seri
     assert first["serialNumber"] == second["serialNumber"] == third["serialNumber"]
 
 
-def test_re_assessing_unchanged_evidence_reproduces_the_last_cbom():
-    """The report is reproducible from the same evidence; the CBOM is too, so a re-run does not look like a change."""
+def test_re_assessing_unchanged_evidence_keeps_the_version_and_takes_the_new_assessments_time():
+    """A re-run that saw nothing new is not a new revision of the inventory; its timestamp is still its own, the same
+    as run.json's, so the CBOM always says when the assessment behind it ran."""
     first = cbom(("RSA", Usage.SIGNATURE))
-    again = to_cbom(build_inventory([], KB), "client", kb=KB, generated="2026-12-14T09:00:00+00:00",
-                    previous=cbom(("RSA", Usage.SIGNATURE)))
-    assert again["version"] == 2  # nothing seen now differs from RSA seen before
-    same = cbom(("RSA", Usage.SIGNATURE), previous=first)
-    assert same == first
+    again = to_cbom(build_inventory([Observation(collector="tls_endpoint", system="web", target="example.com:443",
+                                                 location="example.com:443 (0)", algorithm_raw="RSA",
+                                                 usage=Usage.SIGNATURE)], KB),
+                    "client", kb=KB, generated="2026-12-14T09:00:00+00:00", previous=first)
+    assert (again["serialNumber"], again["version"]) == (first["serialNumber"], 1)
+    assert again["metadata"]["timestamp"] == "2026-12-14T09:00:00+00:00"
+    assert again["components"] == first["components"]
 
 
-def test_a_previous_cbom_that_is_not_ours_starts_a_new_lineage():
-    bom = cbom(("RSA", Usage.SIGNATURE), previous={"serialNumber": "not-a-urn", "version": 7})
-    assert bom["version"] == 1
+def test_a_cbom_from_before_serial_numbers_is_continued_with_a_new_serial_and_a_higher_version():
+    """v0.5.1 wrote version 1 and no serial: upgrading must neither stop the run nor send the version back."""
+    old = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": {}, "components": []}
+    bom = cbom(("RSA", Usage.SIGNATURE), previous=old)
+    assert bom["version"] == 2 and bom["serialNumber"].startswith("urn:uuid:")
+
+
+def test_a_cbom_copied_from_another_engagement_or_folder_never_lends_its_serial(recwarn):
+    """Two engagements must never carry one BOM serial: a copied output folder starts its own, said out loud, and the
+    version still only goes up."""
+    original = cbom(("RSA", Usage.SIGNATURE), engagement="engagement-a")
+    copy = cbom(("RSA", Usage.SIGNATURE), previous=original, engagement="engagement-b")
+    assert copy["serialNumber"] != original["serialNumber"] and copy["version"] == 2
+    assert any("another engagement or folder" in str(w.message) for w in recwarn)
+    same = cbom(("RSA", Usage.SIGNATURE), previous=original, engagement="engagement-a")
+    assert same["serialNumber"] == original["serialNumber"]
+
+
+def test_the_engagement_is_the_client_and_the_output_folder(tmp_path):
+    assert engagement_id("bank", tmp_path / "a") == engagement_id("bank", tmp_path / "a")
+    assert len({engagement_id("bank", tmp_path / "a"), engagement_id("bank", tmp_path / "b"),
+                engagement_id("insurer", tmp_path / "a")}) == 3
+
+
+@pytest.mark.parametrize("text, problem", [
+    ('{"bomFormat": "CycloneDX", "version": 3, "compon', "cannot read"),  # truncated by an interrupted write
+    ("[1]", "not a CycloneDX BOM"),
+    ('{"bomFormat": "CycloneDX", "version": 2, "metadata": []}', "metadata is not an object"),
+    ('{"bomFormat": "CycloneDX", "version": true}', "version is not a whole number"),
+    ('{"bomFormat": "CycloneDX", "version": 0}', "version is not a whole number"),
+    ('{"bomFormat": "CycloneDX", "version": 2, "serialNumber": "not-a-urn"}', "serialNumber is not a urn:uuid"),
+    ('{"bomFormat": "CycloneDX", "version": 2, "components": {}}', "components are not a list"),
+])
+def test_a_cbom_that_cannot_be_trusted_is_refused_not_silently_restarted(tmp_path, text, problem):
+    """Silently starting again would change the serial and send the version back to 1."""
+    path = tmp_path / "cbom.json"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=problem):
+        previous_cbom(path)
+
+
+def test_a_corrupt_cbom_stops_the_assessment_before_it_writes_anything(tmp_path):
+    _, _, out = run(tmp_path, [system()])
+    (out / "cbom.json").write_text("[1]")
+    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    with pytest.raises(ValueError, match="repair or remove"):
+        pipeline.assess(out, today=TODAY)
+    assert {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()} == before
 
 
 def test_a_cbom_with_every_corrected_field_validates_against_cyclonedx_1_6():
@@ -286,9 +335,84 @@ def test_successive_assessments_of_an_engagement_keep_the_serial_and_count_up_th
     first = json.loads((out / "cbom.json").read_text())
     assert first["metadata"]["timestamp"] == json.loads((out / "run.json").read_text())["generated"]
     pipeline.assess(out, today=TODAY)
-    assert json.loads((out / "cbom.json").read_text()) == first
+    again = json.loads((out / "cbom.json").read_text())
+    assert (again["serialNumber"], again["version"], again["components"]) == (
+        first["serialNumber"], first["version"], first["components"])
+    assert again["metadata"]["timestamp"] == json.loads((out / "run.json").read_text())["generated"]
     observations = out / "observations.jsonl"
     observations.write_text("\n".join(observations.read_text().splitlines()[1:]) + "\n")
     pipeline.assess(out, today=TODAY)
     changed = json.loads((out / "cbom.json").read_text())
     assert (changed["serialNumber"], changed["version"]) == (first["serialNumber"], first["version"] + 1)
+
+
+def test_an_accepted_intel_change_keeps_every_variants_facts():
+    """An intel pack's accepted change rebuilds the algorithm from its dump (proposals.apply_change, run by with_overlay
+    in every assessment with a pack). That must not turn a variant's absent fields into overrides: ML-KEM-768 would
+    lose kem and read as key agreement, AES-128-GCM its key size, and RSA its signature primitive."""
+    kb = KB
+    for name in ("ML-KEM", "AES-128", "RSA"):
+        kb = proposals.apply_change(kb, {"change_type": "algorithm_status",
+                                         "change": {"algorithm": name, "set": {"note": "reviewed"}}})
+    assert kb.lookup("ML-KEM").note == "reviewed"  # the change did apply
+    for raw, _ in (("ML-KEM-768", Usage.KEY_EXCHANGE), ("AES-128-GCM", Usage.ENCRYPTION), ("RSA", Usage.SIGNATURE)):
+        algo = kb.lookup(raw)
+        assert algo.cbom_facts(kb.variant(raw)) == KB.lookup(raw).cbom_facts(KB.variant(raw)), raw
+    observations = [Observation(collector="tls_endpoint", system="web", target="t", location="t (1)",
+                                algorithm_raw="ML-KEM-768", usage=Usage.KEY_EXCHANGE)]
+    [c] = to_cbom(build_inventory(observations, kb), "client", kb=kb, generated="2026-12-13T10:00:00+00:00")["components"]
+    assert c["cryptoProperties"]["algorithmProperties"]["primitive"] == "kem"
+
+
+def _certificate(curve):
+    """A self-signed certificate on an EC key on ``curve``."""
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(curve)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "t")])
+    now = datetime.now(UTC)
+    return (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now).not_valid_after(now + timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+
+
+def test_an_ecdsa_certificate_key_on_a_nist_curve_is_given_its_curve():
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from qsentinel.collectors.common import certificate_findings
+    [(raw, bits, _), _] = certificate_findings(_certificate(ec.SECP384R1()))
+    algorithm, _, _ = one((raw, Usage.SIGNATURE, bits))
+    assert algorithm["curve"] == "secg/secp384r1"
+    # secp256k1 is not secp256r1: its key keeps its size and no curve is claimed for it
+    [(raw, bits, _), _] = certificate_findings(_certificate(ec.SECP256K1()))
+    assert raw == "ECDSA" and "curve" not in one((raw, Usage.SIGNATURE, bits))[0]
+
+
+def test_an_ssh_ecdsa_host_key_is_given_the_curve_its_name_carries():
+    from qsentinel.collectors.common import ssh_host_key
+    raw, bits = ssh_host_key("ecdsa-sha2-nistp521")
+    assert one((raw, Usage.SIGNATURE, bits))[0]["curve"] == "secg/secp521r1"
+
+
+@pytest.mark.parametrize("raw, usage, curve", [
+    ("Ed25519", Usage.SIGNATURE, "other/Ed25519"), ("Ed448", Usage.SIGNATURE, "other/Ed448"),
+    ("X25519", Usage.KEY_EXCHANGE, "other/Curve25519"), ("X448", Usage.KEY_EXCHANGE, "other/Curve448"),
+])
+def test_the_25519_and_448_algorithms_name_their_curve(raw, usage, curve):
+    """As neuromancer.sk/std names them (std-curves, other/), the source CycloneDX 1.6 recommends."""
+    assert one((raw, usage))[0]["curve"] == curve
+
+
+def test_eddsa_alone_names_no_curve():
+    """EdDSA in a JWT may be Ed25519 or Ed448."""
+    assert "curve" not in one(("EdDSA", Usage.SIGNATURE))[0]
+
+
+def test_a_ccm_8_suite_has_aes_ccms_oid_because_the_tag_length_is_a_parameter_of_it():
+    """RFC 5084 3.1: one id-aes128-CCM for every tag length (aes-ICVlen 4 to 16), so CCM_8 is not a different OID."""
+    algorithm, oid, _ = suite("TLS_AES_128_CCM_8_SHA256", "TLSv1.3")
+    assert (algorithm["primitive"], algorithm["mode"], oid) == ("ae", "ccm", "2.16.840.1.101.3.4.1.7")

@@ -103,7 +103,10 @@ class Algorithm(BaseModel):
         found = next((v for v in self.variants if v.names[0] == variant), None)
         if found is None:
             return base
-        return base.model_copy(update=found.model_dump(exclude={"names"}, exclude_unset=True))
+        # Only what the variant says: an overlay rebuilds algorithms from model_dump(), which marks every field set,
+        # so "set" cannot tell an override from an absent value; None and an empty map never override.
+        override = {k: v for k, v in found.model_dump(exclude={"names"}).items() if v is not None and v != {}}
+        return base.model_copy(update=override)
 
     def nsa_status(self, bits: int | None) -> NSAStatus:
         if self.interim_from_bits is None:

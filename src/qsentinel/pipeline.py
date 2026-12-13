@@ -32,7 +32,7 @@ from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
-from .report.cbom import to_cbom
+from .report.cbom import engagement_id, previous_cbom, to_cbom
 from .report.markdown import render
 
 
@@ -277,6 +277,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
                 run[key] = replay[key]
     inventory = json.dumps([a.model_dump(mode="json") for a in assets], indent=2)
     # History is read before anything is written, so a bad snapshot stops the run with the old outputs intact.
+    # So is the last CBOM, which the new one's serial number and version continue.
+    last_cbom = previous_cbom(out / "cbom.json") if replay is None else None
     changes = None
     previous = history.baseline(out, run, inventory, (out / "coverage.json").read_text(encoding="utf-8"))
     run["baseline"] = previous.name if previous else None  # the history/ snapshot the change section is against
@@ -300,11 +302,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "alerts": [{"system": d.system, "package": d.package.model_dump(mode="json"), "locations": d.locations}
                    for d in alerted],
     }, indent=2), encoding="utf-8")
-    try:  # the engagement's last CBOM: its serial number is kept and its version goes up
-        previous_cbom = json.loads((out / "cbom.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        previous_cbom = None
-    cbom = to_cbom(assets, manifest.client_id, coverage, kb=kb, generated=str(run["generated"]), previous=previous_cbom)
+    cbom = to_cbom(assets, manifest.client_id, coverage, kb=kb, generated=str(run["generated"]), previous=last_cbom,
+                   engagement=engagement_id(manifest.client_id, out))
     (out / "cbom.json").write_text(json.dumps(cbom, indent=2), encoding="utf-8")
     (out / "report.md").write_text(text, encoding="utf-8")
     run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote

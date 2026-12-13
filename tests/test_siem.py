@@ -387,7 +387,7 @@ def test_sentinel_rows_become_the_same_observations(siem, ca, env):
     assert seen[("portal.example.com", "ECDSA", Usage.SIGNATURE)].count == 12
     dh = seen[("bastion.example.com:22", "DH", Usage.KEY_EXCHANGE)]
     assert (dh.key_bits, dh.count, dh.protocol) == (2048, 9, "SSH-2")
-    assert seen[("bastion.example.com:22", "ECDSA", Usage.SIGNATURE)].key_bits == 256
+    assert seen[("bastion.example.com:22", "ECDSA-P256", Usage.SIGNATURE)].key_bits == 256
 
     (request,) = siem.requests
     assert request["headers"]["Authorization"] == f"Bearer {AAD_TOKEN}"

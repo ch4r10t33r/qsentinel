@@ -46,8 +46,8 @@ algorithms:
     family: ECC
     usage: signature
     exposure: vulnerable
-    aliases: [ES256, ES384, ES512]
-    alias_bits: {ES256: 256, ES384: 384, ES512: 521}
+    aliases: [ES256, ES384, ES512, ECDSA-P256, ECDSA-P384, ECDSA-P521]
+    alias_bits: {ES256: 256, ES384: 384, ES512: 521, ECDSA-P256: 256, ECDSA-P384: 384, ECDSA-P521: 521}
     nsa: flagged
     interim_from_bits: 384
     replacement: {default: "ML-DSA (FIPS 204), or SLH-DSA (FIPS 205) where a hash-based scheme is preferred"}
@@ -57,6 +57,10 @@ algorithms:
       - {names: [ES256], curve: secg/secp256r1}
       - {names: [ES384], curve: secg/secp384r1}
       - {names: [ES512], curve: secg/secp521r1}
+      # Named by collectors that read the key's curve (certificates, SSH ecdsa-sha2-nistpNNN host keys)
+      - {names: [ECDSA-P256], curve: secg/secp256r1}
+      - {names: [ECDSA-P384], curve: secg/secp384r1}
+      - {names: [ECDSA-P521], curve: secg/secp521r1}
   - name: Ed25519
     family: ECC
     usage: signature
@@ -67,8 +71,8 @@ algorithms:
     remediation: {default: pq-signature, signature@TLS: tls-certificate}
     cbom: {primitive: signature, nist_level: 0}
     variants:  # RFC 8410
-      - {names: [Ed25519], oid: 1.3.101.112}
-      - {names: [Ed448], oid: 1.3.101.113}
+      - {names: [Ed25519], oid: 1.3.101.112, curve: other/Ed25519}  # curve names: neuromancer.sk/std (std-curves other/)
+      - {names: [Ed448], oid: 1.3.101.113, curve: other/Ed448}
   - name: ECDH
     family: ECC
     usage: key_exchange
@@ -104,8 +108,8 @@ algorithms:
     remediation: {default: pq-key-exchange}
     cbom: {primitive: key-agree, nist_level: 0}
     variants:  # RFC 8410
-      - {names: [X25519, curve25519], oid: 1.3.101.110}
-      - {names: [X448], oid: 1.3.101.111}
+      - {names: [X25519, curve25519], oid: 1.3.101.110, curve: other/Curve25519}
+      - {names: [X448], oid: 1.3.101.111, curve: other/Curve448}
   - name: DH
     family: DH
     usage: key_exchange
@@ -140,6 +144,7 @@ algorithms:
     cbom: {primitive: block-cipher, parameter_set: "128"}
     variants:  # NIST CSOR; no OID for AES without a mode
       - {names: [AES-128-GCM, AES128-GCM], primitive: ae, mode: gcm, oid: 2.16.840.1.101.3.4.1.6}
+      # One CCM OID for every tag length (RFC 5084 3.1: aes-ICVlen is a parameter, 4 to 16), CCM_8 suites included
       - {names: [AES-128-CCM, AES128-CCM], primitive: ae, mode: ccm, oid: 2.16.840.1.101.3.4.1.7}
   - name: AES
     family: AES
@@ -393,7 +398,10 @@ algorithms:
     aliases: [SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519Kyber768Draft00, mlkem768x25519, mlkem768x25519-sha256]
     nsa: post_quantum
     note: Hybrid key exchange; NSA accepts hybrid TLS key exchange as of PP-26-4956.
-    cbom: {primitive: kem, nist_level: 3}  # a hybrid is as strong against a quantum attacker as its ML-KEM-768
+    # Derived, not assigned: no standard gives a hybrid a category (NIST IR 8547 3.2.1: case by case). A hybrid is
+    # secure while either part is (draft-ietf-tls-hybrid-design-16 6, NIST SP 800-227 4.6), and X25519 gives nothing
+    # against a quantum attacker, so it has its ML-KEM's category (FIPS 203 8): ML-KEM-768 3, ML-KEM-1024 5.
+    cbom: {primitive: kem, nist_level: 3}
     variants:
       - {names: [SecP384r1MLKEM1024], nist_level: 5}
   - name: sntrup761x25519
@@ -402,7 +410,8 @@ algorithms:
     exposure: post_quantum
     nsa: post_quantum
     note: OpenSSH hybrid key exchange. Post-quantum, but not a NIST-standardised algorithm.
-    cbom: {primitive: kem, nist_level: 2}  # NTRU Prime round-3 submission, sec. 8.2: sntrup761 claims category 2
+    # Claimed by its submitters, not assigned by NIST: NTRU Prime round-3 submission (in NIST's round-3 package), 8.2
+    cbom: {primitive: kem, nist_level: 2}
   - name: ML-DSA
     family: ML-DSA
     usage: signature

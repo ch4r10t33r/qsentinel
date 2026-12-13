@@ -199,7 +199,7 @@ def test_gcp_lists_live_kms_key_versions_and_skips_destroyed_ones(gcp):
 def test_gcp_reads_certificate_chains_and_ssl_policies(gcp):
     out, _ = GCPInventoryCollector().collect("gcp:acme-prod", {})
     web = [o for o in out if o.location.startswith("certificatemanager:")]
-    assert ("ECDSA", 384) in {(o.algorithm_raw, o.key_bits) for o in web if "chain certificate 1" in o.location}
+    assert ("ECDSA-P384", 384) in {(o.algorithm_raw, o.key_bits) for o in web if "chain certificate 1" in o.location}
     assert ("RSA", Usage.SIGNATURE, 2048) in found(out, "sslcertificate:legacy-cert")
     compat = {(o.algorithm_raw, o.protocol) for o in out if o.location == "sslpolicy:compat"}
     assert {("3DES", "TLSv1.2"), ("RSA", "TLSv1.2"), ("Legacy TLS", "TLS_1_0")} <= compat

@@ -18,7 +18,7 @@ from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
 from qsentinel.report import markdown
 
 # sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.13.
-KB_DIGEST = "223fbbc725c36d15"
+KB_DIGEST = "087b8561046a6bb0"
 
 
 def repo(tmp_path, files: dict[str, str]):

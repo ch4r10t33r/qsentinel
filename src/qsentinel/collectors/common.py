@@ -108,8 +108,8 @@ def ssh_host_key(name: str) -> tuple[str, int | None] | None:
         return "Ed25519", None
     if "ed448" in name:
         return "Ed448", None
-    if m := re.search(r"ecdsa-sha2-nistp(\d+)", name):
-        return "ECDSA", int(m.group(1))
+    if m := re.search(r"ecdsa-sha2-nistp(\d+)", name):  # the curve is in the name: nistp256 is P-256
+        return _ECDSA_ON.get(f"secp{m.group(1)}r1", "ECDSA"), int(m.group(1))
     for token, algorithm in (("rsa", "RSA"), ("dss", "DSA")):
         if token in name:
             return algorithm, None  # RSA names carry the hash, not the key size
@@ -160,10 +160,17 @@ def public_key_algorithm(key: object) -> tuple[str, int | None]:
     return type(key).__name__, None
 
 
+# ECDSA on a curve the knowledge base names (see ECDSA's variants in algorithms.yaml); any other curve stays ECDSA.
+_ECDSA_ON = {"secp256r1": "ECDSA-P256", "secp384r1": "ECDSA-P384", "secp521r1": "ECDSA-P521"}
+
+
 def certificate_findings(cert: x509.Certificate) -> list[tuple[str, int | None, str]]:
     """(algorithm, key bits, what) for a certificate's own key and the issuer's signature on it."""
-    name, bits = public_key_algorithm(cert.public_key())
-    own = ("ECDSA" if name == "ECC" else name, bits)  # a certificate key signs
+    key = cert.public_key()
+    name, bits = public_key_algorithm(key)
+    if name == "ECC":  # a certificate key signs; on a NIST curve it is named, so the CBOM can give the curve
+        name = _ECDSA_ON.get(key.curve.name, "ECDSA") if isinstance(key, ec.EllipticCurvePublicKey) else "ECDSA"
+    own = (name, bits)
     sig = cert.signature_algorithm_oid._name
     lowered = sig.lower()
     issuer = "RSA" if "rsa" in lowered else "ECDSA" if "ecdsa" in lowered else "Ed25519" if "ed25519" in lowered else sig
