@@ -18,7 +18,7 @@ from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
 from qsentinel.report import markdown
 
 # sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.13.1.
-KB_DIGEST = "3b77666232873733"
+KB_DIGEST = "0deab5cbe7bdb53e"
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -1000,9 +1000,43 @@ def test_the_summary_says_traffic_is_at_risk_only_when_a_finding_puts_it_at_risk
 def test_dependency_findings_at_risk_are_counted_apart_from_the_own_code_column():
     text = _summary_for(dependency_hndl_exposed=3, dependency_evidence_exposed=8)
     assert "No finding in the systems' own code protects data" in text
-    assert "dependencies bring the same risk in 11 more finding(s) (3 for long-lived confidential data and 8 for " \
-           "records kept as evidence)" in text
+    assert ("11 more findings from dependencies (libraries, runtimes and images) are at risk where the code uses "
+            "them (3 for long-lived confidential data and 8 for records kept as evidence)") in text
     assert "dependencies" not in _summary_for()
+
+
+@pytest.mark.parametrize(("counts", "says"), [
+    ({"supplier_hndl_exposed": 1}, "1 more finding owned by suppliers is at risk too, and the supplier owns the fix "
+                                   "(1 for long-lived confidential data)"),
+    ({"supplier_hndl_exposed": 2, "supplier_evidence_exposed": 1},
+     "3 more findings owned by suppliers are at risk too, and the supplier owns the fix (2 for long-lived "
+     "confidential data and 1 for records kept as evidence)"),
+    ({"defect_hndl_exposed": 1}, "1 more finding among the defects is at risk too (1 for long-lived confidential "
+                                 "data)"),
+    ({"dependency_evidence_exposed": 1}, "1 more finding from dependencies (libraries, runtimes and images) is at "
+                                         "risk where the code uses them (1 for records kept as evidence)"),
+])
+def test_findings_at_risk_outside_the_own_code_table_are_still_counted(counts, says):
+    """The own-code figure can truthfully be none while a supplier's product or a defect leaves recorded traffic
+    exposed: the summary must not stop at "No finding in the systems' own code"."""
+    text = _summary_for(**counts)
+    assert "No finding in the systems' own code protects data" in text and says in text
+
+
+def _every_at_risk_finding_is_counted(out) -> None:
+    """Each finding at risk is in exactly one of the summary's counts, whichever table lists it: the figures the
+    summary states add up to the inventory's."""
+    import re
+    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    own_hndl = re.search(r"(\d+) of those protects? data", summary)
+    own_evidence = re.search(r"(\d+) findings? signs? records", summary)
+    stated = {"hndl": (int(own_hndl[1]) if own_hndl else 0)
+                      + sum(map(int, re.findall(r"(\d+) for long-lived confidential data", summary))),
+              "evidence": (int(own_evidence[1]) if own_evidence else 0)
+                          + sum(map(int, re.findall(r"(\d+) for records kept as evidence", summary)))}
+    found = json.loads((out / "inventory.json").read_text())
+    open_ = [a for a in found if not a["non_production"] and not (a["review"] == "accepted" and a["decided_by"])]
+    assert stated == {k: sum(a[f"{k}_exposed"] for a in open_) for k in ("hndl", "evidence")}
 
 
 def _column_counts(report: str) -> tuple[int, int]:
@@ -1025,3 +1059,29 @@ def test_the_summary_counts_are_the_at_risk_now_column(tmp_path, evidence_years)
     assert hndl == 1 and evidence == (1 if evidence_years else 0)  # the fixture exercises both columns
     assert "1 of those protects data" in summary
     assert ("1 finding signs records" in summary) is bool(evidence)
+    _every_at_risk_finding_is_counted(out)
+
+
+def test_supplier_owned_exposure_at_risk_is_in_the_summary(tmp_path):
+    """#114 review: supplier-owned RSA marked "yes" (HNDL) in Exposure owned by suppliers must be counted."""
+    assets, _, out = run(tmp_path, [system(vendor_managed=True, vendor="Acme Payments Ltd")])
+    inherited = [a for a in assets.values() if a["origin"] == "inherited" and a["hndl_exposed"]]
+    assert inherited  # the fixture has supplier-owned findings at risk
+    report = (out / "report.md").read_text()
+    summary = report.split("## Executive summary\n\n")[1].split("\n\n")[0]
+    n = len(inherited)
+    assert f"{n} more finding{'' if n == 1 else 's'} owned by suppliers {'is' if n == 1 else 'are'} at risk" in summary
+    _every_at_risk_finding_is_counted(out)
+
+
+def test_a_defect_at_risk_is_in_the_summary(tmp_path):
+    """RSA-1024 of unknown use is a defect and, scored as the worse case, at risk now: the Defects table has no
+    At risk now column, so the summary counts it on its own."""
+    _, _, out = code_run(tmp_path, {"keys.py": "rsa.generate_private_key(public_exponent=65537, key_size=1024)\n"},
+                         confidentiality_years=20)
+    weak = by_name(out)[("RSA", 1024)]
+    assert weak["kind"] == "defect" and weak["hndl_exposed"]
+    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    assert "No finding in the systems' own code protects data" in summary
+    assert "1 more finding among the defects is at risk too (1 for long-lived confidential data)" in summary
+    _every_at_risk_finding_is_counted(out)

@@ -6,7 +6,9 @@ the score, so a reader can check one against the other.
 
 from __future__ import annotations
 
-from ..models import CryptoAsset, FindingKind, Usage
+import re
+
+from ..models import CryptoAsset, FindingKind, Package, Usage
 
 CONFIDENTIALITY = {Usage.KEY_EXCHANGE, Usage.ENCRYPTION}
 
@@ -17,8 +19,8 @@ def attacker_gain(asset: CryptoAsset, confidentiality_years: int, evidence_years
     if asset.package is not None:
         # A dependency declaration is where a library is named, not code that signs, verifies or encrypts:
         # the sentence names the library and leaves the use to the code that calls it.
-        provides = f"The {asset.package.name} library declared at {where} provides {name}"
-        return _dependency_gain(asset, name, provides, confidentiality_years, evidence_years)
+        return _dependency_gain(asset, name, f"{_declared(asset.package, where)} {name}", confidentiality_years,
+                                evidence_years)
     if asset.publicly_broken:
         return f"{name} is publicly broken: an attacker can defeat it at {where} now, without a quantum computer."
     if asset.kind is FindingKind.DEFECT:
@@ -37,6 +39,23 @@ def attacker_gain(asset: CryptoAsset, confidentiality_years: int, evidence_years
     # Unknown use is scored as the worse case, confidentiality, so the sentence says the same.
     return (f"What {name} protects at {where} is not known. If it protects data, {recorded} can read it once "
             f"{name} is broken ({lifetime}); confirm its use.")
+
+
+_RUNTIMES = {"go": "Go", "node": "Node.js", "java": "Java", "dotnet": ".NET", "python": "Python", "openssl": "OpenSSL"}
+_OS_PACKAGES = {"deb", "apk", "rpm", "alpm"}  # package-URL types of operating-system packages, as an SBOM lists them
+_IMAGE_FILES = re.compile(r"(^|/)(dockerfile|containerfile)[^/]*$|\.(dockerfile|containerfile)$", re.I)
+
+
+def _declared(package: Package, where: str) -> str:
+    """What the declaration is, said as what it is: a library provides an algorithm, a runtime or base image ships
+    it. Never the declaring file as if it signed or encrypted."""
+    if package.ecosystem == "runtime":
+        runtime = _RUNTIMES.get(package.name, package.name)
+        image = _IMAGE_FILES.search(where.rsplit(":", 1)[0])
+        return f"The {runtime} {'base image' if image else 'runtime'} declared at {where} ships"
+    if package.ecosystem in _OS_PACKAGES:
+        return f"The {package.name} operating-system package declared at {where} provides"
+    return f"The {package.name} library declared at {where} provides"
 
 
 def _lifetime(asset: CryptoAsset, confidentiality_years: int) -> str:

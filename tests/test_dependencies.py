@@ -614,5 +614,38 @@ def test_the_summary_counts_dependency_findings_apart_from_the_at_risk_now_colum
     assert len(own_hndl) == len(own_evidence) == 1 and dep_hndl and dep_evidence  # every kind is present
     summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
     assert "In the systems' own code, 1 of those protects data" in summary and "1 finding signs records" in summary
-    assert (f"bring the same risk in {len(dep_hndl) + len(dep_evidence)} more finding(s) ({len(dep_hndl)} for "
-            f"long-lived confidential data and {len(dep_evidence)} for records kept as evidence)") in summary
+    assert (f"{len(dep_hndl) + len(dep_evidence)} more findings from dependencies (libraries, runtimes and images) "
+            f"are at risk where the code uses them ({len(dep_hndl)} for long-lived confidential data and "
+            f"{len(dep_evidence)} for records kept as evidence)") in summary
+
+
+
+@pytest.mark.parametrize(("ecosystem", "name", "where", "says"), [
+    ("runtime", "java", "Dockerfile:1", "The Java base image declared at Dockerfile:1 ships RSA signing."),
+    ("runtime", "java", "build/app.Dockerfile:3", "The Java base image declared at build/app.Dockerfile:3 ships"),
+    ("runtime", "go", "go.mod:3", "The Go runtime declared at go.mod:3 ships RSA signing."),
+    ("runtime", "openssl", ".tool-versions:2", "The OpenSSL runtime declared at .tool-versions:2 ships"),
+    ("maven", "org.bouncycastle:bcprov-jdk18on", "pom.xml:40",
+     "The org.bouncycastle:bcprov-jdk18on library declared at pom.xml:40 provides RSA signing."),
+    ("npm", "@noble/curves", "package-lock.json:88",
+     "The @noble/curves library declared at package-lock.json:88 provides RSA signing."),
+    ("deb", "debian/openssl", "sbom.cdx.json:12",
+     "The debian/openssl operating-system package declared at sbom.cdx.json:12 provides RSA signing."),
+])
+def test_a_runtime_image_or_package_is_named_as_what_it_is(ecosystem, name, where, says):
+    """#116 review: a runtime or base image is not a library, and none of them signs anything itself."""
+    from qsentinel.engine.impact import attacker_gain
+    a = CryptoAsset(id="x", system="s", algorithm="RSA", usage=Usage.SIGNATURE, locations=[where],
+                    package=Package(ecosystem=ecosystem, name=name, version="1"), discovery_methods=["dependencies"],
+                    confidence=Confidence.MEDIUM, evidence=[], observation_count=1)
+    gain = attacker_gain(a, 5)
+    assert gain.startswith(says)
+    assert f"signed at {where}" not in gain and f"{where} accepts" not in gain
+    assert ("library" in gain) is (ecosystem not in ("runtime", "deb"))
+
+
+def test_a_base_image_finding_in_a_real_run_is_named_as_an_image(tmp_path):
+    """End to end: a Java base image brings the JDK's RSA; the sentence must not call the Dockerfile a signer."""
+    out = dep_run(tmp_path, {"Dockerfile": "FROM eclipse-temurin:17-jre\n"})
+    gains = [a["attacker_gain"] for a in assets(out) if a["package"] and a["attacker_gain"]]
+    assert gains and all(g.startswith("The Java base image declared at Dockerfile:1 ships") for g in gains)

@@ -43,7 +43,8 @@ def draft_summary(facts: dict, llm: LLM | None, log: AgentLog, kb_version: str =
 
 
 def _at_risk_now(facts: dict) -> str:
-    """The figures the At risk now column shows, each said only when it is true, then those from dependencies."""
+    """The figures the At risk now column shows, each said only when it is true, then those of the other tables
+    (dependencies, suppliers, defects), so every finding at risk is counted once."""
     hndl, evidence = facts["hndl_exposed"], facts.get("evidence_exposed", 0)
     if hndl:
         text = (f"In the systems' own code, {hndl} of those {'protects' if hndl == 1 else 'protect'} data that must "
@@ -55,10 +56,14 @@ def _at_risk_now(facts: dict) -> str:
         text += (f"{evidence} {'finding signs' if evidence == 1 else 'findings sign'} records that must stay "
                  "verifiable as evidence beyond the planning horizon, so a forged record could pass as genuine once "
                  "the algorithm is broken. ")
-    dep_hndl, dep_evidence = facts.get("dependency_hndl_exposed", 0), facts.get("dependency_evidence_exposed", 0)
-    if dep_hndl or dep_evidence:
-        parts = [f"{dep_hndl} for long-lived confidential data"] if dep_hndl else []
-        parts += [f"{dep_evidence} for records kept as evidence"] if dep_evidence else []
-        text += (f"Libraries declared as dependencies bring the same risk in {dep_hndl + dep_evidence} more "
-                 f"finding(s) ({' and '.join(parts)}), at risk where the code uses them. ")
+    for group, where in (("dependency", "from dependencies (libraries, runtimes and images) {be} at risk where the "
+                                        "code uses them"),
+                         ("supplier", "owned by suppliers {be} at risk too, and the supplier owns the fix"),
+                         ("defect", "among the defects {be} at risk too")):
+        h, e = facts.get(f"{group}_hndl_exposed", 0), facts.get(f"{group}_evidence_exposed", 0)
+        if h or e:
+            parts = [f"{h} for long-lived confidential data"] if h else []
+            parts += [f"{e} for records kept as evidence"] if e else []
+            more = f"{h + e} more {'finding' if h + e == 1 else 'findings'}"
+            text += f"{more} {where.format(be='is' if h + e == 1 else 'are')} ({' and '.join(parts)}). "
     return text
