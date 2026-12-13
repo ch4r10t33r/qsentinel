@@ -61,8 +61,19 @@ MAX_BYTES = 1_000_000
 # Path segments and file names that mark code as not shipped to production.
 NON_PRODUCTION_DIRS = {"test", "tests", "__tests__", "spec", "examples", "example", "scripts", "fixtures",
                        "testdata", "docs", "demo", "e2e", "benchmarks", "vectors", "test-vectors",
-                       "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories"}
+                       "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories",
+                       "testing", "system-tests", "integration-tests", "integration_tests", "functional-tests",
+                       "acceptance-tests", "e2e-tests", "test-common", "test-utils", "testutils"}
 NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+# Files that list class names for a build tool rather than use them (issue #112): GraalVM native-image
+# configuration, and ProGuard or R8 keep rules. A class such as java.security.interfaces.RSAPublicKey kept
+# for reflection is not a use of RSA. These files are not scanned; the limitations say how many there were.
+NATIVE_IMAGE_CONFIGS = {"reflect-config.json", "resource-config.json", "jni-config.json", "proxy-config.json",
+                        "serialization-config.json", "predefined-classes-config.json", "reachability-metadata.json"}
+_NATIVE_IMAGE_ENTRY = {"name", "type", "interfaces", "condition", "classes"}  # keys of a list entry
+_NATIVE_IMAGE_TOP = {"resources", "bundles", "reflection", "jni", "serialization", "types",
+                     "lambdaCapturingTypes", "proxies", "globs"}  # keys of a document that is an object
+KEEP_RULES = re.compile(r"(?i)^(?:proguard|r8)[\w.-]*\.(?:cfg|conf)$")
 # qsentinel: describes-crypto-begin detection rules: patterns and tables of algorithm names, not their use
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
 # A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
@@ -396,10 +407,33 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
 # qsentinel: describes-crypto-end
 
 
-def is_non_production(relative: PurePath) -> bool:
-    """Tests, examples, scripts and fixtures, judged by path segments below the target and file name."""
-    return bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
-        bool(NON_PRODUCTION_FILE.search(relative.name))
+def is_non_production(relative: PurePath, target: Path | None = None) -> bool:
+    """Tests, examples, scripts and fixtures, judged by file name and by the folders above the file below the
+    target, and the target folder's own name: a file in a target scoped as repo/tests is test code like one in
+    a tests/ folder below the target (issue #113). Folders further up are not looked at: a checkout may sit
+    anywhere, under a folder that happens to be called test."""
+    folders = (*relative.parts[:-1], *((target.resolve().name,) if target else ()))
+    return bool(NON_PRODUCTION_DIRS & {p.lower() for p in folders}) or bool(NON_PRODUCTION_FILE.search(relative.name))
+
+
+def lists_classes(relative: PurePath, text: str) -> bool:
+    """A file that lists class names for a build tool rather than using them (see NATIVE_IMAGE_CONFIGS):
+    anything under META-INF/native-image/; a file with a native-image configuration name holding JSON of
+    that shape; or a ProGuard or R8 rules file."""
+    parts = [p.lower() for p in relative.parts[:-1]]
+    if any(a == "meta-inf" and b == "native-image" for a, b in zip(parts, parts[1:], strict=False)):
+        return True
+    if KEEP_RULES.search(relative.name):
+        return True
+    if relative.name.lower() not in NATIVE_IMAGE_CONFIGS:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    if isinstance(data, dict):
+        return bool(data.keys() & _NATIVE_IMAGE_TOP)
+    return isinstance(data, list) and all(isinstance(e, dict) and e.keys() & _NATIVE_IMAGE_ENTRY for e in data)
 
 
 # The option the pipeline sets for `--diff`: the changed files under the target, relative to it, in POSIX form.
@@ -535,7 +569,7 @@ class SourceCodeCollector(Collector):
         root = Path(target)
         exclude = frozenset(Path(p) for p in options.get("exclude", []))
         out: list[Observation] = []
-        skipped = unreadable = not_for_security = 0
+        skipped = unreadable = not_for_security = class_lists = 0
         unread: Counter[str] = Counter()
         notebooks: list[str] = []  # "file (why)" for each notebook not read
         tally = markers.Tally()
@@ -544,11 +578,14 @@ class SourceCodeCollector(Collector):
                 skipped += 1
                 continue
             relative = PurePosixPath(path.relative_to(root).as_posix())  # a location reads the same on Windows
-            non_production = is_non_production(relative)
+            non_production = is_non_production(relative, root)
             try:
                 text, places = readable(path, path.read_text(encoding="utf-8", errors="ignore"))
             except NotRead as e:
                 notebooks.append(f"{relative} ({e})")
+                continue
+            if lists_classes(relative, text):
+                class_lists += 1
                 continue
 
             def at(lineno: int, places: list[str] | None = places) -> str:
@@ -630,6 +667,10 @@ class SourceCodeCollector(Collector):
             limitations.append(f"{skipped} file(s) over {MAX_BYTES} bytes were skipped.")
         if unreadable:
             limitations.append(f"{unreadable} PEM certificate(s) or public key(s) could not be parsed.")
+        if class_lists:
+            limitations.append(f"{class_lists} file(s) listing class names for a build tool (GraalVM native-image "
+                               "configuration, ProGuard or R8 rules) were not read: a class such as RSAPublicKey "
+                               "kept there is not a use of RSA.")
         if not_for_security:
             limitations.append(f"{not_for_security} MD5 or SHA-1 call(s) declared usedforsecurity=False were not "
                                "counted as findings; the report lists each, with the reason.")

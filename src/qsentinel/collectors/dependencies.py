@@ -92,7 +92,7 @@ class DependenciesCollector(Collector):
             read[path.name] += 1
             if path.name == "package.json" and path.parent.resolve() in covered:
                 packages = [p for p in packages if p.ecosystem != "npm"]  # the lockfile has the exact versions
-            record(packages, relative.parent.as_posix(), is_non_production(relative))
+            record(packages, relative.parent.as_posix(), is_non_production(relative, root))
         limitations = [
             "Reads what lockfiles, manifests, images and SBOMs declare; nothing is resolved over the network.",
             "A library being present does not show its quantum-vulnerable algorithms are used.",

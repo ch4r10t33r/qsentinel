@@ -272,7 +272,7 @@ class SemgrepCode(Collector):
                 key_bits=bits, protocol=meta.get("protocol"), role=meta.get("role"),
                 confidence=confidence,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
-                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative), suppressed=reason,
+                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative, root), suppressed=reason,
             ))
 
         limitations = [
