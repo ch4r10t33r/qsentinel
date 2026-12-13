@@ -1521,10 +1521,11 @@ routes; migration order; findings awaiting review; coverage and blind spots; ass
 guidance; and an appendix listing every location of every finding.
 
 The readiness score is 100 minus half the risk of the worst risk-bearing use of cryptography (a system,
-algorithm and usage), a quarter of the next worst, an eighth of the one after, and so on. It is never below
-100 minus the worst risk, so a few critical uses score far lower than many low ones, and fixing, dismissing or
-lowering any finding never lowers it. Inventory with no quantum risk, test code and accepted risks are left out.
-See [docs/CALIBRATION.md](docs/CALIBRATION.md) (scoring version 3) for why it is not an average.
+algorithm and usage), a quarter of the next worst, an eighth of the one after and so on, multiplied by
+2,000 / (2,000 + the total risk of all of them). The worst uses dominate, every use counts a little, and
+fixing, dismissing or lowering any finding never lowers it. Inventory with no quantum risk, test code and
+accepted risks are left out, and traffic counts by volume, not by share. See [docs/CALIBRATION.md](docs/CALIBRATION.md)
+(scoring version 3) for why it is not an average, and how it scores typical estates.
 
 - **References.** Each finding has a reference (F1, F2, ...) used in the tables and principal risks.
   The appendix lists, for each, every file and line (or host or key) it was seen at, in line order,

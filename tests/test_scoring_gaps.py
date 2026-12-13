@@ -128,9 +128,9 @@ def test_readiness_weights_findings_by_system_criticality():
     score([core, wiki], m, load_profile("default"), TODAY)
     assert core.risk_score > wiki.risk_score > 0
     assert readiness_score([core], m, load_profile("default")) < readiness_score([wiki], m, load_profile("default"))
-    # Worst first: half the payments risk, then a quarter of the wiki's.
+    # Worst first: half the payments risk, then a quarter of the wiki's, scaled by the total.
     assert readiness_score([core, wiki], m, load_profile("default")) == round(
-        100 - core.risk_score / 2 - wiki.risk_score / 4)
+        (100 - core.risk_score / 2 - wiki.risk_score / 4) * 2000 / (2000 + core.risk_score + wiki.risk_score))
 
 
 def test_traffic_raises_risk_within_bounds_and_never_past_the_exposure_cap():

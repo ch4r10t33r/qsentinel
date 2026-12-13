@@ -281,6 +281,11 @@ class CryptoAsset(BaseModel):
     awaiting_review: bool = False
     hndl_exposed: bool = False
     risk_score: float = 0.0
+    # The risk readiness counts (engine.scoring.readiness_score): risk_score with its traffic weighted as if it
+    # carried all of its system's connections for its usage, since a share depends on the other findings and
+    # would let removing one raise another's risk. Equal to risk_score without connection counts. None until
+    # scored, when readiness falls back to risk_score.
+    readiness_risk: float | None = None
     priority: Priority = Priority.LOW
     recommendation: str = ""
     remedy: Recipe | None = None  # the knowledge base's recipe for this finding, for the stacks it was seen in

@@ -15,6 +15,8 @@ from ..engine.scoring import (
     PREVALENCE_MAX,
     PREVALENCE_SATURATION,
     READINESS_FORMULA,
+    READINESS_TAIL,
+    SCORING_VERSION,
     accepted,
     dismissed,
     unattributed,
@@ -678,12 +680,16 @@ def _method(profile: Profile) -> list[str]:
         f"x {1 + _most(profile)}, and at most 100; a finding that scores 0 stays 0. Priority caps apply after it, so "
         "traffic alone never makes quantum exposure critical. These weights are not yet calibrated on engagement "
         "data.\n"
-        f"- Readiness score = {READINESS_FORMULA}: 100 - (r1/2 + r2/4 + r3/8 + ...), risks worst first. A system's "
-        "criticality is already in each risk. A use is a system, algorithm and usage, scored at its worst finding, "
-        "so how many places it is seen does not move the score. It is never below 100 minus the worst risk, so a "
-        "few critical uses score far lower than many low ones, and fixing, dismissing or lowering any risk never "
-        "lowers it. Findings with no quantum risk under this profile (resistant, post-quantum) are inventory: "
-        "counted beside the score and left out of it. With findings but none risk-bearing it is 100. A finding a "
+        f"- Readiness score (scoring version {SCORING_VERSION}) = {READINESS_FORMULA}: (100 - (r1/2 + r2/4 + "
+        f"r3/8 + ...)) x {READINESS_TAIL:,} / ({READINESS_TAIL:,} + r1 + r2 + ...), risks worst first. The worst "
+        "uses dominate, and every use counts a little, so fixing any one shows. Fixing, dismissing or lowering any "
+        "risk never lowers it, and a new one never raises it. A system's criticality is already in each risk. "
+        "Traffic counts by volume alone: a finding's share of its system's connections depends on the others, so "
+        "it ranks findings but does not move readiness. A use is a system, algorithm and usage, scored at its "
+        "worst finding, so how many places it is seen does not move the score. Findings with no quantum risk "
+        "under this profile (resistant, post-quantum) are inventory: counted beside the score and left out of it. "
+        "With findings but none risk-bearing it is 100. An assessment scored under an earlier version is not "
+        "comparable, and is scored again this way when re-assessed. A finding a "
         "reviewer dismissed, or whose "
         "risk a person accepted, is left out; the exposure overview and the rubric still count an accepted risk, "
         "because the algorithm is still in use.\n"

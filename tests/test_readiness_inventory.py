@@ -84,15 +84,16 @@ def test_two_hundred_low_risk_findings_of_one_use_move_readiness_no_more_than_on
 
 def test_a_new_low_risk_use_lowers_readiness_by_its_weighted_risk():
     """Under scoring version 2, an average, a use below the average risk raised readiness: the first AES-128
-    use under CNSA took this case from 28 to 44 (issue #123). Worst first, it can only lower it: it ranks last,
-    so it takes off its risk times the next weight, and the uses above it keep theirs."""
+    use under CNSA took this case from 28 to 44 (issue #123). Now it can only lower it: it ranks last, so it
+    takes off its risk times the next weight while the uses above it keep theirs, and it adds to the total."""
     base, added = risky(), aes128(1)
     score(base + added, manifest(), CNSA, TODAY)
     mean = sum(a.risk_score for a in base) / len(base)
     assert 0 < added[0].risk_score < mean
-    worst_first = sorted((a.risk_score for a in base), reverse=True)
-    before = 100 - sum(r / 2 ** (i + 1) for i, r in enumerate(worst_first))
-    after = before - added[0].risk_score / 2 ** (len(base) + 1)
+    worst_first, r = sorted((a.risk_score for a in base), reverse=True), added[0].risk_score
+    head = 100 - sum(x / 2 ** (i + 1) for i, x in enumerate(worst_first))
+    before = head * 2000 / (2000 + sum(worst_first))
+    after = (head - r / 2 ** (len(base) + 1)) * 2000 / (2000 + sum(worst_first) + r)
     assert (readiness(risky(), CNSA), readiness(risky() + aes128(1), CNSA)) == (round(before), round(after))
     assert readiness(risky() + aes128(1), CNSA) < readiness(risky(), CNSA)
 
@@ -111,16 +112,17 @@ def test_a_use_is_scored_at_its_worst_finding():
     m = manifest()
     worst, mild = finding(1, "core", "RSA", Exposure.VULNERABLE), finding(2, "core", "RSA", Exposure.VULNERABLE)
     worst.risk_score, mild.risk_score = 90.0, 30.0
-    assert readiness_score([worst, mild], m, DEFAULT) == readiness_score([worst], m, DEFAULT) == 55  # 100 - 90/2
+    assert readiness_score([worst, mild], m, DEFAULT) == readiness_score([worst], m, DEFAULT) == 53  # (100 - 90/2) x 2000/2090
 
 
 def test_readiness_is_the_worst_first_sum_over_risk_bearing_findings_alone():
-    """100 - (r1/2 + r2/4 + r3/8), worst first (scoring version 3, issue #123); the inventory adds nothing."""
+    """(100 - (r1/2 + r2/4 + r3/8)) x 2000 / (2000 + r1 + r2 + r3), worst first (scoring version 3, issue #123);
+    the inventory adds nothing to either part."""
     assets = risky() + inventory(10)
     got = readiness(assets)
     bearing = sorted((a.risk_score for a in assets if a.risk_score > 0), reverse=True)
     assert len(bearing) == 3
-    assert got == round(100 - bearing[0] / 2 - bearing[1] / 4 - bearing[2] / 8)
+    assert got == round((100 - bearing[0] / 2 - bearing[1] / 4 - bearing[2] / 8) * 2000 / (2000 + sum(bearing)))
 
 
 def test_with_findings_but_none_risk_bearing_readiness_is_100_and_with_none_at_all_it_is_not_applicable():

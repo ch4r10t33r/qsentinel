@@ -146,58 +146,98 @@ Bump the version, update each affected `sources` entry, then update the pins in 
 ## Readiness score: worst first, not an average (issue #123, scoring version 3)
 
 Readiness is 100 minus half the risk of the worst risk-bearing use of cryptography, a quarter of the next worst,
-an eighth of the one after, and so on:
+an eighth of the one after and so on, multiplied by 2,000 / (2,000 + the total risk of all of them):
 
-    readiness = round(100 - (r1/2 + r2/4 + r3/8 + ...)),  r1 >= r2 >= r3 >= ...
+    readiness = round((100 - (r1/2 + r2/4 + r3/8 + ...)) x 2000 / (2000 + r1 + r2 + r3 + ...)),  r1 >= r2 >= ...
 
-Which uses count, and what a use is, are unchanged from version 2 (next section). A system's criticality is
-already part of each finding's risk score (`weights.criticality`), so it is not weighted a second time.
+The first factor, the **head**, makes the worst uses dominate. The second, the **tail**, runs over every use, so
+each one counts a little: a total risk of 2,000 halves the head (`READINESS_TAIL` in `engine/scoring.py`). 2,000
+was chosen on the estates below, not fitted to engagement data.
+
+Which uses count, and what a use is, are unchanged from version 2 (next section). Two inputs changed:
+
+- **Criticality** is already part of each finding's risk score (`weights.criticality`), so it is not weighted a
+  second time.
+- **Traffic counts by volume alone.** A finding with connection counts is weighted by its share of its system's
+  connections for its usage (Traffic weighting, below). That share depends on the other findings: removing one,
+  such as a false positive a collector stops reporting, raises the others' shares and so their risk. Readiness
+  therefore counts each finding at `readiness_risk`: its risk with its traffic counted as if it carried all of
+  those connections. It equals `risk_score` for a finding without connection counts. The share still ranks
+  findings and orders the backlog.
 
 **Why.** Versions 1 and 2 took a criticality-weighted average. An average is not monotonic: removing a use
 whose risk is below the average lowers it, and adding one raises it. On apache/kafka, removing three false
 positives scored 78, 68 and 62 (PR #120) took readiness from 23 to 19, because the uses left averaged higher.
 Fixing or dismissing a medium could lower the score, and a pile of low findings propped it up.
 
-**Properties.** These hold for any set of uses and are tested with a seeded random search
-(`tests/test_readiness_monotonic.py`):
+**Properties.** These hold for any estate (`tests/test_readiness_monotonic.py`, a seeded random search: risks
+given directly, and end to end through `score()` with connection counts):
 
 1. Removing or resolving any risk-bearing finding never lowers readiness.
 2. Adding one never raises it.
 3. Lowering a finding's risk never lowers it.
 
-They hold because the weights fall with rank. Write `S(k)` for the total risk of the `k` worst uses (of all of them, once `k` passes their number). Then
+Why they hold:
+- **Head.** Its weights fall with rank. Write `S(k)` for the total risk of the `k` worst uses (of all of them,
+  once `k` passes their number). Then
 
-    r1/2 + r2/4 + r3/8 + ... = S(1)/4 + S(2)/8 + S(3)/16 + ...
+      r1/2 + r2/4 + r3/8 + ... = S(1)/4 + S(2)/8 + S(3)/16 + ...
 
-Removing a use or lowering a risk can only lower or keep each `S(k)`, and adding a use can only raise or keep
-it, and every coefficient is positive. Rounding preserves the order.
+  Removing a use or lowering a risk can only lower or keep each `S(k)`; adding one can only raise or keep it. So
+  the head never falls on a removal or a lowered risk and never rises on an addition. It is at least 0, since
+  the weights add up to less than 1.
+- **Tail.** It moves the same way, through the total.
+- **Product and rounding.** The product of two factors that are at least 0 and move the same way moves that way
+  too. Rounding keeps the order.
+- **Traffic.** Each finding's `readiness_risk` depends only on that finding, the manifest and the profile, so no
+  other finding coming or going changes it.
 
-**It still tells few critical uses from many low ones.** The weights add up to 1, never reached, so readiness
-is never below 100 minus the worst risk, and many uses at the same risk approach that floor without passing it.
-One use at 90 gives 55 and three give 21; twenty uses at 25 give 75. The fourth use onwards moves it by at
-most 1/16 of its risk, so a wider scan cannot drag a sound estate to 0.
+**Estates.** v2 is the average, with every use at the same criticality. The real runs are re-assessed.
+
+| Estate (risk-bearing uses, risk) | v2 (average) | v3 | v3, two decimals |
+|---|---|---|---|
+| 1 critical (90) | 10 | 53 | 52.63 |
+| 1 critical (100) | 0 | 48 | 47.62 |
+| 3 highs (70) | 30 | 35 | 35.07 |
+| 6 highs (75) | 25 | 21 | 21.36 |
+| 7 highs (75) | 25 | 20 | 20.27 |
+| 30 mediums (45) | 55 | 33 | 32.84 |
+| 10 mediums (45): 20 of the 30 fixed | 55 | 45 | 44.93 |
+| 200 lows (20) | 80 | 27 | 26.67 |
+| 199 lows (20): one fixed | 80 | 27 | 26.76 |
+| 1 critical (90) + 200 lows (20) | 80 | 15 | 14.78 |
+| 1 critical (90) + 30 mediums (45) | 54 | 19 | 18.90 |
+| 3 criticals (90) | 10 | 19 | 18.72 |
+| 10 criticals (90) | 10 | 7 | 6.96 |
+| apache/kafka before PR #120: 84, 80, 80, 78, 68, 62 | 23 | 16 | 16.34 |
+| apache/kafka after PR #120: 84, 80, 80 | 19 | 25 | 24.96 |
+| agent-custody: 100 x 3, 94 x 6, 74 x 2, 44.4 | 11 | 1 | 0.53 |
+
+What the table shows:
+- Removing apache/kafka's false positives now raises readiness, from 16 to 25.
+- Thirty mediums score well below one critical, and fixing twenty of them shows 12 points of progress.
+- One low fixed among 200 moves the unrounded score by 0.09.
+- A handful of highs stays clear of 0.
+- agent-custody's three worst uses score 100, so its head is near 0. Version 2's 11 came from averaging in its
+  74s and its 44, which is the dilution this version removes.
 
 **Alternatives considered.**
 
-- A product, 100 x the product of (1 - r/100), or a capped sum: both fall to about 0 for any real repository
+- Head alone (100 - (r1/2 + r2/4 + ...)), the first draft of this version. It is monotonic, but past about six
+  uses the rest are invisible: 6 and 7 highs both scored 26, fixing 20 of 30 mediums showed no progress, and
+  30 mediums scored the same as one critical.
+- A product, 100 x the product of (1 - r/100), or a capped sum. Both fall to about 0 for any real repository
   (apache/kafka gives 1), so they no longer tell estates apart.
-- Worst systems, combined by criticality: averaging systems is non-monotonic again when a system's last use
+- Worst systems, combined by criticality. Averaging systems is non-monotonic again when a system's last use
   goes, unless clean systems count as 100, which lets the manifest's length raise the score.
 - Keeping the average beside a monotonic headline: two numbers for one question.
 
-**Real runs** (re-assessed from the same evidence; version 2 then version 3):
-
-| Run | Uses (risk) | v2 | v3 |
-|---|---|---|---|
-| apache/kafka before PR #120 | 84, 80, 80, 78, 68, 62 | 23 | 20 |
-| apache/kafka after PR #120 | 84, 80, 80 | 19 | 28 |
-| agent-custody | 100, 100, 100, 94 x 6, 74, 74, 44 | 11 | 1 |
-
-agent-custody's three worst uses score 100, so its floor is 0. Version 2's 11 came from averaging in the
-74s and the 44, which is the dilution this version removes.
-
 **Accepting a risk** still raises readiness, as fixing it would; the report and dashboard say how many accepted
 risks the score excludes.
+
+**Re-assessing an older run.** It is scored again under version 3, and the report's methodology names the
+version. `signoff` refuses a run scored under an earlier version, so an issued report is never one whose score
+was computed another way.
 
 ## Which findings count: risk-bearing uses of cryptography (issue #86, scoring version 2)
 
@@ -252,7 +292,7 @@ Two other effects to keep in mind:
 
 | Findings readiness is judged on | Readiness |
 |---|---|
-| some risk-bearing | 100 - (r1/2 + r2/4 + ...), worst first (version 3) |
+| some risk-bearing | (100 - (r1/2 + r2/4 + ...)) x 2000 / (2000 + r1 + r2 + ...), worst first (version 3) |
 | some, none risk-bearing | 100: nothing found carries quantum risk; with unscanned targets or areas not examined, the report and dashboard say it is not proof |
 | none at all | n/a (`null`): nothing was found to judge |
 
@@ -281,6 +321,10 @@ A finding with connection counts has its score multiplied by `1 + max_uplift x v
 Probes, endpoint scans and code report places, not connections. A high-confidence finding seen more than once
 only by those keeps the weighting it had before share was introduced:
 `1 + max_uplift x log10(times seen) / log10(saturation)`.
+
+The readiness score leaves `share` out (it uses `1 + max_uplift x volume`, recorded per finding as
+`readiness_risk`). A share depends on the other findings, so with it, removing one finding could lower readiness
+(issue #123).
 
 | Term | Default | Meaning |
 |---|---|---|
