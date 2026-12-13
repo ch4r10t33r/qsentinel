@@ -41,6 +41,9 @@ def seen(system, algorithm="X25519", count=1, exposure=Exposure.VULNERABLE, usag
     )
 
 
+DEFAULT = load_profile("default")
+
+
 def scored(assets, *systems, profile="default"):
     score(assets, manifest(*systems), load_profile(profile) if isinstance(profile, str) else profile, TODAY)
     return assets
@@ -92,7 +95,7 @@ def test_a_ruling_on_one_finding_never_moves_another_findings_score(ruling):
 
     (open_a, _), (a, b) = pair(False), pair(True)
     assert a.risk_score == open_a.risk_score and a.traffic_share == 0.5
-    assert readiness_score([a, b], manifest("pay")) == readiness_score([a], manifest("pay"))
+    assert readiness_score([a, b], manifest("pay"), DEFAULT) == readiness_score([a], manifest("pay"), DEFAULT)
 
 
 def test_traffic_cannot_make_a_zero_score_or_an_accepted_risk_count():
@@ -105,7 +108,7 @@ def test_traffic_cannot_make_a_zero_score_or_an_accepted_risk_count():
     assert resistant.risk_score == dismissed.risk_score == 0
     quiet_accepted = scored([seen("s", "P-256", review=Review.ACCEPTED, decided_by="A")], "s")[0]
     assert busy_accepted.risk_score == quiet_accepted.risk_score > 0  # keeps its score, gains nothing from traffic
-    assert readiness_score([busy_accepted], manifest("s")) is None
+    assert readiness_score([busy_accepted], manifest("s"), DEFAULT) is None
 
 
 def test_probe_sightings_are_not_traffic_and_keep_the_weighting_from_before_share():

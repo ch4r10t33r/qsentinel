@@ -143,6 +143,45 @@ Recalibrate when any of the following happens:
 
 Bump the version, update each affected `sources` entry, then update the pins in `tests/test_calibration.py`.
 
+## Readiness score: risk-bearing findings only (issue #86, scoring version 2)
+
+Readiness is 100 minus the criticality-weighted average risk score of the **risk-bearing** findings: those whose
+exposure the active profile gives a weight above 0 (vulnerable, classically weak, unknown, and reduced margin
+where the profile sets `cnsa_alignment`). Findings with no quantum risk (resistant, post-quantum, and reduced
+margin otherwise) are inventory. They are counted by exposure beside the score, in `run.json`
+(`inventory_no_quantum_risk`), the report and the dashboard, and left out of it.
+
+**Why.** Up to v0.5.1 (scoring version 1) the average ran over every rated finding, and inventory always
+scores 0. So every AES call site, SHA-256 lockfile or modern TLS cipher a wider scan found pulled readiness up
+with no migration done. The example engagement read 23 offline and 35 once the live probe of `example.com`
+added 12 TLS findings with no quantum risk; its risk-bearing findings alone read 10. Adding 200 AES findings
+took it to 87.
+
+**Why this definition rather than a ratio.** The issue also suggested criticality-weighted remaining risk over
+criticality-weighted baseline risk. That needs a baseline, which a first assessment does not have, and a
+choice of which assessment it is. Averaging over risk-bearing findings keeps the formula, the weights and the
+0-100 meaning every report already explains, and changes only which findings are averaged. Inventory cannot
+move it, by construction.
+
+**Edge cases.**
+
+| Findings readiness is judged on | Readiness |
+|---|---|
+| some risk-bearing | 100 minus their weighted average |
+| some, none risk-bearing | 100: nothing found carries quantum risk |
+| none at all | n/a (`null`): nothing was found to judge |
+
+As before, test code, TLS set up in code, dismissed findings and accepted risks are left out first.
+
+**Comparing assessments.** `run.json` records `scoring_version` (2); a run without one was scored under 1.
+Scores under different versions are not comparable, and history says so: the report's change section and
+`qsentinel diff` print a note (`readiness_note` in `diff --json`), and the dashboard notes each change of
+version and breaks the readiness line there. To compare an engagement's trend across the change, re-assess
+the earlier evidence with this version.
+
+`tests/test_readiness_inventory.py` checks each property, including that 200 AES and SHA-256 findings leave
+readiness unchanged.
+
 ## Traffic weighting (issue #13): not calibrated
 
 Status: **judgment, not calibrated.** No real engagement's connection counts were available. The numbers

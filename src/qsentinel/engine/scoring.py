@@ -242,20 +242,56 @@ def blocking(assets: list[CryptoAsset], threshold: Priority) -> list[CryptoAsset
             and _SEVERITY.index(a.priority) <= _SEVERITY.index(threshold)]
 
 
-def readiness_score(assets: list[CryptoAsset], manifest: Manifest) -> int | None:
+# How readiness_score is computed, recorded in run.json as ``scoring_version``. Scores computed under different
+# versions are not comparable, and history, diff and the dashboard say so. Runs recorded before this was kept
+# have none and were version 1.
+# 1: 100 minus the criticality-weighted average risk over every rated finding, inventory included.
+# 2: the same average over risk-bearing findings only (issue #86), so inventory cannot move it.
+SCORING_VERSION = 2
+
+
+def readiness_counted(assets: list[CryptoAsset]) -> list[CryptoAsset]:
+    """The findings readiness is judged on: shipped, rated, and neither dismissed nor accepted by a person."""
+    return [a for a in assets if not dismissed(a) and not accepted(a) and not a.non_production
+            and a.kind is not FindingKind.RUNTIME]
+
+
+def risk_bearing(asset: CryptoAsset, profile: Profile) -> bool:
+    """Whether the active profile gives the finding's exposure any weight: resistant and post-quantum findings,
+    and reduced-margin ones where CNSA 2.0 does not apply, are inventory, not risk."""
+    return exposure_weight(asset.exposure, profile) > 0
+
+
+def inventory_counts(assets: list[CryptoAsset], profile: Profile) -> dict[str, int]:
+    """Exposure -> how many of the findings readiness is judged on carry no quantum risk under ``profile``.
+    Reported beside readiness, which leaves them out."""
+    counts: dict[str, int] = {}
+    for a in readiness_counted(assets):
+        if not risk_bearing(a, profile):
+            counts[a.exposure.value] = counts.get(a.exposure.value, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def readiness_score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 
-    100 minus the average finding score, each weighted by its system's criticality (1-5): a finding
-    in a core system moves readiness five times as much as one in a peripheral system.
+    100 minus the average score of the risk-bearing findings, each weighted by its system's criticality (1-5):
+    a finding in a core system moves readiness five times as much as one in a peripheral system.
+    Findings whose exposure the profile gives no weight (resistant, post-quantum, reduced margin without CNSA
+    2.0) are inventory, counted apart: averaged in, every AES call site a wider scan finds would raise readiness
+    with no migration done (issue #86). With findings but none risk-bearing, it is 100; with no findings at
+    all, None (n/a): nothing was found to judge.
     Non-production findings are left out: a test fixture neither lowers nor raises readiness. So is
     what is decided at run time (a TLS context in code): averaged in, it would move the score either way.
     So are accepted risks: accepting one is a decision about it, not progress, and must neither lower nor
     raise it.
     """
-    criticality = {s.name: s.criticality for s in manifest.systems}
-    assets = [a for a in assets if not dismissed(a) and not accepted(a) and not a.non_production
-              and a.kind is not FindingKind.RUNTIME]
-    if not assets:
+    counted = readiness_counted(assets)
+    if not counted:
         return None
-    weights = [criticality[a.system] for a in assets]
-    return round(100 - sum(w * a.risk_score for w, a in zip(weights, assets, strict=True)) / sum(weights))
+    criticality = {s.name: s.criticality for s in manifest.systems}
+    bearing = [a for a in counted if risk_bearing(a, profile)]
+    if not bearing:
+        return 100
+    weights = [criticality[a.system] for a in bearing]
+    return round(100 - sum(w * a.risk_score for w, a in zip(weights, bearing, strict=True)) / sum(weights))

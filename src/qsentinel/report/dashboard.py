@@ -84,14 +84,15 @@ def _labels(runs: list[dict], snaps: list[Path]) -> list[str]:
     return [lab + s.name[16:] for lab, s in zip(labels, snaps, strict=True)]  # 20261205T162941Z-002 -> -002
 
 
-def _readiness_chart(points: list[tuple[str, int | None]], unseen: list[int]) -> str:
+def _readiness_chart(points: list[tuple[str, int | None]], unseen: list[int], versions: list[int]) -> str:
     known = [(i, v) for i, (_, v) in enumerate(points) if v is not None]
     if not known:
         return "<p class='muted'>No assessment recorded a readiness score.</p>"
     n = len(points)
-    # The line breaks at an assessment with no score rather than implying a value nobody measured.
-    path = " ".join(f"{'L' if i and points[i - 1][1] is not None else 'M'}{_x(i, n):.1f},{_y(v, 100):.1f}"
-                    for i, v in known)
+    # The line breaks at an assessment with no score rather than implying a value nobody measured, and where the
+    # scoring version changes, rather than implying a rise or fall that is only a change of method.
+    path = " ".join(f"{'L' if i and points[i - 1][1] is not None and versions[i - 1] == versions[i] else 'M'}"
+                    f"{_x(i, n):.1f},{_y(v, 100):.1f}" for i, v in known)
     # A hollow dot: some findings were not re-examined, so the score may be higher than the code deserves.
     dots = "".join(f'<circle cx="{_x(i, n):.1f}" cy="{_y(v, 100):.1f}" r="5" '
                    f'fill="{"var(--bg)" if unseen[i] else "var(--line)"}" stroke="var(--line)" stroke-width="2">'
@@ -103,6 +104,13 @@ def _readiness_chart(points: list[tuple[str, int | None]], unseen: list[int]) ->
             f'aria-label="Readiness score by assessment, latest {latest}">'
             f'{_axes(100, [p[0] for p in points])}<path d="{path}" fill="none" stroke="var(--line)" stroke-width="2"/>'
             f"{dots}</svg>")
+
+
+def _version_note(loaded: list, labels: list[str]) -> str:
+    """Where the scoring version changed between assessments: their scores are not comparable."""
+    notes = [f"{escape(labels[i - 1])} to {escape(labels[i])}: {escape(note)}"
+             for i in range(1, len(loaded)) if (note := history.incomparable_note(loaded[i - 1][0], loaded[i][0]))]
+    return "".join(f'<p class="status draft"><b>Not comparable.</b> {n}</p>' for n in notes)
 
 
 def _breakdown(c: Counter) -> str:
@@ -251,6 +259,7 @@ def render(out: Path) -> str:
     loaded = [history.load(s) for s in snaps]
     labels = _labels([run for run, _, _ in loaded], snaps)
     readiness = [run.get("readiness_score") for run, _, _ in loaded]
+    versions = [history.scoring_version(run) for run, _, _ in loaded]
     counts = [_live(assets) for _, assets, _ in loaded]
     carried = _carried(loaded)
     unseen = [Counter(a.priority for a in c) for c in carried]
@@ -270,6 +279,7 @@ def render(out: Path) -> str:
     gaps = [a["name"] for a in run.get("areas", []) if a["status"] == "not_covered"]
     latest, gone = counts[-1], unseen[-1]
     score = readiness[-1]
+    no_risk = run.get("inventory_no_quantum_risk") or {}
     risks = sum(accepted(a) and not a.non_production for a in assets)
     severe_gone = gone[Priority.CRITICAL] + gone[Priority.HIGH]
     marks = [o.suppressed for c in coverage or [] for o in c.suppressed]
@@ -279,6 +289,9 @@ def render(out: Path) -> str:
         ("Readiness", "n/a" if score is None else f"{score}/100",
          "; ".join(note for note in ("may be overstated: coverage gaps" if gone else "",
                                      f"excludes {risks} accepted risk(s)" if risks else "") if note)),
+        ("Inventory, no quantum risk", sum(no_risk.values()),
+         ", ".join(f"{v} {k.replace('_', '-')}" for k, v in no_risk.items()) + "; left out of readiness"
+         if no_risk else ""),
         ("Critical + high", latest[Priority.CRITICAL] + latest[Priority.HIGH] + severe_gone,
          f"incl. {severe_gone} {UNEXAMINED}" if severe_gone else ""),
         ("Awaiting review", run.get("pending_reviews", 0), ""),
@@ -308,7 +321,7 @@ def render(out: Path) -> str:
 changed nothing is not recorded again). Profile {escape(run['profile'])},
 knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
 <div class="tiles">{tiles}</div>
-<h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen])}
+<h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen], versions)}{_version_note(loaded, labels)}
 <h2>Findings that need work, by priority</h2>
 <p class="muted">Shipped code only; findings a reviewer dismissed, or whose risk a person accepted, are left out. Findings whose target was not
 scanned are shown apart, at their last known priority, until a scan settles them.</p>

@@ -16,7 +16,7 @@ from helpers import REPO, TODAY, FakeLLM, inventory, run, system, write_manifest
 from qsentinel import history, pipeline, review
 from qsentinel.decisions import Decision, DecisionStore, files, ruling_on
 from qsentinel.engine.scoring import accepted, readiness_score
-from qsentinel.knowledge import Break, load_kb
+from qsentinel.knowledge import Break, load_kb, load_profile
 from qsentinel.manifest import load_manifest
 from qsentinel.models import Confidence, CryptoAsset, FindingKind, FixRoute, Priority, Review, Usage
 from qsentinel.report import backlog, dashboard
@@ -81,12 +81,12 @@ def test_an_accepted_risk_counts_for_nothing_in_readiness(tmp_path):
     manifest = load_manifest(out / "manifest.yaml")
     others = [a for a in assets if a.id != rsa["id"]]
     after = json.loads((out / "run.json").read_text())["readiness_score"]
-    assert after == readiness_score(others, manifest) != before
+    assert after == readiness_score(others, manifest, load_profile(manifest.profile)) != before
 
     risk = next(a for a in assets if a.id == rsa["id"])
     for score in (0.0, 50.0, 100.0):
         risk.risk_score = score
-        assert readiness_score(assets, manifest) == after
+        assert readiness_score(assets, manifest, load_profile(manifest.profile)) == after
 
 
 def test_an_accepted_risk_is_not_a_principal_risk_nor_a_top_finding_for_the_summary(tmp_path):

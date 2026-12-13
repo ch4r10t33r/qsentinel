@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from .collectors.source_code import NOT_FOR_SECURITY, match_key
-from .engine.scoring import accepted, dismissed
+from .engine.scoring import SCORING_VERSION, accepted, dismissed
 from .models import Coverage, CryptoAsset, FindingKind
 
 HISTORY = "history"
@@ -49,6 +49,22 @@ def _comparable(run: dict) -> dict:
     # The baseline is derived from history, so leaving it out keeps a re-run of unchanged evidence identical; the
     # report's digest changes with its generation time.
     return {k: v for k, v in run.items() if k not in ("generated", "baseline", "report_sha256")}
+
+
+def scoring_version(run: dict) -> int:
+    """The readiness scoring version a run.json was computed under; runs from before it was recorded were 1."""
+    return int(run.get("scoring_version", 1))
+
+
+def incomparable_note(before: dict, after: dict) -> str:
+    """What to say when two runs' readiness scores were computed differently, so their difference means nothing;
+    empty when they were computed the same way."""
+    if scoring_version(before) == scoring_version(after):
+        return ""
+    return (f"Readiness scores are not comparable across these assessments: the earlier was computed under "
+            f"scoring version {scoring_version(before)}, the later under {scoring_version(after)} (the current "
+            f"version is {SCORING_VERSION}). Since version 2, findings with no quantum risk (resistant, "
+            "post-quantum) are counted apart and no longer raise readiness; see docs/CALIBRATION.md.")
 
 
 def runs(out: Path) -> list[Path]:
@@ -302,16 +318,27 @@ def changes(before: list[CryptoAsset], after: list[CryptoAsset],
     }
 
 
-def compare(out: Path, frm: str | None = None, to: str | None = None) -> tuple[str, str, dict[str, list[dict]]]:
-    """Changes between two recorded assessments: by default the previous and the latest."""
+def _pair(out: Path, frm: str | None, to: str | None) -> tuple[Path, Path]:
     to_dir = resolve(out, to, -1)
     from_dir = resolve(out, frm, -2) if frm or to is None else _before(out, to_dir)
     found = runs(out)
     if found.index(from_dir) >= found.index(to_dir):
         raise ValueError(f"--from {from_dir.name} must be an earlier assessment than --to {to_dir.name}")
+    return from_dir, to_dir
+
+
+def compare(out: Path, frm: str | None = None, to: str | None = None) -> tuple[str, str, dict[str, list[dict]]]:
+    """Changes between two recorded assessments: by default the previous and the latest."""
+    from_dir, to_dir = _pair(out, frm, to)
     _, after, coverage = load(to_dir)
     _, before, before_coverage = load(from_dir)
     return from_dir.name, to_dir.name, changes(before, after, coverage, before_coverage)
+
+
+def readiness_note(out: Path, frm: str | None = None, to: str | None = None) -> str:
+    """``incomparable_note`` for the two assessments ``compare`` would compare."""
+    from_dir, to_dir = _pair(out, frm, to)
+    return incomparable_note(_read(from_dir, "run.json"), _read(to_dir, "run.json"))
 
 
 def _before(out: Path, snapshot_dir: Path) -> Path:
