@@ -600,3 +600,37 @@ def test_dotnet_keys_made_with_platform_defaults_or_cng_classes_are_found(tmp_pa
         ("B.cs:8", "DSA", "signature", None), ("B.cs:9", "ECDH", "key_exchange", None),
         ("B.cs:10", "RSA", "unknown", None), ("B.cs:11", "ECDH", "key_exchange", 384),
     }
+
+
+JAVA_TLS = ("import javax.net.ssl.SSLContext;\nclass Tls {\n  SSLContext m() throws Exception {\n"
+            '    return SSLContext.getInstance("TLSv1.3");\n  }\n}\n')
+
+
+@needs_semgrep
+@pytest.mark.parametrize(("name", "text", "stack"), [
+    ("Tls.java", JAVA_TLS, "java"),
+    ("srv.py", "import ssl\nctx = ssl.SSLContext(ssl.PROTOCOL_TLS)\n", "python"),
+])
+def test_tls_set_up_in_code_is_told_to_check_the_tls_stack_that_runs_it(tmp_path, name, text, stack):
+    """#115: a JVM application's TLS key exchange is decided by the JDK's JSSE provider, so a Java SSLContext is
+    told which JDK offers the hybrid group, which overrides to remove and the Bouncy Castle JSSE option, and is
+    never told to check its OpenSSL version. Python's ssl does use OpenSSL and keeps that advice."""
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / name).write_text(text)
+    assets, _, out = run(tmp_path, [system(targets=[
+        {"collector": "semgrep", "target": str(code), "options": {"semgrep": BINARY}}])], scope_paths=(code,))
+    ctx = assets[(CTX, "key_exchange")]
+    report = (out / "report.md").read_text()
+    row = next(line for line in report.split("## TLS set up in code")[1].splitlines() if ctx["id"][:12] in line)
+    recipe = report.split("Move key exchange to hybrid ML-KEM")[1].split("\n### ")[0]
+    if stack == "java":
+        for says in ("JDK's TLS provider (JSSE)", "JDK 27", "Oracle JDK 25.0.5", "jdk.tls.namedGroups",
+                     "SSLParameters.setNamedGroups", "BCJSSE"):
+            assert says in ctx["recommendation"] and says in row
+        assert "OpenSSL" not in ctx["recommendation"] and "OpenSSL" not in row
+        assert recipe.startswith(" (Java)") and "Bouncy Castle 1.87" in recipe and "- Python:" not in recipe
+    else:
+        assert "OpenSSL 3.5 and later offer X25519MLKEM768 first" in ctx["recommendation"]
+        assert "JSSE" not in ctx["recommendation"] and "JSSE" not in row
+        assert recipe.startswith(" (Python)") and "- Java:" not in recipe

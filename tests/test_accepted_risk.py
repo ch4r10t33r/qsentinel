@@ -356,7 +356,8 @@ def test_the_fallback_summary_names_accepted_risks_and_leaves_them_out_of_every_
     before, after = summary(base), summary(out)
     assert "1 of them are risks a named person accepted" in after and "accepted" not in before
     assert "3 use public-key" in before and "2 use public-key" in after  # RSA is vulnerable
-    assert "1 of those protect data" in before and "0 of those protect data" in after  # and HNDL-exposed
+    assert "1 of those protects data" in before  # and HNDL-exposed
+    assert "No finding in the systems' own code protects data" in after and "already at risk" not in after
     assert "and 3 high" in before and "and 2 high" in after
 
 

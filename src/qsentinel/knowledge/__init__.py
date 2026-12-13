@@ -84,7 +84,8 @@ class Algorithm(BaseModel):
     exposure: Exposure
     aliases: list[str] = []
     alias_bits: dict[str, int] = {}  # key size implied by a name, e.g. ffdhe3072 -> 3072
-    replacement: dict[str, str] = {}  # keyed by usage or TLS role, with an optional "default"
+    # Keyed by usage or TLS role, with an optional "default"; stack:key (java:client) for one stack's advice.
+    replacement: dict[str, str] = {}
     # Recipe ids, keyed like replacement, and also by usage@protocol (signature@TLS) where the protocol changes the fix.
     remediation: dict[str, str] = {}
     note: str = ""

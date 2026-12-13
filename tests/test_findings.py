@@ -17,8 +17,8 @@ from qsentinel.knowledge import Algorithm, Break, KnowledgeBase, load_kb
 from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
 from qsentinel.report import markdown
 
-# sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.13.
-KB_DIGEST = "087b8561046a6bb0"
+# sha256 (first 16 hex digits) of algorithms.yaml without its version and as_of lines, at KB 2026.12.13.1.
+KB_DIGEST = "3b77666232873733"
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -938,7 +938,7 @@ def test_the_knowledge_base_version_changes_with_its_content():
     without a new version would pass off different ratings as the same. Bump both together."""
     text = (Path(knowledge.__file__).parent / "algorithms.yaml").read_text()
     body = "\n".join(line for line in text.splitlines() if not line.startswith(("version:", "as_of:")))
-    assert (load_kb().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.13", KB_DIGEST)
+    assert (load_kb().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.13.1", KB_DIGEST)
 
 
 def test_triage_never_reclassifies_an_algorithm_the_knowledge_base_knows(tmp_path):
@@ -971,3 +971,57 @@ def test_a_model_answering_for_tls_in_code_changes_nothing(tmp_path):
                     scope_paths=[root], llm=FakeLLM(answer_x25519mlkem768))
     server = tls_items(out)["server"]
     assert (server["algorithm"], server["exposure"], server["review"]) == ("TLS key exchange", "unknown", "none")
+
+
+# --- The executive summary's at-risk figures (#114) ---
+
+def _summary_for(**counts):
+    from qsentinel.agents.narrative import draft_summary
+    facts = {"assets": 9, "systems": 1, "vulnerable": 8, "by_priority": {}, "needs_review": 0, "coverage_gaps": 0,
+             "hndl_exposed": 0, "evidence_exposed": 0, **counts}
+    return draft_summary(facts, None, AgentLog(Path("never-written.jsonl")))[0]  # no model: nothing is logged
+
+
+@pytest.mark.parametrize(("hndl", "evidence", "says", "never"), [
+    (0, 0, ["No finding in the systems' own code protects data"], ["already at risk", "sign records", "signs records"]),
+    (1, 0, ["1 of those protects data", "already at risk"], ["No finding", "sign records", "signs records"]),
+    (3, 0, ["3 of those protect data", "already at risk"], ["No finding", "sign records", "signs records"]),
+    (0, 1, ["No finding in the systems' own code protects data", "1 finding signs records"], ["already at risk"]),
+    (0, 4, ["No finding in the systems' own code protects data", "4 findings sign records"], ["already at risk"]),
+    (2, 4, ["2 of those protect data", "already at risk", "4 findings sign records"], ["No finding"]),
+])
+def test_the_summary_says_traffic_is_at_risk_only_when_a_finding_puts_it_at_risk(hndl, evidence, says, never):
+    """Saying "traffic recorded today is already at risk" beside a count of 0 tells a board the opposite of the
+    findings; signed records kept as evidence are a risk of their own and get their own count."""
+    text = _summary_for(hndl_exposed=hndl, evidence_exposed=evidence)
+    assert all(s in text for s in says) and not any(n in text for n in never)
+
+
+def test_dependency_findings_at_risk_are_counted_apart_from_the_own_code_column():
+    text = _summary_for(dependency_hndl_exposed=3, dependency_evidence_exposed=8)
+    assert "No finding in the systems' own code protects data" in text
+    assert "dependencies bring the same risk in 11 more finding(s) (3 for long-lived confidential data and 8 for " \
+           "records kept as evidence)" in text
+    assert "dependencies" not in _summary_for()
+
+
+def _column_counts(report: str) -> tuple[int, int]:
+    table = report.split("## Quantum exposure")[1].split("\n## ")[0]
+    rows = [line.split(" | ") for line in table.splitlines() if line.startswith("| F")]
+    header = next(line for line in table.splitlines() if line.startswith("| Ref")).split(" | ")
+    col = [r[header.index("At risk now")] for r in rows]
+    return col.count("HNDL"), col.count("evidence")
+
+
+@pytest.mark.parametrize("evidence_years", [0, 10])
+def test_the_summary_counts_are_the_at_risk_now_column(tmp_path, evidence_years):
+    """The reader checks the summary against the table: both figures must be the column's, whatever they are."""
+    files = {"r.py": "k = Ed25519PrivateKey.generate()\n",
+             "kx.py": "from cryptography.hazmat.primitives.asymmetric import x25519\nx25519.X25519PrivateKey.generate()\n"}
+    _, _, out = code_run(tmp_path, files, evidence_years=evidence_years, confidentiality_years=20)
+    report = (out / "report.md").read_text()
+    hndl, evidence = _column_counts(report)
+    summary = report.split("## Executive summary\n\n")[1].split("\n\n")[0]
+    assert hndl == 1 and evidence == (1 if evidence_years else 0)  # the fixture exercises both columns
+    assert "1 of those protects data" in summary
+    assert ("1 finding signs records" in summary) is bool(evidence)

@@ -558,3 +558,61 @@ def test_a_malformed_file_is_reported_and_does_not_hide_the_others(tmp_path):
     out = dep_run(tmp_path, {"package-lock.json": "{not json", "requirements.txt": "pyjwt==2.10.0\n"})
     assert "pyjwt" in deps(out)
     assert "Could not read: package-lock.json" in (out / "report.md").read_text()
+
+
+def test_a_dependency_finding_names_the_library_not_the_lockfile_as_signer(tmp_path):
+    """#116: requirements.txt:1 declares the cryptography package; it signs nothing. The risk sentence the
+    principal risks, SARIF and inventory.json carry must say the library provides the algorithm, so a reader
+    does not go looking for signing code in a lockfile."""
+    code = "from cryptography.hazmat.primitives.asymmetric import ed25519\nk = ed25519.Ed25519PrivateKey.generate()\n"
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n", "sign.py": code},
+                  collectors=("dependencies", "source_code"), evidence_years=10)
+    ed = next(a for a in assets(out) if a["package"] and a["algorithm"] == "Ed25519")
+    gain = ed["attacker_gain"]
+    assert ed["evidence_exposed"] and ed["priority"] == "high"
+    assert gain.startswith("The cryptography library declared at requirements.txt:1 provides Ed25519 signing.")
+    assert "signed at requirements.txt" not in gain and "requirements.txt:1 accepts" not in gain
+    assert "10 years" in gain  # still says why it is urgent
+    report = (out / "report.md").read_text()
+    risks = report.split("## Principal risks")[1].split("\n## ")[0]
+    assert "The cryptography library declared at requirements.txt:1 provides Ed25519 signing" in risks
+    # The code that does sign is still described where it signs.
+    own = next(a for a in assets(out) if not a["package"] and a["algorithm"] == "Ed25519")
+    assert "signed at sign.py:2" in own["attacker_gain"]
+
+
+@pytest.mark.parametrize(("usage", "says"), [
+    (Usage.KEY_EXCHANGE, "provides X25519 for key exchange. Wherever the code uses it"),
+    (Usage.SIGNATURE, "provides X25519 signing. Once X25519 can be forged, an attacker can produce signatures "
+                      "that code relying on it accepts"),
+    (Usage.UNKNOWN, "provides X25519; what the code uses it to protect is not known"),
+])
+def test_every_kind_of_dependency_finding_names_the_library(usage, says):
+    """No branch of the sentence may put a lockfile line where code belongs."""
+    from qsentinel.engine.impact import attacker_gain
+    a = CryptoAsset(id="x", system="s", algorithm="X25519", usage=usage, locations=["uv.lock:9"],
+                    package=Package(ecosystem="pypi", name="cryptography", version="46.0.0"),
+                    discovery_methods=["dependencies"], confidence=Confidence.MEDIUM,
+                    evidence=[], observation_count=1)
+    gain = attacker_gain(a, 5)
+    assert gain.startswith(f"The cryptography library declared at uv.lock:9 {says}")
+    assert "at uv.lock:9 once" not in gain and "uv.lock:9 accepts" not in gain
+
+
+def test_the_summary_counts_dependency_findings_apart_from_the_at_risk_now_column(tmp_path):
+    """#114: the dependencies table has no At risk now column, so a dependency finding counted in the summary's
+    own-code figure would make the summary disagree with the table the reader checks it against."""
+    kx = "from cryptography.hazmat.primitives.asymmetric import x25519\nx25519.X25519PrivateKey.generate()\n"
+    sign = "from cryptography.hazmat.primitives.asymmetric import ed25519\ned25519.Ed25519PrivateKey.generate()\n"
+    out = dep_run(tmp_path, {"requirements.txt": "cryptography==46.0.0\n", "kx.py": kx, "sign.py": sign},
+                  collectors=("dependencies", "source_code"), confidentiality_years=20, evidence_years=10)
+    found = assets(out)
+    own_hndl = [a for a in found if a["hndl_exposed"] and not a["package"]]
+    own_evidence = [a for a in found if a["evidence_exposed"] and not a["package"]]
+    dep_hndl = [a for a in found if a["hndl_exposed"] and a["package"]]
+    dep_evidence = [a for a in found if a["evidence_exposed"] and a["package"]]
+    assert len(own_hndl) == len(own_evidence) == 1 and dep_hndl and dep_evidence  # every kind is present
+    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    assert "In the systems' own code, 1 of those protects data" in summary and "1 finding signs records" in summary
+    assert (f"bring the same risk in {len(dep_hndl) + len(dep_evidence)} more finding(s) ({len(dep_hndl)} for "
+            f"long-lived confidential data and {len(dep_evidence)} for records kept as evidence)") in summary

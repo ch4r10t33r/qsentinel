@@ -32,12 +32,33 @@ def draft_summary(facts: dict, llm: LLM | None, log: AgentLog, kb_version: str =
         f"{facts['assets']} cryptographic assets were identified across {facts['systems']} system(s). "
         + (f"{accepted} of them are risks a named person accepted; they are listed in the report and left out of "
            "the figures that follow and of the readiness score. " if accepted else "")
-        + f"{facts['vulnerable']} use public-key algorithms that a quantum computer would break, and "
-        f"{facts['hndl_exposed']} of those protect data that must stay confidential beyond the planning "
-        f"horizon, so traffic recorded today is already at risk. "
-        f"{p.get('critical', 0)} finding(s) are critical priority and {p.get('high', 0)} high. "
+        + f"{facts['vulnerable']} use public-key algorithms that a quantum computer would break. "
+        + _at_risk_now(facts)
+        + f"{p.get('critical', 0)} finding(s) are critical priority and {p.get('high', 0)} high. "
         f"{facts['needs_review']} finding(s) need manual review and {facts['coverage_gaps']} target(s) "
         f"could not be scanned; see coverage before relying on the readiness score."
         + (f" {n} TLS setup(s) found in code are listed to confirm at run time; they are not scored."
            if (n := facts.get("tls_set_up_in_code_to_confirm")) else "")
     ), False
+
+
+def _at_risk_now(facts: dict) -> str:
+    """The figures the At risk now column shows, each said only when it is true, then those from dependencies."""
+    hndl, evidence = facts["hndl_exposed"], facts.get("evidence_exposed", 0)
+    if hndl:
+        text = (f"In the systems' own code, {hndl} of those {'protects' if hndl == 1 else 'protect'} data that must "
+                "stay confidential beyond the planning horizon, so traffic recorded today is already at risk. ")
+    else:
+        text = ("No finding in the systems' own code protects data that must stay confidential beyond the planning "
+                "horizon. ")
+    if evidence:
+        text += (f"{evidence} {'finding signs' if evidence == 1 else 'findings sign'} records that must stay "
+                 "verifiable as evidence beyond the planning horizon, so a forged record could pass as genuine once "
+                 "the algorithm is broken. ")
+    dep_hndl, dep_evidence = facts.get("dependency_hndl_exposed", 0), facts.get("dependency_evidence_exposed", 0)
+    if dep_hndl or dep_evidence:
+        parts = [f"{dep_hndl} for long-lived confidential data"] if dep_hndl else []
+        parts += [f"{dep_evidence} for records kept as evidence"] if dep_evidence else []
+        text += (f"Libraries declared as dependencies bring the same risk in {dep_hndl + dep_evidence} more "
+                 f"finding(s) ({' and '.join(parts)}), at risk where the code uses them. ")
+    return text

@@ -35,7 +35,7 @@ from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profil
 from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
 from .report.cbom import engagement_id, previous_cbom, to_cbom
-from .report.markdown import render
+from .report.markdown import in_own_exposure, render
 
 
 def make_llm(manifest: Manifest) -> LLM | None:
@@ -256,8 +256,12 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in open_),
         "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in open_),
         "publicly_broken": sum(a.publicly_broken for a in open_),
-        "hndl_exposed": sum(a.hndl_exposed for a in open_),
-        "evidence_exposed": sum(a.evidence_exposed for a in open_),
+        # The two counts the At risk now column shows (HNDL, evidence), then the same for findings that come
+        # from dependencies, which the dependencies table lists without that column.
+        "hndl_exposed": sum(a.hndl_exposed for a in open_ if in_own_exposure(a)),
+        "evidence_exposed": sum(a.evidence_exposed for a in open_ if in_own_exposure(a)),
+        "dependency_hndl_exposed": sum(a.hndl_exposed for a in open_ if a.package is not None),
+        "dependency_evidence_exposed": sum(a.evidence_exposed for a in open_ if a.package is not None),
         "crypto_dependencies": {s: sum(d.status == s for d in dependencies if not d.non_production)
                                 for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
         "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)

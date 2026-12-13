@@ -37,8 +37,7 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
         asset.nsa_status, asset.kind, asset.publicly_broken = NSAStatus.UNKNOWN, FindingKind.EXPOSURE, False
         return
     asset.algorithm, asset.family, asset.exposure = algo.name, algo.family, algo.exposure
-    asset.recommendation = (algo.replacement.get(asset.role or "") or algo.replacement.get(asset.usage.value)
-                            or algo.replacement.get("default", ""))
+    asset.recommendation = recommendation(asset, algo)
     asset.remedy = remedy(asset, kb.recipe(algo, asset.usage.value, asset.role, asset.protocol,
                                            certificate=asset.fix_route is FixRoute.CERTIFICATE_REISSUE))
     asset.nsa_status = algo.nsa_status(asset.key_bits)
@@ -85,6 +84,15 @@ def stacks(asset: CryptoAsset) -> list[str]:
         if stack := _FILE_STACK.get(path.name.lower()) or _SUFFIX_STACK.get(path.suffix.lower()):
             seen.add(stack)
     return [s for s in STACKS if s in seen]
+
+
+def recommendation(asset: CryptoAsset, algo: Algorithm) -> str:
+    """The knowledge base's advice for the finding's role or usage. Advice written for one stack (keyed
+    stack:role, such as java:client) comes first when the finding's evidence points to that stack alone."""
+    keys = [k for k in (asset.role or "", asset.usage.value, "default") if k]
+    found = stacks(asset)
+    stacked = [f"{found[0]}:{k}" for k in keys] if len(found) == 1 else []
+    return next((algo.replacement[k] for k in [*stacked, *keys] if algo.replacement.get(k)), "")
 
 
 def remedy(asset: CryptoAsset, recipe: Recipe | None) -> Recipe | None:

@@ -12,7 +12,7 @@
 # remediation        recipe ids (see recipes at the end), keyed like replacement and also by usage@protocol
 # broken             a public, practical break: {date, source, note, max_bits}. Switches the report
 #                    to containment first. Add one only on a published, verified result.
-version: "2026.12.13"
+version: "2026.12.13.1"
 as_of: "2026-12-13"
 nsa_basis: "NSA advisory PP-26-4956 (2 December 2026) and CNSA 2.0"
 
@@ -354,6 +354,29 @@ algorithms:
         The key exchange is decided by the TLS library linked at run time, not by this code. If it serves
         TLS, scan it with tls_endpoint; if it connects out, confirm the library version with an SBOM
         (OpenSSL 3.5 and later offer X25519MLKEM768 first).
+      # Java, Kotlin and Scala: the JDK's JSSE provider negotiates, not OpenSSL, unless another provider
+      # (Conscrypt, wolfJSSE, BCJSSE) is installed. Sources: https://openjdk.org/jeps/527,
+      # https://www.oracle.com/java/technologies/javase/25all-relnotes.html (25.0.5),
+      # https://github.com/bcgit/bc-java/blob/main/docs/releasenotes.html (1.87).
+      java:server: >-
+        The key exchange is decided by the JDK's TLS provider (JSSE) at run time, not by this code, and the
+        certificate key by the certificate deployed. JDK 27, and Oracle JDK 25.0.5 from the October 2026
+        update, offer X25519MLKEM768 first by default; earlier JDKs offer no hybrid group. Scan the endpoint
+        with tls_endpoint to see the negotiated group, and remove any jdk.tls.namedGroups setting or
+        SSLParameters.setNamedGroups call that lists classical groups only.
+      java:client: >-
+        The groups this client offers come from the JDK's TLS provider (JSSE) at run time: JDK 27, and Oracle
+        JDK 25.0.5 from the October 2026 update, offer X25519MLKEM768 first by default; earlier JDKs offer no
+        hybrid group. Confirm the JDK version, and remove any jdk.tls.namedGroups setting or
+        SSLParameters.setNamedGroups call that lists classical groups only. On an older JDK, Bouncy Castle
+        1.87's JSSE provider (BCJSSE) offers the hybrid by default.
+      java:default: >-
+        The key exchange is decided by the JDK's TLS provider (JSSE) at run time, not by this code. JDK 27, and
+        Oracle JDK 25.0.5 from the October 2026 update, offer X25519MLKEM768 first by default; earlier JDKs
+        offer no hybrid group. If it serves TLS, scan it with tls_endpoint; either way confirm the JDK
+        version, and remove any jdk.tls.namedGroups setting or SSLParameters.setNamedGroups call that lists
+        classical groups only. On an older JDK, Bouncy Castle 1.87's JSSE provider (BCJSSE) offers the hybrid
+        by default.
     remediation: {default: pq-key-exchange}
   - name: TLS key exchange set in code
     family: TLS
@@ -542,17 +565,23 @@ recipes:
                   https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V22.md,
                   https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md]
       java:
-        minimum: ["JDK 27: X25519MLKEM768 is the preferred TLS 1.3 group (JEP 527)",
+        minimum: ["JDK 27: X25519MLKEM768 is the preferred TLS 1.3 group by default (JEP 527)",
+                  "Oracle JDK 25.0.5 (October 2026 update): the same TLS default, backported; check other vendors' 25.0.5 release notes",
                   "JDK 24: ML-KEM through the javax.crypto.KEM API (JEP 496)",
+                  "Bouncy Castle 1.87: its JSSE provider (BCJSSE) offers X25519MLKEM768 first by default, on older JDKs",
                   "Bouncy Castle 1.79: ML-KEM on older JDKs"]
         remove:
           - the jdk.tls.namedGroups system property listing classical groups only (JAVA_TOOL_OPTIONS, start scripts)
           - SSLParameters.setNamedGroups(...) with a classical-only list
         steps: >-
-          Run on JDK 27 or later, or a vendor update that backports JEP 527, with no group override. On
-          JDK 17 or 21 terminate TLS at a proxy built on OpenSSL 3.5 until the JDK is upgraded. For
-          application code use KEM.getInstance("ML-KEM") with ML-KEM-768.
-        sources: [https://openjdk.org/jeps/527, https://openjdk.org/jeps/496, https://bouncycastle.org/releasenotes.html]
+          The JDK's JSSE provider decides a JVM application's TLS key exchange, not OpenSSL. Run on JDK 27 or
+          later, or a JDK 25.0.5 build whose release notes list X25519MLKEM768, with no group override. On
+          JDK 17 or 21, register Bouncy Castle 1.87's BCJSSE as the TLS provider, or terminate TLS at a proxy
+          built on OpenSSL 3.5, until the JDK is upgraded. For application code use KEM.getInstance("ML-KEM")
+          with ML-KEM-768.
+        sources: [https://openjdk.org/jeps/527, https://openjdk.org/jeps/496,
+                  https://www.oracle.com/java/technologies/javase/25all-relnotes.html,
+                  https://github.com/bcgit/bc-java/blob/main/docs/releasenotes.html]
       dotnet:
         minimum: [".NET 10: System.Security.Cryptography.MLKem, needing OpenSSL 3.5+ on Linux or Windows CNG with PQC",
                   "Windows Schannel: X25519_MLKEM768 in the 2026 cumulative updates (Windows 11 24H2 and later, Server 2025), off by default",
