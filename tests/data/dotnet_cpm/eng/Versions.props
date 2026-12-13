@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <BouncyCastleVersion>2.4.0</BouncyCastleVersion>
+    <JwtVersion>8.0.1</JwtVersion>
+    <JwtVersion Condition="'$(JwtVersion)' == ''">7.0.0</JwtVersion>
+  </PropertyGroup>
+</Project>

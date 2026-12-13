@@ -1,0 +1,15 @@
+<project>
+  <parent>
+    <groupId>com.other</groupId>
+    <artifactId>other-parent</artifactId>
+    <version>2.0</version>
+  </parent>
+  <artifactId>mismatch</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <version>${bouncycastle.version}</version>
+    </dependency>
+  </dependencies>
+</project>

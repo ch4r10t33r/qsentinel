@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>$(DefaultTargetFramework);net48;netstandard2.0;netcoreapp3.1</TargetFrameworks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+    <PackageReference
+        Include="System.IdentityModel.Tokens.Jwt"
+        PrivateAssets="none" />
+    <PackageReference VersionOverride="1.8.10" Include="Portable.BouncyCastle" />
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Microsoft.Bcl.TimeProvider" />
+    <PackageReference Include="NSec.Cryptography" />
+  </ItemGroup>
+</Project>

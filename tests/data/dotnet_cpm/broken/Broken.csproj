@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Include="Oops" Version="1.0">
+  </ItemGroup>
+</Project>

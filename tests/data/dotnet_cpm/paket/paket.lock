@@ -1,0 +1,10 @@
+NUGET
+  remote: https://api.nuget.org/v3/index.json
+    BouncyCastle.Cryptography (2.3.1)
+    System.Memory (4.5.5) - restriction: >= netstandard2.0
+      System.Buffers (>= 4.5.1)
+
+GROUP Test
+NUGET
+  remote: https://api.nuget.org/v3/index.json
+    xunit (2.6.1)

@@ -15,9 +15,12 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 import yaml
 
@@ -25,6 +28,20 @@ from ..models import Package
 from ..versions import _key
 
 Reader = Callable[[Path, str], list[Package]]
+
+
+class Found(list[Package]):
+    """What a reader found, with notes on declarations it read but could not list or resolve
+    (a reference whose name a build property leaves open, say). The collector puts them in coverage."""
+
+    def __init__(self, packages: Iterable[Package] = (), notes: Iterable[str] = ()) -> None:
+        super().__init__(packages)
+        self.notes = list(notes)
+
+
+# The folder being scanned. Readers that look beyond the file they read (a parent POM, a
+# Directory.Build.props above) stay within the repository; outside a git checkout, within this.
+SCAN_ROOT: ContextVar[Path | None] = ContextVar("SCAN_ROOT", default=None)
 
 
 def _line(text: str, needle: str, start: int = 0) -> int | None:
@@ -387,30 +404,285 @@ def composer_lock(path: Path, text: str) -> list[Package]:
 
 # --- Java and .NET ---
 
-_POM_NS = re.compile(r"\{[^}]*\}")
+# Readers of XML build files parse them with expat directly, so each element keeps the line it
+# starts on. Entity declarations are refused: no POM or MSBuild file needs one.
+Element = ElementTree.Element
+
+
+_MAX_BUILD_FILE = 4_000_000  # bytes; no POM or MSBuild file comes near this
+
+
+def _read(path: Path) -> str:
+    """A build file's text, decoded by its byte order mark (Visual Studio may save UTF-16)."""
+    if path.stat().st_size > _MAX_BUILD_FILE:
+        raise Unreadable(f"{path.name} is larger than {_MAX_BUILD_FILE // 1_000_000} MB")
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="ignore")
+    return data.decode("utf-8-sig", errors="ignore")
+
+
+def _parse_xml(path: Path, text: str) -> tuple[Element, dict[Element, int]]:
+    """The document's root element and the line each element starts on."""
+    if "\x00" in text and path.is_file():  # UTF-16 read as UTF-8: read it again by its byte order mark
+        text = _read(path)
+    if len(text) > _MAX_BUILD_FILE:
+        raise Unreadable(f"{path.name} is larger than {_MAX_BUILD_FILE // 1_000_000} MB")
+    builder = ElementTree.TreeBuilder()
+    lines: dict[Element, int] = {}
+    parser = expat.ParserCreate()
+
+    def start(tag: str, attrs: dict[str, str]) -> None:
+        lines[builder.start(tag, attrs)] = parser.CurrentLineNumber
+
+    def no_entities(*_: object) -> None:
+        raise Unreadable(f"{path.name} declares XML entities")
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = builder.end
+    parser.CharacterDataHandler = builder.data
+    parser.EntityDeclHandler = no_entities
+    try:
+        parser.Parse(text.lstrip("﻿"), True)
+    except expat.ExpatError as exc:
+        raise Unreadable(f"{path.name} is not well-formed XML ({exc})") from exc
+    return builder.close(), lines
+
+
+def _repo_top(path: Path) -> Path:
+    """The folder no search from `path` goes above: the repository it is in (the nearest folder up
+    holding .git); outside one, the folder being scanned, or else the file's own folder."""
+    for folder in (path.parent, *path.parent.parents):
+        if (folder / ".git").exists():
+            return folder
+    root = SCAN_ROOT.get()
+    if root is not None and path.resolve().is_relative_to(root.resolve()):
+        return root.resolve()
+    return path.parent
+
+
+def _inside(path: Path, top: Path) -> bool:
+    """Whether `path`, symbolic links followed, is within `top`."""
+    return path.resolve().is_relative_to(top.resolve())
+
+
+def _pinned(value: str | None) -> str | None:
+    """A NuGet or Maven version as one version: an exact version as it is, a range as its lower
+    bound. None where there is no such version: a range with no lower bound ([,2.0]), a floating
+    version (1.*), or Maven's LATEST and RELEASE."""
+    v = (value or "").strip()
+    if not v or v.upper() in ("LATEST", "RELEASE") or "*" in v:
+        return None
+    if v[0] in "[(":
+        return v[1:].split(",", 1)[0].strip().rstrip("])") or None
+    return v
+
+
+def _relative_to(path: Path, other: Path) -> str:
+    """`other` as a location relative to the folder of `path` (../pom.xml), with / on every platform."""
+    return Path(os.path.relpath(other, path.parent)).as_posix()
+
+
+# Maven: a POM's versions often come from elsewhere in the build: <properties> here or in a
+# parent POM, ${project.version}, or <dependencyManagement> here, in a parent, or in a BOM it
+# imports. Parents and BOMs are followed only where they are in the repository (a parent by its
+# <relativePath>, default ../pom.xml; a BOM when it is a module of the same build). What lies
+# outside it would need the network, so a version it would supply is left unknown.
+
+_POM_REF = re.compile(r"\$\{([^}]+)\}")
+
+
+def _text(el: Element | None, tag: str) -> str | None:
+    found = el.find(tag) if el is not None else None
+    return (found.text or "").strip() or None if found is not None else None
+
+
+class _Pom:
+    """One POM file, parsed, with the coordinates it declares (inheriting groupId and version)."""
+
+    def __init__(self, path: Path, text: str) -> None:
+        self.path, self.text = path, text
+        self.root, self.lines = _parse_xml(path, text)
+        parent = self.root.find("parent")
+        self.parent = parent
+        self.group = _text(self.root, "groupId") or _text(parent, "groupId")
+        self.artifact = _text(self.root, "artifactId")
+        self.version = _text(self.root, "version") or _text(parent, "version")
+
+    def properties(self) -> dict[str, str | None]:
+        props: dict[str, str | None] = {el.tag: (el.text or "").strip() for p in self.root.findall("properties") for el in p}
+        # A profile's properties apply only when the profile is active, which is decided when the
+        # build runs: a property a profile sets to something else is unknown.
+        for profile in self.root.findall("profiles/profile"):
+            for el in profile.findall("properties/*"):
+                if props.get(el.tag) != (el.text or "").strip():
+                    props[el.tag] = None
+        return props
+
+
+def _load_pom(path: Path) -> _Pom:
+    """A POM read from disk, parsed once however many modules ask for it while it is unchanged."""
+    stat = path.stat()
+    return _cached_pom(path.resolve(), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=512)
+def _cached_pom(path: Path, mtime_ns: int, size: int) -> _Pom:
+    return _Pom(path, _read(path))
+
+
+def _local_parent(pom: _Pom, top: Path) -> _Pom | None:
+    """The parent POM of `pom` where it is in the repository and names the same coordinates."""
+    if pom.parent is None:
+        return None
+    rel = pom.parent.find("relativePath")
+    ref = "../pom.xml" if rel is None else (rel.text or "").strip()
+    if not ref:  # <relativePath/>: the parent comes from a repository
+        return None
+    candidate = pom.path.parent / ref
+    if candidate.is_dir():
+        candidate = candidate / "pom.xml"
+    if not candidate.is_file() or not _inside(candidate, top):
+        return None
+    parent = _load_pom(candidate)
+    if (parent.group, parent.artifact) != (_text(pom.parent, "groupId"), _text(pom.parent, "artifactId")):
+        return None
+    return parent
+
+
+class _PomModel:
+    """What a POM resolves to with the POMs in the repository: its properties and managed versions."""
+
+    def __init__(self, pom: _Pom, top: Path, stack: tuple[Path, ...] = ()) -> None:
+        self.pom = pom
+        self.chain = [pom]  # the POM, then its local parents
+        while len(self.chain) < 32 and (parent := _local_parent(self.chain[-1], top)) is not None:
+            if parent.path.resolve() in {p.path.resolve() for p in self.chain}:
+                break
+            self.chain.append(parent)
+        self.props: dict[str, str | None] = {}
+        self.defined_in: dict[str, _Pom] = {}
+        for p in reversed(self.chain):  # a child's value overrides its parent's
+            for name, value in p.properties().items():
+                self.props[name], self.defined_in[name] = value, p
+        built_in = {"groupId": pom.group, "artifactId": pom.artifact, "version": pom.version,
+                    "parent.groupId": _text(pom.parent, "groupId"), "parent.version": _text(pom.parent, "version")}
+        for key, value in built_in.items():
+            if value:
+                self.props[f"project.{key}"] = self.props[f"pom.{key}"] = value
+        if pom.version:
+            self.props["version"] = pom.version
+        # Managed versions by group:artifact:type:classifier (a test-jar or a classifier is managed apart).
+        # A profile's dependencyManagement is not used: whether a profile is active is decided when the build runs.
+        self.managed: dict[str, str | None] = {}
+        imports: list[tuple[_Pom, Element]] = []
+        for p in self.chain:  # the child's entry wins over its parent's
+            for dep in p.root.findall("dependencyManagement/dependencies/dependency"):
+                key = self.key(dep)
+                if (dep.findtext("scope") or "").strip() == "import":
+                    imports.append((p, dep))
+                elif key not in self.managed:
+                    self.managed[key] = self.version_of(dep)
+        for _, dep in imports:  # what a BOM manages fills in only what is not managed here
+            bom = self.reactor_module(dep, top, stack)
+            if bom is not None:
+                for key, version in bom.managed.items():
+                    self.managed.setdefault(key, version)
+
+    def interpolate(self, raw: str | None, depth: int = 0) -> str | None:
+        """`raw` with its ${...} filled in; None if one is not defined in the build's POMs."""
+        if raw is None or depth > 8:
+            return None
+        missing = False
+
+        def fill(m: re.Match[str]) -> str:
+            nonlocal missing
+            value = self.interpolate(self.props.get(m[1]), depth + 1)
+            if value is None:
+                missing = True
+                return m[0]
+            return value
+        out = _POM_REF.sub(fill, raw)
+        return None if missing else out
+
+    def name(self, dep: Element) -> str:
+        group, artifact = _text(dep, "groupId") or "", _text(dep, "artifactId") or ""
+        return f"{self.interpolate(group) or group}:{self.interpolate(artifact) or artifact}"
+
+    def key(self, dep: Element) -> str:
+        """group:artifact:type:classifier, with Maven's defaults (jar, no classifier)."""
+        kind, classifier = _text(dep, "type"), _text(dep, "classifier")
+        return (f"{self.name(dep)}:{self.interpolate(kind) or kind or 'jar'}"
+                f":{self.interpolate(classifier) or classifier or ''}")
+
+    def version_of(self, dep: Element) -> str | None:
+        raw = _text(dep, "version")
+        if raw is None:
+            return self.managed.get(self.key(dep))
+        return _pinned(self.interpolate(raw))
+
+    def reactor_module(self, dep: Element, top: Path, stack: tuple[Path, ...]) -> _PomModel | None:
+        """The model of an imported BOM where it is a module of this build."""
+        wanted = (self.interpolate(_text(dep, "groupId")), self.interpolate(_text(dep, "artifactId")))
+        version = self.interpolate(_text(dep, "version"))
+        for path in _modules(self.chain[-1].path, top):
+            if path.resolve() in stack or path.resolve() == self.pom.path.resolve():
+                continue
+            try:
+                module = _load_pom(path)
+            except (Unreadable, OSError):
+                continue
+            if (module.group, module.artifact) == wanted:
+                model = _PomModel(module, top, (*stack, self.pom.path.resolve()))
+                if version is not None and model.interpolate(module.version) not in (None, version):
+                    return None  # another version of it, not the one in this build
+                return model
+        return None
+
+
+def _modules(root_pom: Path, top: Path, seen: set[Path] | None = None) -> list[Path]:
+    """The POMs of the build `root_pom` aggregates (its <modules>, recursively)."""
+    seen = set() if seen is None else seen
+    seen.add(root_pom.resolve())
+    try:
+        root = _load_pom(root_pom).root
+    except (Unreadable, OSError):
+        return []
+    out = []
+    for el in [*root.findall("modules/module"), *root.findall("profiles/profile/modules/module")]:
+        path = root_pom.parent / (el.text or "").strip()
+        path = path / "pom.xml" if path.is_dir() else path
+        if path.is_file() and path.resolve() not in seen and _inside(path, top):
+            out += [path, *_modules(path, top, seen)]
+    return out
 
 
 def pom_xml(path: Path, text: str) -> list[Package]:
-    root = ElementTree.fromstring(text)
-    for el in root.iter():
-        el.tag = _POM_NS.sub("", el.tag)
-    props = {el.tag: (el.text or "").strip() for p in root.findall("properties") for el in p}
-
-    def resolve(value: str | None) -> str | None:
-        return re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m[1], m[0]), value or "") or None
-
-    out = []
+    path = path.resolve()
+    model = _PomModel(_Pom(path, text), _repo_top(path))
+    root, lines = model.pom.root, model.pom.lines
+    out = Found()
+    profile_managed = set(root.findall("profiles/profile/dependencyManagement/dependencies/dependency"))
+    if profile_managed:
+        ids = sorted({p.findtext("id") or "?" for p in root.findall("profiles/profile")
+                      if p.find("dependencyManagement") is not None})
+        out.notes.append(f"the dependencyManagement of profile {', '.join(ids)} is neither listed nor used to resolve "
+                         "versions (whether a profile is active is decided when the build runs)")
     for dep in root.iter("dependency"):
-        group, artifact = resolve(dep.findtext("groupId")), resolve(dep.findtext("artifactId"))
-        if not group or not artifact:
+        group, artifact = _text(dep, "groupId"), _text(dep, "artifactId")
+        if not group or not artifact or dep in profile_managed:
             continue
-        version = resolve(dep.findtext("version"))
-        out.append(_pkg("maven", f"{group}:{artifact}", version if version and "${" not in version else None,
-                        path, text, f"<artifactId>{dep.findtext('artifactId')}</artifactId>", direct=True,
-                        dev=(dep.findtext("scope") or "") == "test"))
+        anchor = dep.find("artifactId")
+        out.append(Package(ecosystem="maven", name=model.name(dep), version=model.version_of(dep), direct=True,
+                           dev=(dep.findtext("scope") or "").strip() == "test",
+                           declared_at=f"{path.name}:{lines[anchor if anchor is not None else dep]}"))
     for prop in ("maven.compiler.release", "maven.compiler.target", "java.version"):
-        if props.get(prop):
-            out.append(_pkg("runtime", "java", props[prop], path, text, f"<{prop}>", direct=True))
+        if version := model.interpolate(model.props.get(prop)):
+            where = model.defined_in.get(prop, model.pom)
+            el = where.root.find(f"properties/{prop}")
+            file = path.name if where is model.pom else _relative_to(path, where.path)
+            out.append(Package(ecosystem="runtime", name="java", version=version, direct=True,
+                               declared_at=f"{file}:{where.lines[el]}" if el is not None else file))
             break
     return out
 
@@ -1007,21 +1279,326 @@ def nuget_lock(path: Path, text: str) -> list[Package]:
     out = []
     for framework in (json.loads(text).get("dependencies") or {}).values():
         for name, entry in framework.items():
+            if entry.get("type") == "Project":  # another project of the same solution, not a package
+                continue
             out.append(_pkg("nuget", name, entry.get("resolved"), path, text, f'"{name}"',
                             direct=entry.get("type") == "Direct"))
     return out
 
 
-def csproj(path: Path, text: str) -> list[Package]:
+# .NET: MSBuild files are evaluated the way MSBuild orders them, from the repository's own files:
+# the nearest Directory.Build.props up the tree, the nearest Directory.Packages.props, the project,
+# then the nearest Directory.Build.targets, with the files each imports. All properties are
+# evaluated first, in that order (a later assignment wins), then the items. Central package
+# management (PackageVersion, VersionOverride, PackageReference Update) supplies versions a
+# reference does not carry. Nothing an SDK, a NuGet feed or a build would add is evaluated, and
+# environment variables are not read: a version that depends on them is left unknown, never kept
+# as the literal $(...).
+
+_MSBUILD_SLOTS = ("Directory.Build.props", "Directory.Packages.props", None, "Directory.Build.targets")
+_MSBUILD_REF = re.compile(r"\$\((?P<name>[A-Za-z_][\w.\-]*)\)")
+_MSBUILD_FUNCTION = re.compile(
+    r"""\$\(\[MSBuild\]::(?P<fn>GetPathOfFileAbove|GetDirectoryNameOfFileAbove)\(\s*'(?P<a>[^']*)'\s*(?:,\s*'(?P<b>[^']*)'\s*)?\)\)""",
+    re.I)
+_IF_EMPTY = re.compile(r"""^\s*'\$\((?P<name>[\w.\-]+)\)'\s*==\s*''\s*$""")
+_TFM_PROPERTIES = {"targetframework", "targetframeworks", "targetframeworkversion"}
+
+
+def _above(start: Path, name: str, top: Path) -> Path | None:
+    """The nearest file called `name` in `start` or a folder above it, within the repository.
+    None if it is a link to somewhere outside: MSBuild would read it, this does not."""
+    for folder in (start, *start.parents):
+        if (folder / name).is_file():
+            return folder / name if _inside(folder / name, top) else None
+        if folder.resolve() == top.resolve():
+            break
+    return None
+
+
+_CLAUSE = re.compile(r"""^(?P<neg>!)?\s*Exists\(\s*'(?P<path>[^']*)'\s*\)$|^'(?P<a>[^']*)'\s*(?P<op>==|!=)\s*'(?P<b>[^']*)'$""",
+                     re.I)
+
+
+class _MSBuild:
+    """The properties and items an MSBuild file sees, from the files MSBuild would read with it."""
+
+    def __init__(self, path: Path, text: str) -> None:
+        self.path, self.top = path, _repo_top(path)
+        self.props: dict[str, str | None] = {}  # by name, case-insensitive; None: unknown
+        self.items: list[tuple[Path, Element, int, bool, bool]] = []  # (file, element, line, from the file read, conditional)
+        self.frameworks: list[tuple[Path, int, str]] = []  # every value a target framework property is given
+        self.notes: list[str] = []  # declarations in the file read that are not listed or not resolved
+        own = path.name if path.name in _MSBUILD_SLOTS else None
+        files: list[Path | None] = []
+        for slot in _MSBUILD_SLOTS:
+            if slot is None:
+                files.append(path if own is None else None)
+            elif slot == own:
+                files.append(path)
+            else:
+                files.append(_above(path.parent, slot, self.top))
+        self.props.update({"msbuildprojectdirectory": str(path.parent) + os.sep, "msbuildprojectname": path.stem,
+                           "msbuildprojectfile": path.name, "msbuildprojectfullpath": str(path)})
+        seen: set[Path] = set()
+        for file in files:
+            if file is not None:
+                self.walk(file, text if file == path else None, file == path, seen)
+
+    def expand(self, raw: str | None, this: Path, partial: bool = False) -> str | None:
+        """`raw` with $(Name) and the path functions filled in; None if any is unknown
+        (with `partial`, unknown references are dropped instead)."""
+        if raw is None:
+            return None
+        missing = False
+
+        def function(m: re.Match[str]) -> str:
+            nonlocal missing
+            if m["fn"].lower() == "getpathoffileabove":
+                name, start = m["a"], m["b"] if m["b"] is not None else str(this.parent)
+            else:
+                start, name = m["a"], m["b"] or ""
+            start_dir = self.expand(start, this)
+            found = _above(Path(start_dir), name, self.top) if start_dir and name else None
+            if found is None:
+                missing = True
+                return ""
+            return str(found) if m["fn"].lower() == "getpathoffileabove" else str(found.parent)
+
+        def ref(m: re.Match[str]) -> str:
+            nonlocal missing
+            key = m["name"].lower()
+            value = {"msbuildthisfiledirectory": str(this.parent) + os.sep, "msbuildthisfile": this.name,
+                     "msbuildthisfilefullpath": str(this)}.get(key, self.props.get(key))
+            if value is None:
+                missing = True
+                return ""
+            return value
+        out = _MSBUILD_REF.sub(ref, _MSBUILD_FUNCTION.sub(function, raw))
+        if "$(" in out or "@(" in out or "%(" in out:  # other property functions and item references
+            missing = True
+        return out if partial or not missing else None
+
+    def condition(self, condition: str | None, file: Path) -> bool | None:
+        """Whether an import's condition holds, where the build files settle it: Exists(...) and
+        '...' == '...' (or !=), joined by and. None where it is decided when the build runs."""
+        text = (condition or "").strip()
+        if not text:
+            return True
+        if re.search(r"\sor\s", text, re.I):
+            return None
+        for part in re.split(r"\s+and\s+", text, flags=re.I):
+            part = part.strip()
+            while part.startswith("(") and part.endswith(")"):
+                part = part[1:-1].strip()
+            if not (m := _CLAUSE.match(part)):
+                return None
+            if m["path"] is not None:
+                target = self.expand(m["path"], file)
+                if target is None:
+                    return None
+                holds = (file.parent / target.replace("\\", "/")).exists() != bool(m["neg"])
+            else:
+                a, b = self.expand(m["a"], file), self.expand(m["b"], file)
+                if a is None or b is None:
+                    return None
+                holds = (a.lower() == b.lower()) == (m["op"] == "==")
+            if not holds:
+                return False
+        return True
+
+    def walk(self, file: Path, text: str | None, own: bool, seen: set[Path]) -> None:
+        resolved = file.resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        if text is None:
+            text = _read(file)
+        root, lines = _parse_xml(file, text)
+        for el in root:
+            tag = el.tag
+            if tag == "PropertyGroup":
+                for prop in el:
+                    self.assign(file, prop, lines[prop], " ".join(filter(None, (el.get("Condition"), prop.get("Condition")))))
+            elif tag == "ItemGroup":
+                self.items += [(file, item, lines[item], own, bool(el.get("Condition") or item.get("Condition")))
+                               for item in el]
+            elif tag == "Choose" and own:  # <When> conditions are not evaluated: say what is in them
+                names = sorted({i.get("Include") or i.get("Update") or "" for i in el.iter()
+                                if i.tag in ("PackageReference", "PackageVersion", "GlobalPackageReference")} - {""})
+                if names:
+                    self.notes.append(f"packages inside <Choose> (line {lines[el]}), which is not evaluated: {', '.join(names)}")
+            elif tag in ("Import", "ImportGroup"):
+                group = self.condition(el.get("Condition"), file) if tag == "ImportGroup" else True
+                for imp in ([el] if tag == "Import" else el.findall("Import")):
+                    raw = imp.get("Project") or ""
+                    if imp.get("Sdk") or "*" in raw:
+                        continue
+                    holds = self.condition(imp.get("Condition"), file) if group else group
+                    target = self.expand(raw, file)
+                    if holds is False:
+                        continue
+                    if holds is None or target is None:
+                        if own:
+                            why = "its path is not settled" if target is None else "its condition is decided when the build runs"
+                            self.notes.append(f"the import of {raw} (line {lines[imp]}) is not read: {why}")
+                        continue
+                    target_path = (file.parent / target.replace("\\", "/"))
+                    if target_path.is_file() and _inside(target_path, self.top):
+                        self.walk(target_path, None, own, seen)
+
+    def assign(self, file: Path, prop: Element, line: int, condition: str) -> None:
+        key = prop.tag.lower()
+        raw = (prop.text or "").strip()
+        if key in _TFM_PROPERTIES:  # every framework a project can target is listed, conditional or not
+            self.frameworks.append((file, line, self.expand(raw, file, partial=True) or ""))
+        value = self.expand(raw, file)
+        if not condition.strip():
+            self.props[key] = value
+        elif (m := _IF_EMPTY.match(condition)) and m["name"].lower() == key:
+            if self.props.get(key, "") == "":  # a default: applies only where nothing set it (unknown is not empty)
+                self.props[key] = value
+        elif self.props.get(key) != value:
+            self.props[key] = None  # whether the condition holds is decided when the build runs
+
+    def packages(self) -> list[tuple[str, str | None, Path, int]]:
+        """(name, version, file, line) for each PackageReference the file read declares."""
+        central: dict[str, str | None] = {}
+        refs: list[dict] = []  # PackageReference items, in evaluation order
+
+        def version(item: Element, file: Path, attr: str) -> tuple[bool, str | None]:
+            raw = item.get(attr)
+            if raw is None and (child := item.find(attr)) is not None:
+                raw = (child.text or "").strip()
+            if raw is None:
+                return False, None
+            return True, _pinned(self.expand(raw, file))
+
+        for file, item, line, own, conditional in self.items:
+            kind = item.tag
+            if kind not in ("PackageReference", "PackageVersion", "GlobalPackageReference"):
+                continue
+            has, value = version(item, file, "Version")
+            has_override, override = version(item, file, "VersionOverride")
+            for action in ("Include", "Update", "Remove"):
+                if (raw := item.get(action)) is None:
+                    continue
+                if (expanded := self.expand(raw, file)) is None:  # never a package named "$(Name)"
+                    if own:
+                        self.notes.append(f"a {kind} {action}=\"{raw}\" (line {line}) whose name the build files do not settle")
+                    continue
+                for name in [n.strip() for n in expanded.split(";") if n.strip()]:
+                    key = name.lower()
+                    if kind == "PackageVersion":
+                        if action == "Remove" and not conditional:
+                            central.pop(key, None)
+                        elif action == "Update" and has and not conditional:
+                            central[key] = value
+                        elif action != "Remove" and has:  # a second or conditional version: unknown unless the same
+                            central[key] = value if key not in central or central[key] == value else None
+                    elif action == "Include":
+                        refs.append({"key": key, "name": name, "version": value if has else None, "has": has,
+                                     "override": override, "has_override": has_override, "file": file, "line": line,
+                                     "list": own, "global": kind == "GlobalPackageReference"})
+                    else:
+                        for ref in refs:
+                            if ref["key"] != key:
+                                continue
+                            if action == "Remove":
+                                ref["removed"] = ref.get("removed", False) or not conditional
+                                continue
+                            for present, new, flag, field in ((has, value, "has", "version"),
+                                                              (has_override, override, "has_override", "override")):
+                                if present:  # an update under a condition to something else: unknown
+                                    same = ref[flag] and ref[field] == new
+                                    ref[field], ref[flag] = (new if not conditional or same else None), True
+        cpm = (self.props.get("managepackageversionscentrally") or "").lower() == "true"
+        out = []
+        for ref in refs:
+            if not ref["list"] or ref.get("removed"):
+                continue
+            version_ = ref["version"]
+            if cpm and ref["has_override"]:  # an override whose value is unknown is unknown, not the central one
+                version_ = ref["override"]
+            elif not ref["has"] and (cpm or ref["global"]):
+                version_ = central.get(ref["key"])
+            out.append((ref["name"], version_, ref["file"], ref["line"]))
+        return out
+
+
+def _frameworks(value: str) -> list[tuple[str, str]]:
+    """(runtime, version) for each target framework moniker in a TargetFramework(s) value.
+    .NET Framework (net48, v4.7.2), .NET and .NET Core (net8.0, netcoreapp3.1) and .NET Standard
+    are different runtimes and are named apart; an unknown moniker is skipped."""
     out = []
+    for tfm in re.split(r"[;\s]+", value.strip()):
+        tfm = tfm.lower().split("-", 1)[0]
+        if m := re.fullmatch(r"net(coreapp)?(\d+)\.(\d+)", tfm):  # .NET Core, .NET 5 and later (net4.8 is Framework)
+            out.append(("dotnet" if m[1] or int(m[2]) >= 5 else "dotnet-framework", f"{m[2]}.{m[3]}"))
+        elif m := re.fullmatch(r"netstandard(\d+\.\d+)", tfm):
+            out.append(("netstandard", m[1]))
+        elif m := re.fullmatch(r"net(\d)(\d)(\d?)", tfm):
+            out.append(("dotnet-framework", ".".join(filter(None, m.groups()))))
+        elif m := re.fullmatch(r"v(\d+\.\d+(?:\.\d+)?)", tfm):  # TargetFrameworkVersion, old-style projects
+            out.append(("dotnet-framework", m[1]))
+    return out
+
+
+def csproj(path: Path, text: str) -> list[Package]:
+    """A project file (.csproj, .fsproj, .vbproj), or a Directory.Build.props/.targets or
+    Directory.Packages.props: the packages it references, with versions as its build resolves them."""
+    path = path.resolve()  # imports and the files above are found from absolute paths
+    build = _MSBuild(path, text)
+
+    def where(file: Path, line: int) -> str:
+        return f"{path.name if file == path else _relative_to(path, file)}:{line}"
+    refs = build.packages()
+    out = Found(notes=build.notes)
+    out += [Package(ecosystem="nuget", name=name, version=version, direct=True, declared_at=where(file, line))
+           for name, version, file, line in refs]
+    seen: set[tuple[str, str]] = set()
+    for file, line, value in build.frameworks:
+        for runtime, version in _frameworks(value):
+            if (runtime, version) not in seen:
+                seen.add((runtime, version))
+                out.append(Package(ecosystem="runtime", name=runtime, version=version, direct=True,
+                                   declared_at=where(file, line)))
+    return out
+
+
+def packages_config(path: Path, text: str) -> list[Package]:
+    """.NET Framework's packages.config: every package the project restores, transitive ones included."""
+    root, lines = _parse_xml(path, text)
+    return [Package(ecosystem="nuget", name=el.get("id", ""), version=el.get("version") or None,
+                    dev=(el.get("developmentDependency") or "").lower() == "true", declared_at=f"{path.name}:{lines[el]}")
+            for el in root.iter("package") if el.get("id")]
+
+
+def paket_lock(path: Path, text: str) -> list[Package]:
+    """Paket's lockfile: the NuGet packages of each group, at four spaces' indent under NUGET."""
+    direct: set[str] = set()
+    manifest = path.parent / "paket.dependencies"
+    if manifest.is_file():
+        direct = {m[1].lower() for m in re.finditer(r"(?m)^\s*nuget\s+([\w.\-]+)",
+                                                     manifest.read_text(encoding="utf-8", errors="ignore"))}
+    out, group, section = [], "main", ""
     for n, line in enumerate(text.splitlines(), 1):
-        if m := re.search(r'<PackageReference\s+Include="([^"]+)"(?:\s+Version="([^"]+)")?', line):
-            out.append(Package(ecosystem="nuget", name=m[1], version=m[2], direct=True,
-                               declared_at=f"{path.name}:{n}"))
-        if m := re.search(r"<TargetFrameworks?>[^<]*?net(\d+\.\d+)", line):
-            out.append(Package(ecosystem="runtime", name="dotnet", version=m[1], direct=True,
+        if m := re.match(r"^GROUP\s+(\S+)", line):
+            group = m[1]
+        elif re.match(r"^[A-Z]+\s*$", line):
+            section = line.strip()
+        elif section == "NUGET" and (m := re.match(r"^    (?P<name>[\w.\-]+) \((?P<version>[^)]+)\)", line)):
+            out.append(Package(ecosystem="nuget", name=m["name"], version=m["version"],
+                               direct=m["name"].lower() in direct if direct else None,
+                               dev=bool(re.search(r"dev|test|lint|doc|build", group, re.I)),
                                declared_at=f"{path.name}:{n}"))
     return out
+
+
+def global_json(path: Path, text: str) -> list[Package]:
+    """The .NET SDK a repository pins. The SDK is not the runtime a project targets (an SDK
+    builds for older frameworks too), so it is recorded under its own name."""
+    version = ((json.loads(text) or {}).get("sdk") or {}).get("version")
+    return [_pkg("runtime", "dotnet-sdk", str(version), path, text, '"version"', direct=True)] if version else []
 
 
 # --- Runtimes pinned outside a package manifest ---
@@ -1118,6 +1695,8 @@ READERS: dict[str, Reader] = {
     "uv.lock": uv_lock, "poetry.lock": poetry_lock, "Pipfile.lock": pipfile_lock, "pyproject.toml": pyproject,
     "go.mod": go_mod, "Cargo.lock": cargo_lock, "Gemfile.lock": gemfile_lock, "composer.lock": composer_lock,
     "pom.xml": pom_xml, "build.gradle": gradle, "build.gradle.kts": gradle, "packages.lock.json": nuget_lock,
+    "Directory.Build.props": csproj, "Directory.Build.targets": csproj, "Directory.Packages.props": csproj,
+    "packages.config": packages_config, "paket.lock": paket_lock, "global.json": global_json,
     ".nvmrc": version_file("node"), ".node-version": version_file("node"),
     ".python-version": version_file("python"), ".tool-versions": tool_versions,
     "bom.json": sbom, "sbom.json": sbom,
@@ -1132,7 +1711,7 @@ def reader_for(path: Path) -> Reader | None:
         return requirements
     if name.endswith((".cdx.json", ".spdx.json", ".bom.json")):
         return sbom
-    if name.endswith(".csproj") or name.endswith(".fsproj"):
+    if name.endswith((".csproj", ".fsproj", ".vbproj")):
         return csproj
     if name == "Dockerfile" or name.endswith((".Dockerfile", ".dockerfile")) or name.startswith("Dockerfile."):
         return dockerfile
