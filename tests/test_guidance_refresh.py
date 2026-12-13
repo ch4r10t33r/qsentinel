@@ -218,7 +218,7 @@ def test_new_feed_items_are_listed_but_change_no_score(tmp_path, monkeypatch):
     report = (out / "report.md").read_text(encoding="utf-8")
     assert "New guidance, not yet applied: 1 item(s)" in report
     assert "[NIST finalises post-quantum migration guidance for ML-KEM](<https://nist.example/new>)" in report
-    assert "Feeds not read: Dead" in report
+    assert "Feeds not read: connection failed (1 source: Dead)" in report
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["guidance"]["new_items"][0]["url"] == "https://nist.example/new"
     assert run["kb_version"] == BUNDLED.version

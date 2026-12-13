@@ -637,6 +637,11 @@ def _refresh_guidance(args) -> refresh.Guidance:
     today = date.today()
     lines = refresh.describe(guidance.info, {"kb_version": guidance.kb.version, "kb_as_of": guidance.kb.as_of}, today)
     print(lines[0].replace("`", ""), file=sys.stderr)
+    if guidance.info["status"] == "fetch_failed":  # the report gives only the cause: the full error is said here
+        print(f"  {guidance.info['reason']}", file=sys.stderr)
+    for name, status in guidance.info["feeds"].items():
+        if status.startswith("error"):
+            print(f"  feed {name}: {status}", file=sys.stderr)
     for warning in guidance.warnings:
         print(warning, file=sys.stderr)
     if problem := refresh.freshness_problem(guidance.info, config, today):

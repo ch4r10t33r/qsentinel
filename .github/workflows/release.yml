@@ -111,6 +111,19 @@ jobs:
           "$exe" --version
           "$exe" run examples/engagement.yaml -o run-check
           head -1 run-check/report.md | grep -q DRAFT
+      - name: The executable verifies HTTPS against the OS trust store (#128)
+        # v0.7.0 shipped executables whose bundled OpenSSL found no CA certificates, so every guidance fetch failed
+        # verification. --require-fresh-guidance fails the run unless the GitHub releases API was read and verified;
+        # a feed may be down, but none may fail certificate verification, and at least one must be read.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # the API rate limit is shared by every runner on an address
+        run: |
+          exe=dist/qsentinel; [ -f dist/qsentinel.exe ] && exe=dist/qsentinel.exe
+          "$exe" run examples/engagement.yaml -o tls-check --require-fresh-guidance
+          if grep -E 'SSLCertVerificationError|CERTIFICATE_VERIFY_FAILED|certificate verify failed' tls-check/run.json; then
+            echo "a guidance fetch failed TLS verification"; exit 1
+          fi
+          grep -q '": "ok: ' tls-check/run.json || { echo "no guidance feed was read"; exit 1; }
       - name: Package
         run: |
           name=qsentinel-${{ needs.check.outputs.version }}-${{ matrix.target }}
