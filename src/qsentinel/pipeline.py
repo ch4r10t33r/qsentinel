@@ -30,7 +30,9 @@ from .engine.inventory import build_inventory
 from .engine.migration import plan as migration_plan
 from .engine.rubric import Evidence, assess_rubric
 from .engine.scoring import SCORING_VERSION, accepted, dismissed, inventory_counts, readiness_score, score
+from .intel import refresh
 from .intel.proposals import with_overlay
+from .intel.refresh import Guidance
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, CryptoAsset, Exposure, FindingKind, FixRoute, Observation, Origin, Review
@@ -171,10 +173,12 @@ class _Unrecorded(AgentLog):
 
 
 def assess(out: Path, intel_dir: Path | None = None, llm: LLM | None = None, today: date | None = None,
-           allow_llm: bool = True) -> Path:
+           allow_llm: bool = True, guidance: Guidance | None = None) -> Path:
     """``allow_llm=False`` ignores the manifest's ``llm`` block: the intake assesses manifests that
-    arrived from the client network, and those must not decide how the operator's credentials are spent."""
-    _assess(Path(out), intel_dir, llm, today or date.today(), allow_llm, None)
+    arrived from the client network, and those must not decide how the operator's credentials are spent.
+    ``guidance`` is what ``intel.refresh.refresh`` found: its knowledge base is assessed with, and the report says
+    how current it is; without it the bundled knowledge base is used and the report says nothing was refreshed."""
+    _assess(Path(out), intel_dir, llm, today or date.today(), allow_llm, None, guidance)
     return Path(out) / "report.md"
 
 
@@ -204,14 +208,22 @@ def _at_risk_group(a: CryptoAsset) -> str:
 
 
 def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, allow_llm: bool,
-            replay: dict | None) -> str:
+            replay: dict | None, guidance: Guidance | None = None) -> str:
     """Assess ``out`` and write its outputs; or, given the ``replay`` of an earlier run.json, only return the report
     that run would have written, writing nothing."""
     manifest = load_manifest(out / "manifest.yaml")
     bundle = (out / "observations.jsonl").read_text(encoding="utf-8")
     observations = [Observation.model_validate_json(line) for line in bundle.splitlines() if line]
     coverage = [Coverage(**c) for c in json.loads((out / "coverage.json").read_text(encoding="utf-8"))]
-    kb, profile = with_overlay(load_kb(), intel_dir), load_profile(manifest.profile)
+    if replay is not None:  # the knowledge base the run used, read again from the engagement, never fetched
+        guidance_info = replay.get("guidance")
+        base = refresh.replayed(out, guidance_info) if guidance_info else load_kb()
+    else:
+        guidance_info = guidance.info if guidance else None
+        base = guidance.kb if guidance else load_kb()
+    # Only the signed release (or the bundled knowledge base) is assessed with: the feed items guidance_info lists
+    # are shown in the report, never applied.
+    kb, profile = with_overlay(base, intel_dir), load_profile(manifest.profile)
     llm = llm or (make_llm(manifest) if allow_llm else None)
     log = AgentLog(out / "agent_log.jsonl") if replay is None else _Unrecorded(out / "agent_log.jsonl")
 
@@ -303,6 +315,7 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "libraries_version": libraries.version,
         "kb_as_of": kb.as_of,
         "intel_synced": intel.last_synced(intel_dir) if intel_dir else None,
+        "guidance": guidance_info,
         "areas": [a.model_dump() for a in areas],
         "profile": profile.name,
         "rubric_version": rubric.version,
@@ -348,6 +361,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
     )
     if replay is not None:
         return text
+    if guidance is not None:
+        refresh.keep(guidance, out)
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     (out / "inventory.json").write_text(inventory, encoding="utf-8")
     (out / "dependencies.json").write_text(json.dumps({

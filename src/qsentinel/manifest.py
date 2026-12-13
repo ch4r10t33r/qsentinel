@@ -158,6 +158,21 @@ class BundleConfig(BaseModel):
     include_agent_transcripts: bool = False
 
 
+class GuidanceConfig(BaseModel):
+    """How an assessment refreshes its guidance before it runs (``intel/refresh.py``)."""
+
+    # Fetch nothing: assess with the cached or bundled knowledge base, and say so in the report.
+    offline: bool = False
+    # Where signed knowledge-base releases are fetched from instead of the qsentinel GitHub releases: an HTTPS
+    # address serving algorithms.yaml and kb_release.json.
+    mirror: str | None = Field(default=None, pattern=r"^https://")
+    # Also read the guidance feeds and list items newer than the knowledge base (never applied to scores).
+    feeds: bool = True
+    # Fail the run when guidance could not be refreshed, or (max_age_days) is older than this many days.
+    require_fresh: bool = False
+    max_age_days: int | None = Field(default=None, ge=0)
+
+
 class ReviewersConfig(BaseModel):
     # The fingerprint of the key that roots this engagement's reviewer registry (printed in the issued report).
     # Pinned, a registry rooted in any other key is refused, and so is one whose enrolments were cut out.
@@ -189,6 +204,7 @@ class Manifest(BaseModel):
     llm: LLMConfig = LLMConfig()
     bundle: BundleConfig = BundleConfig()
     reviewers: ReviewersConfig = ReviewersConfig()
+    guidance: GuidanceConfig = GuidanceConfig()
 
     @model_validator(mode="after")
     def _known_systems(self) -> Manifest:
