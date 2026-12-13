@@ -7,6 +7,7 @@ anything over the network: what the files say is what is reported.
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -414,112 +415,122 @@ def pom_xml(path: Path, text: str) -> list[Package]:
     return out
 
 
-# Gradle builds name their libraries three ways: literal 'group:artifact:version' strings,
-# strings that interpolate a version kept elsewhere in the build ("g:a:$versions.x", from an
-# ext block, a versions map in an applied script, or gradle.properties), and accessors into a
-# version catalog or a libs map (libs.jackson.databind). A build file is read with what the
-# build's own scripts define; nothing outside the build (plugins, the network) is evaluated.
-# A coordinate whose version cannot be worked out is still listed, with an unknown version.
+# --- Gradle ---
+#
+# Gradle builds name their libraries in several ways: literal 'group:artifact:version' strings,
+# strings that interpolate a version kept elsewhere ("g:a:$versions.x", from an ext block, a map in
+# an applied script, or gradle.properties), map notation (group: 'g', name: 'a', version: '1'),
+# and accessors into a version catalog or a libs map (libs.jackson.databind). A build file is read
+# with what the build's own files define; nothing else (plugins, the network) is evaluated. The
+# scripts are tokenized once, so every step is linear in their size. What cannot be worked out is
+# still listed, with an unknown version, and said in a note: never dropped.
 
-_GRADLE_STRING = re.compile(r"""(?P<conf>\w+)\s*\(?\s*(?P<q>['"])(?P<coord>[^'"\s]+?)(?P=q)""")
-_GRADLE_COORD = re.compile(r"(?P<group>[\w.\-${}]+):(?P<artifact>[\w.\-${}]+)(?::(?P<version>[^:@]+))?(?::[\w.\-]+)?(?:@\w+)?")
-_GRADLE_CONF = re.compile(r"(?i)(?:implementation|api|compileonly|runtimeonly|compile|runtime|classpath|processor|platform|kapt|ksp)$")
-_GRADLE_REF = re.compile(r"(?:(?P<conf>\w+)\s*\(?\s*)?\blibs((?:\.[A-Za-z_]\w*)+)")
-_GRADLE_APPLY = re.compile(r"""apply\s*\(?\s*from\s*[:=]\s*(?:file\(\s*)?(['"])(?P<path>[^'"]+)\1""")
-_GROOVY_STRING = re.compile(r'"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
-_SCRIPT_TOKEN = re.compile(_GROOVY_STRING.pattern + r"|//[^\n]*|/\*(?:.|\n)*?\*/")
+_GRADLE_MAX_BYTES = 2_000_000  # a build script or catalog larger than this is not read
+_GRADLE_MAX_DEPTH = 16  # nested apply from: levels followed
+_GRADLE_MAX_SCRIPTS = 256  # applied scripts read for one build file
+
+_TOKEN = re.compile(r"""
+    (?P<str>\"\"\"[\s\S]*?(?:\"\"\"|\Z)|'''[\s\S]*?(?:'''|\Z)|"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$))
+  | (?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|\Z))
+  | (?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)
+  | (?P<num>\d[\w.]*)
+  | (?P<op>==|!=|<=|>=|\+=|->|\?\.|[^\s\w])
+""", re.X | re.M)  # unterminated strings and comments end at the line or file end: never rescanned
+_GRADLE_COORD = re.compile(
+    r"(?P<group>[A-Za-z$][\w.\-${}]*):(?P<artifact>[\w.\-${}]+)(?::(?P<version>[^:@]+))?(?::[\w.\-]+)?(?:@\w+)?")
+_GRADLE_CONF = re.compile(
+    r"(?i)(?:implementation|api|compileonly|runtimeonly|compile|runtime|classpath|processor|platform|kapt|ksp)$")
 _SCOPE = re.compile(r"^(?:(?:rootProject|project)\.)?(?:ext\.|extra\.)?")
-_ASSIGN = re.compile(r"""(?m)^[ \t]*(?:(?:def|val|var|String|final)\s+)?(?P<lhs>[A-Za-z_][\w.]*(?:\[\s*['"][\w.\-]+['"]\s*\])?)\s*(?P<op>\+?=)(?!=)\s*""")
-_EXTRA_SET = re.compile(r"""(?:\bset|\bextra\.set|\bext\.set)\s*\(\s*['"](?P<name>[\w.\-]+)['"]\s*,\s*""")
-_BY_EXTRA = re.compile(r"""\bval\s+(?P<name>\w+)\s+by\s+extra\s*\(\s*""")
+_DECL = {"def", "val", "var", "final", "String", "private"}
+# Calls that wrap a coordinate without being its configuration: testImplementation platform('g:bom:1').
+_WRAPPERS = {"platform", "enforcedPlatform", "listOf", "setOf", "arrayOf", "mutableListOf", "mutableSetOf",
+             "testFixtures", "variantOf"}
+_NOT_CONF = {"return", "in", "new", "if", "else", "assert", "throw", "println", "print", "case", "when", "is", "as",
+             *_DECL}
+_ACCESSOR_SUFFIX = {"get", "asProvider", "version"}  # libs.x.get(): still library x
+_DYNAMIC_VERSION = re.compile(r"[\[\]\(\),+]|^latest\.")
 
 
-def _blank_comments(text: str) -> str:
-    """The text with comments replaced by spaces (newlines kept, so line numbers still hold)."""
-    def blank(m: re.Match[str]) -> str:
-        s = m[0]
-        return re.sub(r"[^\n]", " ", s) if s.startswith("/") else s
-    return _SCRIPT_TOKEN.sub(blank, text)
+class _Tok:
+    __slots__ = ("kind", "text", "start")
+
+    def __init__(self, kind: str, text: str, start: int) -> None:
+        self.kind, self.text, self.start = kind, text, start
 
 
-def _literal(expr: str) -> tuple[str, bool] | None:
-    """A string literal's content and whether it interpolates ($ is live only in double quotes)."""
-    expr = expr.strip()
-    if m := _GROOVY_STRING.fullmatch(expr):
-        quote = m[0][0]
-        width = 3 if m[0].startswith(quote * 3) else 1
-        return m[0][width:-width], quote == '"'
+def _tokens(text: str) -> tuple[list[_Tok], list[int], list[int]]:
+    """The script's tokens (comments left out), each one's enclosing open bracket, and each
+    bracket's partner (-1 where there is none)."""
+    toks = [_Tok(m.lastgroup or "", m[0], m.start()) for m in _TOKEN.finditer(text) if m.lastgroup != "comment"]
+    parent, match = [-1] * len(toks), [-1] * len(toks)
+    stack: list[int] = []
+    for i, t in enumerate(toks):
+        parent[i] = stack[-1] if stack else -1
+        if t.kind == "op" and t.text in ("(", "[", "{"):
+            stack.append(i)
+        elif t.kind == "op" and t.text in (")", "]", "}") and stack:
+            j = stack.pop()
+            match[i], match[j] = j, i
+            parent[i] = stack[-1] if stack else -1
+    return toks, parent, match
+
+
+def _str_value(tok: _Tok) -> tuple[str, bool]:
+    """A string token's content, and whether it interpolates ($ is live only in double quotes)."""
+    s, q = tok.text, tok.text[0]
+    width = 3 if s.startswith(q * 3) and len(s) >= 3 else 1
+    body = s[width:]
+    if len(body) >= width and body.endswith(q * width):
+        body = body[:-width]
+    return body, q == '"'
+
+
+def _expr(tok: _Tok) -> str | None:
+    """One value token as kept for later resolution: a string ("$..." kept for interpolation; a $ in
+    single quotes escaped), a reference to another name (as ${name}), or None."""
+    if tok.kind == "str":
+        body, live = _str_value(tok)
+        return body if live else body.replace("$", "\\$")
+    if tok.kind == "name" and tok.text not in ("true", "false", "null"):
+        return "${" + tok.text + "}"
     return None
 
 
-def _expression(expr: str) -> str | None:
-    """A value as it is kept for later resolution: a string literal ("$..." kept for interpolation),
-    a reference to another variable (as ${name}), or None when it is computed some other way."""
-    if (lit := _literal(expr)) is not None:
-        text, live = lit
-        return text if live else text.replace("$", "\\$")
-    expr = expr.strip()
-    if re.fullmatch(r"[A-Za-z_][\w.]*", expr) and expr not in ("true", "false", "null"):
-        return "${" + expr + "}"
-    return None
+def _ends_statement(text: str, toks: list[_Tok], i: int) -> bool:
+    """Whether token i is the last of its statement."""
+    if i + 1 >= len(toks):
+        return True
+    t, nxt = toks[i], toks[i + 1]
+    return nxt.text in (";", "}") or "\n" in text[t.start + len(t.text):nxt.start]
 
 
-def _balanced(text: str, start: int, open_: str, close: str) -> int:
-    """The index just past the bracket that closes the one at `start`, skipping strings."""
-    depth, i = 0, start
-    while i < len(text):
-        if m := _GROOVY_STRING.match(text, i):
-            i = m.end()
-            continue
-        if text[i] == open_:
-            depth += 1
-        elif text[i] == close:
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return len(text)
+def _starts_statement(text: str, toks: list[_Tok], i: int) -> bool:
+    if i == 0:
+        return True
+    prev = toks[i - 1]
+    return prev.text in ("{", ";", "}") or "\n" in text[prev.start + len(prev.text):toks[i].start]
 
 
-def _split_top(body: str) -> list[str]:
-    """`body` split at the commas that are not inside brackets or strings."""
-    parts, depth, last, i = [], 0, 0, 0
-    while i < len(body):
-        if m := _GROOVY_STRING.match(body, i):
-            i = m.end()
-            continue
-        c = body[i]
-        if c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-        elif c == "," and depth == 0:
-            parts.append(body[last:i])
-            last = i + 1
-        i += 1
-    parts.append(body[last:])
-    return [p.strip() for p in parts if p.strip()]
-
-
-def _map_entries(body: str, kotlin: bool) -> dict[str, str | None]:
+def _map_entries(toks: list[_Tok], parent: list[int], open_: int, close: int) -> dict[str, str | None]:
+    """[k: v, ...] or mapOf("k" to v, ...): each key and its value (None when not a plain value)."""
     out: dict[str, str | None] = {}
-    for part in _split_top(body):
-        sep = re.match(r"""\s*(['"]?)(?P<key>[\w.\-]+)\1\s*""" + (r"to\b" if kotlin else ":"), part)
-        if sep:
-            out[sep["key"]] = _expression(part[sep.end():])
+    entry: list[_Tok] = []
+    for i in range(open_ + 1, close + 1):
+        if i == close or (toks[i].text == "," and parent[i] == open_):
+            if len(entry) >= 3 and entry[0].kind in ("name", "str") and entry[1].text in (":", "to"):
+                key = _str_value(entry[0])[0] if entry[0].kind == "str" else entry[0].text
+                out[key] = _expr(entry[2]) if len(entry) == 3 else None
+            entry = []
+        else:
+            entry.append(toks[i])
     return out
-
-
-def _line_end(text: str, start: int) -> str:
-    end = text.find("\n", start)
-    return text[start:end if end >= 0 else len(text)]
 
 
 def _script_vars(text: str, into: dict, kotlin: bool) -> None:
     """Add to `into` what a build script assigns: scalars, and maps of versions or coordinates.
     A name the script assigns twice with values that differ (if/else branches, say) is unknown:
     which branch runs is decided when the build runs, so neither is assumed."""
-    text = _blank_comments(text)
+    toks, parent, match = _tokens(text)
     assigned: set[tuple[int, str]] = set()
     ambiguous: set[tuple[int, str]] = set()
 
@@ -532,22 +543,49 @@ def _script_vars(text: str, into: dict, kotlin: bool) -> None:
         assigned.add(here)
         target[key] = value
 
-    for m in _ASSIGN.finditer(text):
-        lhs = _SCOPE.sub("", m["lhs"])
-        parts = re.sub(r"""\[\s*['"]([\w.\-]+)['"]\s*\]""", r".\1", lhs).split(".")
-        rest = text[m.end():]
-        opener = re.match(r"\[|(?:mutableMapOf|mapOf|hashMapOf)\s*\(", rest)
-        if opener and len(parts) == 1:
-            start = m.end() + opener.end() - 1
-            close = "]" if text[start] == "[" else ")"
-            entries = _map_entries(text[start + 1:_balanced(text, start, text[start], close) - 1], kotlin)
+    n = len(toks)
+    for i, t in enumerate(toks):
+        if t.kind != "name" or t.text in _DECL:
+            continue
+        # set("name", value), ext.set(...), extra.set(...)
+        if t.text in ("set", "ext.set", "extra.set", "project.ext.set") and i + 4 < n and toks[i + 1].text == "(" \
+                and toks[i + 2].kind == "str" and toks[i + 3].text == ",":
+            close = match[i + 1]
+            put(into, _str_value(toks[i + 2])[0], _expr(toks[i + 4]) if close == i + 5 else None)
+            continue
+        # val name by extra(value)
+        if i + 4 < n and toks[i + 1].text == "by" and toks[i + 2].text == "extra" and toks[i + 3].text == "(":
+            put(into, t.text, _expr(toks[i + 4]) if match[i + 3] == i + 5 else None)
+            continue
+        start = i - 1 if i and toks[i - 1].text in _DECL else i
+        if not _starts_statement(text, toks, start):
+            continue
+        lhs, k = _SCOPE.sub("", t.text), i + 1
+        key = None
+        if k + 2 < n and toks[k].text == "[" and toks[k + 1].kind == "str" and toks[k + 2].text == "]":
+            key, k = _str_value(toks[k + 1])[0], k + 3
+        if k + 1 >= n or toks[k].text not in ("=", "+="):
+            continue
+        op, v = toks[k].text, k + 1
+        if lhs in ("ext", "extra") and key:
+            lhs, key = key, None
+        parts = lhs.split(".") + ([key] if key else [])
+        opener = v if toks[v].text == "[" else v + 1 if (
+            toks[v].text in ("mapOf", "mutableMapOf", "hashMapOf", "linkedMapOf") and v + 1 < n
+            and toks[v + 1].text == "(") else None
+        if opener is not None and len(parts) == 1:
+            close = match[opener]
+            body = range(opener + 1, close if close > 0 else n)
+            if toks[opener].text == "[" and not any(toks[j].text == ":" and parent[j] == opener for j in body):
+                continue  # a list, not a map: read where it is used as a dependency
+            entries = _map_entries(toks, parent, opener, close if close > 0 else n)
             existing = into.get(parts[0])
-            if m["op"] == "+=" and isinstance(existing, dict):
+            if op == "+=" and isinstance(existing, dict):
                 existing.update(entries)
             else:
                 into[parts[0]] = entries
             continue
-        value = _expression(_line_end(text, m.end()).rstrip(" ;"))
+        value = _expr(toks[v]) if _ends_statement(text, toks, v) else None
         if value and (ref := re.fullmatch(r"\$\{(.+)\}", value)) and isinstance(_lookup(into, ref[1]), dict):
             into[".".join(parts)] = _lookup(into, ref[1])  # another name for a map (ext.x = rootProject.x)
             continue
@@ -555,10 +593,6 @@ def _script_vars(text: str, into: dict, kotlin: bool) -> None:
             put(into[parts[0]], parts[1], value)
         else:
             put(into, ".".join(parts), value)
-    for pattern in (_EXTRA_SET, _BY_EXTRA):
-        for m in pattern.finditer(text):
-            end = _balanced(text, m.end() - 1, "(", ")") - 1
-            put(into, m["name"], _expression(text[m.end():end]))
 
 
 def _lookup(scope: dict, chain: str) -> str | None | dict:
@@ -573,7 +607,8 @@ def _lookup(scope: dict, chain: str) -> str | None | dict:
 
 
 def _interpolate(raw: str | None, scope: dict, kotlin: bool, depth: int = 0) -> str | None:
-    """`raw` with its $name, $map.key and ${...} references filled in; None if any is unknown."""
+    """`raw` with its $name, $map.key and ${...} references filled in; None if any is unknown.
+    Kotlin templates take one name ($a.b is $a then ".b"); Groovy's take a dotted chain."""
     if raw is None or depth > 8:
         return None
     missing = False
@@ -602,86 +637,189 @@ def _gradle_root(path: Path) -> Path:
     return path.parent
 
 
-def _applied(path: Path, text: str, root: Path, seen: set[Path]) -> list[Path]:
-    """The scripts `path` applies (apply from: ...), in order, depth first, within `root`."""
-    out = []
-    for m in _GRADLE_APPLY.finditer(_blank_comments(text)):
-        ref = re.sub(r"\$\{?(?:rootDir|rootProject\.projectDir|rootProject\.rootDir)\}?", lambda _: root.as_posix(), m["path"])
-        ref = re.sub(r"\$\{?(?:projectDir|project\.projectDir)\}?", lambda _: path.parent.as_posix(), ref)
-        if "$" in ref or ref.startswith(("http:", "https:")):
+def _label(path: Path, root: Path) -> str:
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+
+
+def _read_build_file(path: Path, root: Path, notes: list[str]) -> str | None:
+    """A file of the build, or None (with a note) when it is outside the build or too large."""
+    label = _label(path, root)
+    if not path.resolve().is_relative_to(root.resolve()):
+        notes.append(f"{label} points outside the build and was not read.")
+        return None
+    if path.stat().st_size > _GRADLE_MAX_BYTES:
+        notes.append(f"{label} is larger than {_GRADLE_MAX_BYTES // 1_000_000} MB and was not read.")
+        return None
+    return path.read_text(encoding="utf-8", errors="ignore")
+
+
+def _apply_refs(text: str) -> list[tuple[str | None, bool, str]]:
+    """What `apply from:` names in a script: (path text or None if computed, interpolates, base),
+    base being 'root' for rootProject.file(...) and 'project' otherwise."""
+    toks, _, _ = _tokens(text)
+    out: list[tuple[str | None, bool, str]] = []
+    n = len(toks)
+    for i, t in enumerate(toks):
+        if t.text != "apply":
             continue
-        script = (path.parent / ref).resolve()
-        if script in seen or not script.is_file() or not script.is_relative_to(root.resolve()):
+        k = i + 2 if i + 1 < n and toks[i + 1].text == "(" else i + 1
+        if not (k + 1 < n and toks[k].text == "from" and toks[k + 1].text in (":", "=")):
             continue
-        seen.add(script)
-        out += [script, *_applied(script, script.read_text(encoding="utf-8", errors="ignore"), root, seen)]
+        k += 2
+        base = "project"
+        if k + 1 < n and toks[k].text in ("file", "project.file", "rootProject.file") and toks[k + 1].text == "(":
+            base, k = ("root" if toks[k].text.startswith("rootProject") else "project"), k + 2
+        if k < n and toks[k].kind == "str":
+            out.append((*_str_value(toks[k]), base))
+        else:
+            out.append((None, False, base))
     return out
 
 
-def _catalog(root: Path) -> tuple[dict[str, tuple[str, str | None]], dict[str, list[str]]]:
-    """gradle/libs.versions.toml as (alias -> (group:artifact, version), bundle -> aliases), with
-    aliases in accessor form (jackson-databind -> jackson.databind)."""
-    path = root / "gradle" / "libs.versions.toml"
-    if not path.is_file():
-        return {}, {}
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as exc:
-        raise Unreadable(f"gradle/libs.versions.toml is not valid TOML ({exc})") from exc
+def _applied(text: str, label: str, project_dir: Path, root: Path, seen: set[Path],
+             notes: list[str]) -> list[tuple[Path, str]]:
+    """The scripts a script applies (apply from: ...), with their text, in the order Gradle runs
+    them (depth first). Paths resolve against the project's folder, as Gradle's project.file()
+    does, also inside an applied script. Only files of the build are read; what is not followed is
+    said in `notes`."""
+    def targets(script_text: str, script_label: str) -> list[Path]:
+        out = []
+        for ref, live, base in _apply_refs(script_text):
+            def skip(why: str, shown: str | None = ref) -> None:
+                notes.append(f"{script_label}: apply from {shown!r} not followed ({why}).")
+            if ref is None:
+                skip("the path is computed when the build runs", "<expression>")
+                continue
+            path = ref
+            if live:
+                path = re.sub(r"\$\{?(?:rootDir|rootProject\.projectDir|rootProject\.rootDir)\}?",
+                              lambda _: root.as_posix(), path)
+                path = re.sub(r"\$\{?(?:projectDir|project\.projectDir)\}?", lambda _: project_dir.as_posix(), path)
+            path = path.replace("\\\\", "/").replace("\\", "/")
+            if re.match(r"(?i)[a-z][a-z0-9+.\-]*://", path):
+                skip("a URL; nothing is fetched")
+            elif "$" in path:
+                skip("it uses a value set when the build runs")
+            elif re.match(r"[A-Za-z]:/", path) and os.name != "nt":
+                skip("a Windows drive path")
+            else:
+                script = ((root if base == "root" else project_dir) / path).resolve()
+                if not script.is_relative_to(root.resolve()):
+                    skip("outside the build")
+                elif not script.is_file():
+                    skip("not found")
+                else:
+                    out.append(script)
+        return out
 
-    def version(v: object) -> str | None:
-        if isinstance(v, str):
-            return v
-        if isinstance(v, dict):
-            if "ref" in v:
-                return version((data.get("versions") or {}).get(v["ref"]))
-            for key in ("strictly", "require", "prefer"):
-                if isinstance(v.get(key), str):
-                    return str(v[key])
-        return None
-
-    libraries: dict[str, tuple[str, str | None]] = {}
-    for alias, entry in (data.get("libraries") or {}).items():
-        if isinstance(entry, str):
-            group, artifact, *ver = entry.split(":")
-            name, ver_ = f"{group}:{artifact}", (ver[0] if ver else None)
-        elif isinstance(entry, dict):
-            name = entry.get("module") or f"{entry.get('group')}:{entry.get('name')}"
-            ver_ = version(entry.get("version"))
-        else:
+    out: list[tuple[Path, str]] = []
+    stack = [(p, 1) for p in reversed(targets(text, label))]
+    while stack:
+        script, depth = stack.pop()
+        if script in seen:
+            continue  # applied already: a cycle, or applied twice
+        seen.add(script)
+        if depth > _GRADLE_MAX_DEPTH:
+            notes.append(f"apply from: is nested more than {_GRADLE_MAX_DEPTH} levels deep; "
+                         f"{_label(script, root)} and what it applies were not read.")
             continue
-        libraries[_accessor(alias)] = (name, ver_)
-    bundles = {_accessor(b): [_accessor(a) for a in aliases]
-               for b, aliases in (data.get("bundles") or {}).items() if isinstance(aliases, list)}
-    return libraries, bundles
+        if len(out) >= _GRADLE_MAX_SCRIPTS:
+            notes.append(f"More than {_GRADLE_MAX_SCRIPTS} scripts are applied; the rest were not read.")
+            break
+        script_text = _read_build_file(script, root, notes)
+        if script_text is None:
+            continue
+        out.append((script, script_text))
+        stack += [(p, depth + 1) for p in reversed(targets(script_text, _label(script, root)))]
+    return out
+
+
+def _gradle_scope(path: Path, text: str, root: Path, notes: list[str]) -> dict:
+    """What the build's own scripts define, as seen from build file `path`."""
+    scope: dict = {}
+    props = root / "gradle.properties"
+    if props.is_file() and (props_text := _read_build_file(props, root, notes)) is not None:
+        for line in props_text.splitlines():
+            if (m := re.match(r"\s*([\w.\-]+)\s*[=:]\s*(.*?)\s*$", line)) and not line.lstrip().startswith(("#", "!")):
+                scope[m[1]] = m[2].replace("$", "\\$")  # a properties value is text: no interpolation
+    seen: set[Path] = {path.resolve()}
+    scripts: list[tuple[Path, str]] = []
+    for name in ("build.gradle", "build.gradle.kts"):
+        top = root / name
+        if top.is_file() and top.resolve() not in seen:
+            seen.add(top.resolve())
+            if (top_text := _read_build_file(top, root, notes)) is not None:
+                scripts += [*_applied(top_text, name, root, root, seen, notes), (top, top_text)]
+    scripts += _applied(text, _label(path, root), path.parent, root, seen, notes)
+    for script, script_text in scripts:
+        _script_vars(script_text, scope, script.suffix == ".kts")
+    _script_vars(text, scope, path.suffix == ".kts")
+    return scope
 
 
 def _accessor(alias: str) -> str:
     return re.sub(r"[-_.]", ".", alias)
 
 
-def _gradle_scope(path: Path, text: str) -> tuple[dict, Path]:
-    """What the build's own scripts define, as seen from build file `path`."""
-    root = _gradle_root(path)
-    scope: dict = {}
-    props = root / "gradle.properties"
-    if props.is_file():
-        for line in props.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if (m := re.match(r"\s*([\w.\-]+)\s*[=:]\s*(.*?)\s*$", line)) and not line.lstrip().startswith(("#", "!")):
-                scope[m[1]] = m[2].replace("$", "\\$")
-    seen: set[Path] = {path.resolve()}
-    scripts: list[Path] = []
-    for name in ("build.gradle", "build.gradle.kts"):
-        top = root / name
-        if top.is_file() and top.resolve() != path.resolve():
-            seen.add(top.resolve())
-            top_text = top.read_text(encoding="utf-8", errors="ignore")
-            scripts += [*_applied(top, top_text, root, seen), top]
-    scripts += _applied(path, text, root, seen)
-    for script in scripts:
-        _script_vars(script.read_text(encoding="utf-8", errors="ignore"), scope, script.suffix == ".kts")
-    _script_vars(text, scope, path.suffix == ".kts")
-    return scope, root
+def _catalog(root: Path, notes: list[str]) -> tuple[dict[str, tuple[str, str | None]], dict[str, list[str]]]:
+    """gradle/libs.versions.toml as (alias -> (group:artifact, version), bundle -> aliases), with
+    aliases in accessor form (jackson-databind -> jackson.databind). An entry that is not a library
+    is skipped with a note; references to it are then listed as unresolved."""
+    path = root / "gradle" / "libs.versions.toml"
+    label = "gradle/libs.versions.toml"
+    if not path.is_file() or (text := _read_build_file(path, root, notes)) is None:
+        return {}, {}
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise Unreadable(f"{label} is not valid TOML ({exc})") from exc
+    sections = {s: data.get(s, {}) for s in ("versions", "libraries", "bundles")}
+    for section, value in sections.items():
+        if not isinstance(value, dict):
+            raise Unreadable(f"{label}: [{section}] is not a table")
+    versions = sections["versions"]
+
+    def version(v: object, depth: int = 0) -> str | None:
+        if isinstance(v, str):
+            return v
+        if isinstance(v, dict) and depth < 4:
+            if isinstance(v.get("ref"), str):
+                return version(versions.get(v["ref"]), depth + 1)
+            for key in ("prefer", "require", "strictly"):  # prefer is what resolves when it fits
+                if isinstance(v.get(key), str):
+                    return str(v[key])
+        return None
+
+    libraries: dict[str, tuple[str, str | None]] = {}
+    origin: dict[str, str] = {}
+    for alias, entry in sections["libraries"].items():
+        coord: tuple[str, str | None] | None = None
+        if isinstance(entry, str):
+            parts = entry.split(":")
+            if len(parts) in (2, 3) and all(parts[:2]):
+                coord = (f"{parts[0]}:{parts[1]}", parts[2] if len(parts) == 3 else None)
+        elif isinstance(entry, dict):
+            module, group, name = entry.get("module"), entry.get("group"), entry.get("name")
+            if isinstance(module, str) and module.count(":") == 1 and all(module.split(":")):
+                coord = (module, version(entry.get("version")))
+            elif module is None and isinstance(group, str) and isinstance(name, str) and group and name:
+                coord = (f"{group}:{name}", version(entry.get("version")))
+        if coord is None:
+            notes.append(f"{label}: library {alias!r} does not name a group and artifact; skipped.")
+            continue
+        key = _accessor(alias)
+        if key in libraries:
+            notes.append(f"{label}: libraries {origin[key]!r} and {alias!r} are the same accessor (libs.{key}); "
+                         f"the first is used.")
+            continue
+        libraries[key], origin[key] = coord, alias
+    bundles: dict[str, list[str]] = {}
+    for bundle, aliases in sections["bundles"].items():
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            notes.append(f"{label}: bundle {bundle!r} is not a list of library names; skipped.")
+            continue
+        bundles[_accessor(bundle)] = [_accessor(a) for a in aliases]
+    return libraries, bundles
 
 
 def _coordinate(coord: str, scope: dict, kotlin: bool, live: bool) -> tuple[str, str | None] | None:
@@ -697,53 +835,172 @@ def _coordinate(coord: str, scope: dict, kotlin: bool, live: bool) -> tuple[str,
     return f"{group}:{artifact}", _interpolate(m["version"], scope, kotlin) if m["version"] else None
 
 
-def gradle(path: Path, text: str) -> list[Package]:
-    kotlin = path.suffix == ".kts"
-    scope, root = _gradle_scope(path, text)
-    libraries, bundles = _catalog(root)
-    libs_map: dict[str, str | None] = scope["libs"] if isinstance(scope.get("libs"), dict) else {}
+def _fixed(version: str | None) -> tuple[str | None, bool]:
+    """A declared version as one version, and whether it was dynamic. '1.0!!' (strictly 1.0) is
+    1.0; a range, '1.+' or 'latest.release' is no one version."""
+    if not version:
+        return None, False
+    if "!!" in version:
+        strict, _, prefer = version.partition("!!")
+        version = prefer or strict
+    return (None, True) if _DYNAMIC_VERSION.search(version) else (version, False)
 
-    def from_libs(accessor: str) -> list[tuple[str, str | None]] | None:
-        """What libs.<accessor> names: the longest prefix that is a library or a bundle
-        (so libs.x.get() and libs.x.asProvider() still resolve), or None."""
-        parts = accessor.split(".")
-        for n in range(len(parts), 0, -1):
-            key = ".".join(parts[:n])
-            if key in libs_map:
-                raw = libs_map[key]
-                coord = _coordinate(raw, scope, kotlin, True) if raw else None
-                return [coord] if coord else None
-            if key in libraries:
-                return [libraries[key]]
-            if key.startswith("bundles.") and key[8:] in bundles:
-                return [libraries[a] for a in bundles[key[8:]] if a in libraries]
+
+def _context(toks: list[_Tok], parent: list[int], match: list[int], i: int,
+             depth: int = 0) -> tuple[str, str] | None:
+    """What token i is an argument of: ('conf', configuration) for a dependency declaration,
+    ('const', name) for an element of a value assigned to a name, or None (a comparison, a map
+    value, an expression)."""
+    if depth > 32 or i <= 0:
         return None
+    prev = toks[i - 1]
+    if prev.kind == "name":  # command form: implementation 'g:a:1'
+        seg = prev.text.rsplit(".", 1)[-1]
+        return None if seg in _NOT_CONF else ("conf", seg)
+    if prev.text in ("(", ",", "["):
+        k = parent[i]
+        if k < 0:
+            return None
+        if toks[k].text == "[":
+            return _context(toks, parent, match, k, depth + 1)
+        if toks[k].text == "(" and k > 0:
+            callee = toks[k - 1]
+            if callee.kind == "str":  # Kotlin: "implementation"("g:a:1")
+                return ("conf", _str_value(callee)[0])
+            if callee.kind == "name":
+                seg = callee.text.rsplit(".", 1)[-1]
+                if seg in _WRAPPERS:
+                    return _context(toks, parent, match, k - 1, depth + 1)
+                return None if seg in _NOT_CONF else ("conf", seg)
+        return None
+    if prev.text in ("=", "+=") and i >= 2 and toks[i - 2].kind == "name":
+        return ("const", _SCOPE.sub("", toks[i - 2].text))
+    if prev.text == "+" and i >= 2:  # a + [b]: the context of the whole sum
+        j = i - 2
+        if toks[j].text in (")", "]") and match[j] >= 0:
+            j = match[j] - (1 if toks[match[j]].text == "(" and match[j] > 0 and toks[match[j] - 1].kind == "name" else 0)
+        return _context(toks, parent, match, j, depth + 1)
+    return None
 
-    out = []
-    for n, line in enumerate(_blank_comments(text).splitlines(), 1):
-        found: list[tuple[str, str | None, str]] = []
-        for m in _GRADLE_STRING.finditer(line):
-            coord = _coordinate(m["coord"], scope, kotlin, m["q"] == '"')
-            # 'group:artifact' with no version is a dependency only in a dependency configuration
-            # (its version then comes from a platform or BOM); elsewhere it may be a task path or a label.
-            if coord and (m["coord"].count(":") >= 2 or _GRADLE_CONF.search(m["conf"])):
-                found.append((*coord, m["conf"]))
-        if libs_map or libraries:
-            for m in _GRADLE_REF.finditer(line):
-                accessor = m[2][1:]
-                if accessor.startswith(("versions.", "plugins.")):
-                    continue
-                resolved = from_libs(accessor)
-                if resolved is None:  # a reference the build's scripts do not define: listed, not dropped
-                    resolved = [(f"libs.{accessor}", None)]
-                found += [(*c, m["conf"] or "") for c in resolved]
-        for name, version, conf in found:
-            out.append(Package(ecosystem="maven", name=name, version=version, direct=True,
-                               dev=conf.lower().startswith("test"), declared_at=f"{path.name}:{n}"))
-        if java := re.search(r"(?:languageVersion|JavaVersion)\D{0,20}?(\d{1,2})\b", line):
+
+def gradle(path: Path, text: str) -> list[Package]:
+    return gradle_read(path, text)[0]
+
+
+def gradle_read(path: Path, text: str) -> tuple[list[Package], list[str]]:
+    """The packages a Gradle build file declares, and notes on what could not be read or settled."""
+    notes: list[str] = []
+    if len(text) > _GRADLE_MAX_BYTES:
+        return [], [f"{path.name} is larger than {_GRADLE_MAX_BYTES // 1_000_000} MB and was not read."]
+    kotlin = path.suffix == ".kts"
+    root = _gradle_root(path)
+    label = _label(path, root)
+    scope = _gradle_scope(path, text, root, notes)
+    libraries, bundles = _catalog(root, notes)
+    # Maps whose values are coordinates can be named like a catalog: libs.jose4j, deps.jetty.
+    maps = {"libs"} | {k for k, v in scope.items() if isinstance(v, dict)
+                       and any(isinstance(x, str) and _GRADLE_COORD.fullmatch(x) for x in v.values())}
+
+    def from_map(head: str, accessor: str) -> list[tuple[str, str | None]]:
+        """What head.<accessor> names. A shorter prefix is taken only when what follows it is an
+        accessor suffix (libs.x.get()), so an undefined libs.kotlin.stdlib is not libs.kotlin."""
+        parts = accessor.split(".")
+        mapping: dict = scope[head] if isinstance(scope.get(head), dict) else {}
+        for n in range(len(parts), 0, -1):
+            if any(rest not in _ACCESSOR_SUFFIX for rest in parts[n:]):
+                break
+            key = ".".join(parts[:n])
+            if key in mapping:
+                raw = mapping[key]
+                coord = _coordinate(raw, scope, kotlin, True) if isinstance(raw, str) else None
+                return [coord] if coord else [(f"{head}.{key}", None)]
+            if head == "libs" and key in libraries:
+                return [libraries[key]]
+            if head == "libs" and key.startswith("bundles.") and key[8:] in bundles:
+                return [libraries.get(a, (f"libs.{a}", None)) for a in bundles[key[8:]]]
+        return [(f"{head}.{accessor}", None)]  # not defined by the build's files: listed, not dropped
+
+    toks, parent, match = _tokens(text)
+    line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    n = len(toks)
+    # (name, version, context, line, versionless): every library-like thing in a declaring context
+    found: list[tuple[str, str | None, tuple[str, str], int, bool]] = []
+    for i, t in enumerate(toks):
+        items: list[tuple[str, str | None]] = []
+        versionless = False
+        if t.kind == "str":
+            body, live = _str_value(t)
+            if ":" in body and (coord := _coordinate(body, scope, kotlin, live)):
+                items, versionless = [coord], body.count(":") < 2
+        elif t.kind == "name" and "." in t.text and t.text.split(".", 1)[0] in maps \
+                and not (i + 1 < n and toks[i + 1].text in ("=", "+=")):
+            head, accessor = t.text.split(".", 1)
+            if head == "libs" and accessor.split(".")[0] in ("versions", "plugins"):
+                continue
+            if head == "libs" and accessor in ("findLibrary", "findBundle") and i + 2 < n \
+                    and toks[i + 1].text == "(" and toks[i + 2].kind == "str":
+                accessor = ("bundles." if accessor == "findBundle" else "") + _accessor(_str_value(toks[i + 2])[0])
+            items = from_map(head, accessor)
+        elif t.text == "group" and i + 6 < n and toks[i + 1].text in (":", "=") and toks[i + 2].kind == "str" \
+                and toks[i + 3].text == "," and toks[i + 4].text == "name" and toks[i + 5].text in (":", "=") \
+                and toks[i + 6].kind == "str":  # map notation: group: 'g', name: 'a', version: '1'
+            (group, live), (artifact, _) = _str_value(toks[i + 2]), _str_value(toks[i + 6])
+            version = None
+            if i + 10 < n and toks[i + 7].text == "," and toks[i + 8].text == "version" and toks[i + 10].kind == "str":
+                version = _str_value(toks[i + 10])[0]
+            coord = _coordinate(f"{group}:{artifact}" + (f":{version}" if version else ""), scope, kotlin, live)
+            items, versionless = ([coord] if coord else []), version is None
+        if items and (ctx := _context(toks, parent, match, i)):
+            line = bisect.bisect_right(line_starts, t.start)
+            found += [(name, version, ctx, line, versionless) for name, version in items]
+
+    # A list or value assigned to a name is declared where the name is used: its configurations,
+    # through other names it is part of, decide whether it is test-only.
+    consts = {ctx[1] for _, _, ctx, _, _ in found if ctx[0] == "const"}
+    used_as: dict[str, set[str]] = {c: set() for c in consts}
+    part_of: dict[str, set[str]] = {c: set() for c in consts}
+    for i, t in enumerate(toks):
+        name = _SCOPE.sub("", t.text) if t.kind == "name" else ""
+        if name in consts and not (i + 1 < n and toks[i + 1].text in ("=", "+=")):
+            if (ctx := _context(toks, parent, match, i)) and ctx[0] == "conf":
+                used_as[name].add(ctx[1])
+            elif ctx and ctx[0] == "const" and ctx[1] != name:
+                part_of[name].add(ctx[1])
+
+    def confs(const: str, seen: set[str]) -> set[str]:
+        out = set(used_as.get(const, ()))
+        for whole in part_of.get(const, ()):
+            if whole not in seen:
+                out |= confs(whole, seen | {whole})
+        return out
+
+    out: list[Package] = []
+    dynamic: dict[str, str] = {}
+    unused: set[str] = set()
+    for name, raw_version, (kind, where), line, versionless in found:
+        configurations = {where} if kind == "conf" else confs(where, {where})
+        if versionless and not any(_GRADLE_CONF.search(c) for c in configurations):
+            continue  # 'a:b' outside a dependency configuration may be a task path or a label
+        if kind == "const" and not configurations:
+            unused.add(where)
+        version, is_dynamic = _fixed(raw_version)
+        if is_dynamic and raw_version:
+            dynamic[name] = raw_version
+        out.append(Package(ecosystem="maven", name=name, version=version, direct=True,
+                           dev=bool(configurations) and all(c.lower().startswith("test") for c in configurations),
+                           declared_at=f"{path.name}:{line}"))
+    out.sort(key=lambda p: int(p.declared_at.rsplit(":", 1)[1]))
+    if dynamic:
+        notes.append(f"{label}: dynamic versions or ranges, listed with an unknown version: "
+                     + ", ".join(f"{k} ({v})" for k, v in sorted(dynamic.items())) + ".")
+    if unused:
+        notes.append(f"{label}: {', '.join(sorted(unused))} list libraries but are not used in this file, so whether "
+                     f"they are test-only is not known; they are listed as shipped.")
+    for n_, line_text in enumerate(text.splitlines(), 1):
+        if java := re.search(r"(?:languageVersion|JavaVersion)\D{0,20}?(\d{1,2})\b", line_text):
             out.append(Package(ecosystem="runtime", name="java", version=java[1], direct=True,
-                               declared_at=f"{path.name}:{n}"))
-    return out
+                               declared_at=f"{path.name}:{n_}"))
+    return out, notes
 
 
 def nuget_lock(path: Path, text: str) -> list[Package]:

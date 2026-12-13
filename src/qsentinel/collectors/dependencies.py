@@ -83,7 +83,12 @@ class DependenciesCollector(Collector):
             reader = reader_for(path)
             assert reader is not None
             try:
-                packages = reader(path, path.read_text(encoding="utf-8", errors="ignore"))
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                if reader is lockfiles.gradle:
+                    packages, gradle_notes = lockfiles.gradle_read(path, text)
+                    notes += [f"Gradle: {n}" for n in gradle_notes if f"Gradle: {n}" not in notes]
+                else:
+                    packages = reader(path, text)
             except lockfiles.Unreadable as exc:
                 failed.append(f"{relative} ({exc})")
                 continue
@@ -111,8 +116,8 @@ class DependenciesCollector(Collector):
         if unresolved:
             limitations.append(
                 f"Gradle declares {len(unresolved)} librar{'y' if len(unresolved) == 1 else 'ies'} whose version or name its "
-                f"own scripts do not settle (set by a plugin, a platform or BOM, or a value computed when the build runs); "
-                f"they are listed with what is known: {', '.join(sorted(unresolved))}.")
+                f"own scripts do not settle (set by a plugin, a platform or BOM, a dynamic version or range, or a value computed when the build runs); "
+                f"listed with what is known: {', '.join(sorted(unresolved))}.")
         if failed:
             limitations.append(f"Could not read: {', '.join(failed)}.")
         return out, limitations
