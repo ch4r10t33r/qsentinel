@@ -17,6 +17,7 @@ import pytest
 
 from helpers import enrol_reviewer
 from qsentinel import pipeline, review, reviewers
+from qsentinel.engine.scoring import SCORING_VERSION
 from qsentinel.models import Confidence, CryptoAsset, Exposure, Occurrence, Usage
 from qsentinel.review_queue import Queue
 
@@ -179,7 +180,7 @@ def test_sign_off_from_the_queue_is_signed_and_still_refused_while_findings_wait
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     report, registry = "> **DRAFT** not signed off\n# Report\n", reviewers.load(out)
     (out / "run.json").write_text(json.dumps({  # as assess would record it, with nothing left to review
-        **run, "pending_reviews": 0, "report_sha256": review.report_digest(report),
+        **run, "pending_reviews": 0, "report_sha256": review.report_digest(report), "scoring_version": SCORING_VERSION,
         "reviewers_root": {"engagement": registry.engagement, "fingerprint": registry.root}}), encoding="utf-8")
     (out / "report.md").write_text(report, encoding="utf-8")
     monkeypatch.setattr(pipeline, "rerender", lambda out: report)  # this engagement is a stub, never assessed

@@ -52,6 +52,10 @@ def main() -> None:
     parser.add_argument("--version", action="version", version=f"qsentinel {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("init", help="write an engagement manifest for a repository by answering a few questions")
+    p.add_argument("-o", "--out", type=Path, default=Path("engagement.yaml"),
+                   help="manifest to write (default engagement.yaml; asked again, and never overwritten unasked)")
+
     p = sub.add_parser("plan", help="have the planner agent propose targets from client documents")
     p.add_argument("manifest", type=Path)
     p.add_argument("-o", "--out", type=Path, required=True)
@@ -289,7 +293,13 @@ def _who(args, directory: Path | None = None) -> tuple[str, reviewers.Signer | N
 
 
 def _dispatch(args) -> None:
-    if args.command == "reviewer":
+    if args.command == "init":
+        from . import init
+        try:
+            init.main(args.out)
+        except (EOFError, KeyboardInterrupt):
+            sys.exit("\nqsentinel init needs answers from a terminal; nothing was written.")
+    elif args.command == "reviewer":
         if args.reviewer_command == "keygen":
             print(f"private key written to {args.file}; keep it to yourself. Public key to enrol:\n"
                   f"{reviewers.keygen(args.file)}")
@@ -472,9 +482,12 @@ def _dispatch(args) -> None:
         print(f"{len(work)} work item(s) covering {sum(i['findings'] for i in work)} finding(s): {args.file}")
     elif args.command == "diff":
         frm, to, changed = history.compare(args.out, args.frm, args.to)
+        note = history.readiness_note(args.out, args.frm, args.to)
         if args.json:
-            print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
+            print(json.dumps({"from": frm, "to": to, "readiness_note": note, **changed}, indent=2))
             return
+        if note:
+            print(f"note: {note}")
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
               f"{len(changed['accepted'])} accepted as a risk (not resolved), "
               f"{len(changed['reopened'])} re-opened (accepted or rejected before), "

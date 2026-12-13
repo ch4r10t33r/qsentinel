@@ -21,13 +21,53 @@ qsentinel scans an organisation's cryptography and produces a post-quantum (PQ) 
 
 ## Getting started
 
+**In short**, on macOS or Linux with only bash, git and curl:
+
+```bash
+git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && scripts/deploy-local.sh
+```
+
+```bash
+qsentinel init
+```
+
+```bash
+qsentinel run engagement.yaml -o runs/my-repo
+```
+
+Then open `runs/my-repo/report.md`. Each step is explained below.
+
 ### 1. Install
 
-Pick one. Every option gives the same `qsentinel` command.
+**From source, in one command (recommended).** From a clone of this repository:
+
+```bash
+scripts/deploy-local.sh
+```
+
+The script installs whatever is missing ([uv](https://docs.astral.sh/uv), a Python 3.11 or later through uv, and
+Semgrep at the version qsentinel is tested with). Then it does four things:
+
+1. Runs the checks CI runs (lint, type check, tests).
+2. Installs the `qsentinel` command into `~/.local/bin`, with every optional feature.
+3. Builds the `qsentinel:local` container image, if Docker is running.
+4. Runs the example engagement with the command and the image, to prove both work.
+
+Re-run it after `git pull` to update. Open a new terminal afterwards if `qsentinel` is not found: the script
+prints the folder to add to `PATH`.
+
+| Option | What it does |
+|---|---|
+| `--quick` | Skip the checks: a few seconds instead of a few minutes |
+| `--no-image` | Skip the container image. Without Docker the image is skipped anyway, with a note on getting it |
+| `QSENTINEL_EXTRAS=llm,aws` | Install only these optional features (default `llm,aws,azure,gcp`; empty installs none and makes the image smaller) |
+| `--help` | Show these options |
+
+The script does not install Docker or git.
 
 **Standalone executable** (no Python needed). Each [release](https://github.com/ch4r10t33r/qsentinel/releases)
-has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). The repository is
-private, so download with the GitHub CLI:
+has builds for Linux (x86_64, arm64), macOS (Apple silicon) and Windows (x86_64). Download one from the
+releases page, or with the GitHub CLI:
 
 ```bash
 gh release download --repo ch4r10t33r/qsentinel --pattern 'qsentinel-*-linux-x86_64.tar.gz'
@@ -52,38 +92,137 @@ pipx install ./qsentinel-*.whl
 
 Use `pipx install './qsentinel-*.whl[llm]'` for the optional LLM features ([LLM use](#llm-use)).
 
-**Container image:**
-
-The image is private: log in with a GitHub token that has `read:packages`.
-
-```bash
-echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
-docker pull ghcr.io/ch4r10t33r/qsentinel:0.2.0
-```
-
-**From source:**
+**Container image** (public; no login needed). From 0.5.2 it is built for x86_64 and arm64, and Docker pulls
+the one that matches the host. Versions up to 0.5.1 are x86_64 only: on Apple silicon or other arm64 hosts,
+run them with `--platform linux/amd64`.
 
 ```bash
-git clone https://github.com/ch4r10t33r/qsentinel && cd qsentinel && uv sync
+docker pull ghcr.io/ch4r10t33r/qsentinel:latest
 ```
 
-Then prefix commands with `uv run`, for example `uv run qsentinel --version`.
+Check the install:
 
-### 2. Run the example
+```bash
+qsentinel --version
+```
 
-From a clone of the repository:
+### 2. Describe what to scan: `qsentinel init`
+
+qsentinel scans only what an engagement manifest (a YAML file) lists. `qsentinel init` writes one for a code
+repository by asking a few questions. Press Enter to take the default shown in brackets.
+
+```bash
+qsentinel init
+```
+
+| Question | Default | What to answer |
+|---|---|---|
+| Repository to scan | none | A local folder, or a GitHub or GitLab link (`https://…`, `ssh://…` or `git@host:owner/repo`). A link is cloned |
+| Clone it into | `repos/<name>` | Only asked for a link. A folder already holding a checkout can be reused as it is |
+| Client or project ID | the repository's name | A short name for the engagement; it names the report |
+| Use criticality 3 and classification 'internal' for all of them? | yes | Answer `n` to set each detected system's criticality (1 low to 5 business-critical) and data classification (`public`, `internal`, `confidential`, `restricted`) |
+| Profile | `default` | How findings are scored for a sector: `default`, `financial_services` or `telecom`, or the path to your own profile YAML |
+| Authorized by | none (required) | Who approved this scan, for example `Jane Doe, CISO`. It is recorded in the report |
+| Enable the LLM? | no | With it on, finding metadata and source files are sent to the model provider. If yes: the provider (`anthropic`, `bedrock` or `vertex`), and the region and project they need |
+| Write the manifest to | `engagement.yaml` | Any path. An existing file is only overwritten if you say so. `-o <file>` sets the default |
+
+**Systems come from the repository, not from questions.** `init` reads the repository and makes one system for
+each folder that holds its own project file: `package.json`, `pyproject.toml`, `setup.py`, `go.mod`,
+`Cargo.toml`, `pom.xml`, Gradle, `.csproj`, `Gemfile`, `composer.json`, `mix.exs` or `Package.swift`.
+- **Skipped:** tests, examples, fixtures, docs, vendored and build folders.
+- **Names:** each system takes the name its project file gives, else the folder's name.
+- **No double counting:** an outer system leaves out the projects inside it.
+- **The root:** the repository root is a system only if it is a project itself or holds files no project does.
+
+`init` lists what it found before asking about criticality. For a monorepo, the result looks like this:
+
+```yaml
+client_id: shop
+profile: default
+authorized_by: Jane Doe, CISO
+scope:
+  paths:
+  - /home/jane/repos/shop
+systems:
+- name: shop                       # the root: everything the projects below do not hold
+  criticality: 3
+  data_classification: internal
+  targets:
+  - collector: source_code
+    target: /home/jane/repos/shop
+    options:
+      exclude: [packages/api, services/billing]
+  - collector: dependencies
+    target: /home/jane/repos/shop
+    options:
+      exclude: [packages/api, services/billing]
+- name: '@shop/api'                # packages/api/package.json
+  criticality: 3
+  data_classification: internal
+  targets:
+  - {collector: source_code, target: /home/jane/repos/shop/packages/api}
+  - {collector: dependencies, target: /home/jane/repos/shop/packages/api}
+# ... one entry per detected system
+llm:
+  enabled: false
+```
+
+The manifest is checked before it is written, so `run` accepts it as it stands. Edit it afterwards for anything
+`init` does not ask:
+- systems that face the internet (`exposure: external`) or keep signed records for years (`evidence_years`);
+- TLS and SSH endpoints, logs or cloud accounts to scan.
+
+[Engagement manifest](#engagement-manifest) lists every field, and [Collectors](#collectors) every collector.
+
+### 3. Run the scan
+
+```bash
+qsentinel run engagement.yaml -o runs/my-repo
+```
+
+This collects the evidence and writes the report to `runs/my-repo/report.md`. Re-running into the same folder
+keeps earlier reviewer decisions and adds the run to the history. Useful options:
+
+| Option | Use it to |
+|---|---|
+| `--fail-on high` | Fail a build (exit status 3) when an open finding is high or critical ([Gate a build](#gate-a-build-and-show-findings-in-code-scanning)) |
+| `--sarif findings.sarif` | Also write the findings for GitHub code scanning |
+| `--intel <pack>` | Use guidance from `qsentinel intel sync` |
+| `--no-cache` | Ask the LLM agents afresh, rather than reusing their earlier answers |
+
+### 4. Review and sign off
+
+The report says DRAFT until a person has reviewed it.
+
+```bash
+qsentinel review runs/my-repo
+```
+
+This lists what is waiting. Each item has its own command:
+- `qsentinel decide runs/my-repo <id> approve|reject|accept --by "<name>" --reason "<why>"`: rule on a finding.
+- `qsentinel rate runs/my-repo <activity> <0-4> --by "<name>" --reason "<evidence>"`: rate a rubric activity
+  the scan cannot measure.
+- `qsentinel cover runs/my-repo <area> --by "<name>" --reason "<how>"`: record a coverage area you checked by
+  hand.
+
+When nothing is left, issue the report:
+
+```bash
+qsentinel signoff runs/my-repo --by "<name>"
+```
+
+[Assess a code repository](#assess-a-code-repository) walks through review in detail. With reviewers enrolled,
+`--as <id> --key <file>` replaces `--by` ([Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue)).
+
+### Try the example first
+
+To see a finished report without writing a manifest, from a clone of the repository:
 
 ```bash
 qsentinel run examples/engagement.yaml -o runs/example
 ```
 
-Open `runs/example/report.md`. The example scans a small sample repository and its dependencies,
-and makes one TLS handshake with `example.com`.
-
-### 3. Scan your own code
-
-Follow [Assess a code repository](#assess-a-code-repository). Read
-[Before you start](#how-to-guides) first: only what the manifest's `scope` lists is ever touched.
+The example scans a small sample repository and its dependencies, and makes one TLS handshake with `example.com`.
 
 ### What a run writes
 
@@ -167,16 +306,14 @@ report through review to the exports.
    Each target prints a line such as `acme-api / semgrep / /src/acme-api: 4 observation(s)`, or
    `NOT SCANNED (...)` with the reason.
 
-   **With the container image instead:** the image is private, so log in first with a GitHub token
-   that has `read:packages`. The image runs as uid 10001, which must be able to write the output
+   **With the container image instead:** the image is public, so no login is needed. It runs as uid 10001, which must be able to write the output
    directory. Mount the repository read-only at the path the manifest names, and put the manifest in a
    directory of its own:
 
    ```bash
-   echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
    mkdir -p config runs/acme && cp engagement.yaml config/ && sudo chown 10001 runs/acme
    docker run --rm -v /src/acme-api:/src/acme-api:ro -v "$PWD/config:/work/config:ro" \
-     -v "$PWD/runs/acme:/work/out" ghcr.io/ch4r10t33r/qsentinel:0.2.0 run config/engagement.yaml -o out
+     -v "$PWD/runs/acme:/work/out" ghcr.io/ch4r10t33r/qsentinel:0.5.1 run config/engagement.yaml -o out
    ```
 
 3. Open `runs/acme/report.md`. It starts with `> **DRAFT** Not signed off.` The key sections:
@@ -710,12 +847,10 @@ target), and a Kubernetes cluster or jump host that can read them.
          - {collector: gcp_audit_logs, target: /logs/gcp-kms}
    ```
 
-2. **On Kubernetes**, use the chart in [deploy/helm/qsentinel](deploy/helm/qsentinel). Create the image
-   pull secret as its [values.yaml](deploy/helm/qsentinel/values.yaml) shows, then write
-   `values-acme.yaml`:
+2. **On Kubernetes**, use the chart in [deploy/helm/qsentinel](deploy/helm/qsentinel). The image is public, so no
+   pull secret is needed. Write `values-acme.yaml`:
 
    ```yaml
-   imagePullSecrets: [{name: ghcr}]
    schedule: ""                       # empty: one Job. "0 2 * * 0": a weekly CronJob
    args: ["collect", "/config/engagement.yaml", "-o", "/work/out"]
    extraVolumes:
@@ -736,6 +871,16 @@ target), and a Kubernetes cluster or jump host that can read them.
    filesystem, no capabilities and no service-account token. Set `args` to `["run", ...]` to assess in
    the cluster too. To ship each run, append `"--ship"` to `args` and set `envFromSecret` to a Secret
    holding `QSENTINEL_SHIP_URL` and `QSENTINEL_BUNDLE_KEY`.
+
+   Temporary files and Semgrep's settings and log go to an `emptyDir` at `/tmp` (`tmp.sizeLimit`,
+   256Mi by default; a run uses a few kilobytes). The chart points `TMPDIR`, `XDG_CONFIG_HOME` and
+   `XDG_CACHE_HOME` at it and leaves `HOME` as `/home/qsentinel`, so credentials mounted there
+   (`~/.aws`, `~/.azure`, `~/.config/gcloud`) still resolve. These variables take precedence over
+   `envFromSecret`; to change them, set `extraEnv`.
+
+   > **Upgrading from 0.5.1 or earlier:** if you worked around the missing `/tmp` by mounting your own
+   > volume there through `extraVolumes` and `extraVolumeMounts`, either remove it or set
+   > `tmp.enabled: false`. Otherwise the Job has two mounts at `/tmp` and the API server rejects it.
 
 3. **On a jump host instead**, run `qsentinel collect engagement.yaml -o out`.
 
@@ -839,10 +984,9 @@ addresses.
   mirror port, a network TAP, or cloud traffic mirroring. Use an interface that carries nothing else.
 - Images. The compose file pins `zeek/zeek` by digest; review that digest before an engagement and
   re-pin deliberately, because this container runs with host networking and `NET_ADMIN`. It also pulls
-  `busybox` from Docker Hub. The qsentinel image is private and is used under a local name:
+  `busybox` from Docker Hub. The qsentinel image is public and is used under a local name:
 
   ```bash
-  echo "$GITHUB_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
   docker pull ghcr.io/ch4r10t33r/qsentinel:0.2.0 && docker tag ghcr.io/ch4r10t33r/qsentinel:0.2.0 qsentinel:0.2.0
   ```
 
@@ -975,6 +1119,7 @@ and the collectors (the image has it).
 
 | Command | Where it runs | What it does |
 |---|---|---|
+| `init [-o <file>]` | Anywhere | Asks a few questions and writes an engagement manifest for a repository, with its systems detected from the code; clones a GitHub or GitLab link first |
 | `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--diff <base>] [--baseline <file>] [--write-baseline <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
 | `collect <manifest> -o <dir> [--ship] [--no-cache] [--diff <base>]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
 | `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--baseline <file>] [--write-baseline <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
@@ -1490,7 +1635,9 @@ uv run pytest -q
 ```
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs these on Python 3.11 to 3.13, runs the tests on Windows too, lints and renders the Helm
-chart, and builds the container image.
+chart, and builds the container image. To save Actions minutes, a pull request tests only Python 3.11 and 3.13 and skips
+Windows unless it has the `windows` label (add it to changes that touch file I/O, paths or locking). Every push to
+`main` runs the full set, and changes to Markdown or `docs/` alone run nothing.
 
 **Agents against a live model.** The test suite runs every agent on a stand-in model. Two opt-in checks run them
 on Claude itself, and cost model calls:
@@ -1515,7 +1662,7 @@ it, creating the tag `vX.Y.Z`. Merges that leave the version alone release nothi
 that matches `__version__` by hand still releases that version.
 
 The release workflow ([release.yml](.github/workflows/release.yml)) runs the tests, and builds the wheel and sdist, the standalone executables (each one runs
-the example engagement before it is published) and the container image. It then publishes a GitHub
+the example engagement before it is published) and the container image for x86_64 and arm64, each built and checked on its own architecture. It then publishes a GitHub
 release with `SHA256SUMS` and pushes the image to `ghcr.io/ch4r10t33r/qsentinel`. Publishing to PyPI
 runs only when the repository variable `PUBLISH_PYPI` is `true` and PyPI trusted publishing is set up
 for this workflow.

@@ -29,7 +29,7 @@ from .engine.dependencies import expand
 from .engine.inventory import build_inventory
 from .engine.migration import plan as migration_plan
 from .engine.rubric import Evidence, assess_rubric
-from .engine.scoring import accepted, dismissed, readiness_score, score
+from .engine.scoring import SCORING_VERSION, accepted, dismissed, inventory_counts, readiness_score, score
 from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import LLMConfig, Manifest, Target, load_manifest
@@ -234,7 +234,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         d.used_in_code = any(a.used_in_code for a in mine)
     alerted = [x for x in declared if x.package.alerts]
     migration = migration_plan(manifest, dependencies, assets)
-    readiness = readiness_score(assets, manifest)
+    readiness = readiness_score(assets, manifest, profile)
+    no_risk = inventory_counts(assets, profile)  # left out of readiness, reported beside it
     shipped = [a for a in assets if not a.non_production]
     # Rated findings only: TLS set up in code is counted on its own, below.
     rated = [a for a in shipped if a.kind is not FindingKind.RUNTIME]
@@ -251,6 +252,7 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "assets": sum(not dismissed(a) for a in rated),
         "non_production_assets": len(assets) - len(shipped),
         "readiness_score": readiness,
+        "inventory_no_quantum_risk": no_risk,
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in open_),
         "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in open_),
         "publicly_broken": sum(a.publicly_broken for a in open_),
@@ -294,6 +296,8 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "intel_items": len(items),
         "pending_reviews": waiting,
         "readiness_score": readiness,
+        "scoring_version": SCORING_VERSION,
+        "inventory_no_quantum_risk": no_risk,
         "migration": migration,
         "observations_sha256": hashlib.sha256(bundle.encode()).hexdigest(),
         "manifest_sha256": hashlib.sha256((out / "manifest.yaml").read_bytes()).hexdigest(),
@@ -316,6 +320,7 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
     if previous:
         before_run, before, before_coverage = history.load(previous)
         changes = {"since": before_run["generated"], "snapshot": previous.name,
+                   "readiness_note": history.incomparable_note(before_run, run),
                    **history.changes(before, assets, coverage, before_coverage)}
     text = render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,

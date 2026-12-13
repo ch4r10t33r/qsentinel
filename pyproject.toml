@@ -41,7 +41,7 @@ path = "src/qsentinel/__init__.py"  # the one place the version is set
 packages = ["src/qsentinel"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "examples", "README.md", "pyproject.toml"]
+include = ["src", "tests", "examples", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

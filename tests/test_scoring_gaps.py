@@ -123,8 +123,8 @@ def asset(system_name, risk=0.0, count=1, confidence=Confidence.HIGH, **extra):
 def test_readiness_weights_findings_by_system_criticality():
     """Exposure in a core payments system should move readiness more than the same score in a wiki."""
     m = manifest([{"name": "payments", "criticality": 5}, {"name": "wiki", "criticality": 1}])
-    assert readiness_score([asset("payments", 60), asset("wiki", 0)], m) == 50  # 100 - (5x60 + 1x0) / 6
-    assert readiness_score([asset("payments", 0), asset("wiki", 60)], m) == 90  # 100 - (5x0 + 1x60) / 6
+    assert readiness_score([asset("payments", 60), asset("wiki", 0)], m, load_profile("default")) == 50  # 100 - (5x60 + 1x0) / 6
+    assert readiness_score([asset("payments", 0), asset("wiki", 60)], m, load_profile("default")) == 90  # 100 - (5x0 + 1x60) / 6
 
 
 def test_traffic_raises_risk_within_bounds_and_never_past_the_exposure_cap():
