@@ -211,9 +211,13 @@ def _defects(scored: list[CryptoAsset], refs: dict[str, str], rrefs: dict[str, s
     ]
 
 
+def in_own_exposure(a: CryptoAsset) -> bool:
+    """A finding the Quantum exposure table lists: the summary counts its At risk now column from the same test."""
+    return a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED and a.package is None
+
+
 def _exposure(scored: list[CryptoAsset], kb: KnowledgeBase, refs: dict[str, str], rrefs: dict[str, str]) -> list[str]:
-    own = [a for a in _ranked(scored)
-           if a.kind is FindingKind.EXPOSURE and a.origin is Origin.ADDED and a.package is None]
+    own = [a for a in _ranked(scored) if in_own_exposure(a)]
     return [
         "## Quantum exposure",
         f"In the system's own code, configuration and traffic (dependencies are listed in the next section). "

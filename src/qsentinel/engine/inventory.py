@@ -37,8 +37,7 @@ def classify(asset: CryptoAsset, algo: Algorithm | None, kb: KnowledgeBase) -> N
         asset.nsa_status, asset.kind, asset.publicly_broken = NSAStatus.UNKNOWN, FindingKind.EXPOSURE, False
         return
     asset.algorithm, asset.family, asset.exposure = algo.name, algo.family, algo.exposure
-    asset.recommendation = (algo.replacement.get(asset.role or "") or algo.replacement.get(asset.usage.value)
-                            or algo.replacement.get("default", ""))
+    asset.recommendation = recommendation(asset, algo)
     asset.remedy = remedy(asset, kb.recipe(algo, asset.usage.value, asset.role, asset.protocol,
                                            certificate=asset.fix_route is FixRoute.CERTIFICATE_REISSUE))
     asset.nsa_status = algo.nsa_status(asset.key_bits)
@@ -58,7 +57,8 @@ _RUNTIME_STACK = {"openssl": "openssl", "node": "node", "go": "go", "java": "jav
 _SUFFIX_STACK = {
     ".go": "go", ".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "node", ".mts": "node",
     ".cts": "node", ".jsx": "node", ".tsx": "node", ".java": "java", ".kt": "java", ".kts": "java", ".scala": "java",
-    ".groovy": "java", ".cs": "dotnet", ".fs": "dotnet", ".vb": "dotnet", ".rs": "rust", ".cnf": "openssl",
+    ".groovy": "java", ".properties": "java", ".cs": "dotnet", ".fs": "dotnet", ".vb": "dotnet", ".rs": "rust",
+    ".cnf": "openssl",
 }
 _FILE_STACK = {"sshd_config": "openssh", "ssh_config": "openssh", "nginx.conf": "openssl", "httpd.conf": "openssl",
                "apache2.conf": "openssl", "ssl.conf": "openssl", "go.mod": "go", "cargo.toml": "rust",
@@ -78,13 +78,30 @@ def stacks(asset: CryptoAsset) -> list[str]:
             seen.add(stack)
     if (asset.protocol or "").upper().startswith("SSH"):
         seen.add("openssh")
-    for o in asset.occurrences:
-        if o.location_kind not in (LocationKind.FILE, None):
-            continue
-        path = PurePosixPath(re.sub(r":\d+$", "", o.location).replace("\\", "/"))  # file:line, any separator
-        if stack := _FILE_STACK.get(path.name.lower()) or _SUFFIX_STACK.get(path.suffix.lower()):
+    for o in _files(asset):
+        if stack := _file_stack(o.location):
             seen.add(stack)
     return [s for s in STACKS if s in seen]
+
+
+def _files(asset: CryptoAsset) -> list[Occurrence]:
+    return [o for o in asset.occurrences if o.location_kind in (LocationKind.FILE, None)]
+
+
+def _file_stack(location: str) -> str | None:
+    path = PurePosixPath(re.sub(r":\d+$", "", location).replace("\\", "/"))  # file:line, any separator
+    return _FILE_STACK.get(path.name.lower()) or _SUFFIX_STACK.get(path.suffix.lower())
+
+
+def recommendation(asset: CryptoAsset, algo: Algorithm) -> str:
+    """The knowledge base's advice for the finding's role or usage. Advice written for one stack (keyed
+    stack:role, such as java:client) comes first when the finding's evidence points to that stack alone: one stack,
+    and no file of a language the stacks do not cover (a .c file beside a .java one may run on OpenSSL)."""
+    keys = [k for k in (asset.role or "", asset.usage.value, "default") if k]
+    found = stacks(asset)
+    alone = len(found) == 1 and all(_file_stack(o.location) for o in _files(asset))
+    stacked = [f"{found[0]}:{k}" for k in keys] if alone else []
+    return next((algo.replacement[k] for k in [*stacked, *keys] if algo.replacement.get(k)), "")
 
 
 def remedy(asset: CryptoAsset, recipe: Recipe | None) -> Recipe | None:

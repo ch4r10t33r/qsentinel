@@ -33,9 +33,9 @@ from .engine.scoring import SCORING_VERSION, accepted, dismissed, inventory_coun
 from .intel.proposals import with_overlay
 from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profile, load_rubric
 from .manifest import LLMConfig, Manifest, Target, load_manifest
-from .models import Coverage, Exposure, FindingKind, FixRoute, Observation, Review
+from .models import Coverage, CryptoAsset, Exposure, FindingKind, FixRoute, Observation, Origin, Review
 from .report.cbom import engagement_id, previous_cbom, to_cbom
-from .report.markdown import render
+from .report.markdown import in_own_exposure, render
 
 
 def make_llm(manifest: Manifest) -> LLM | None:
@@ -191,6 +191,18 @@ def rerender(out: Path) -> str:
     return _assess(out, intel_dir, llm, date.fromisoformat(run["assessed_on"]), False, run)
 
 
+def _at_risk_group(a: CryptoAsset) -> str:
+    """The table a finding is listed in, for the summary's at-risk counts: the Quantum exposure table (its At risk
+    now column), dependencies, exposure owned by suppliers, or defects. TLS set up in code is never at risk."""
+    if a.package is not None:
+        return "dependency"
+    if in_own_exposure(a):
+        return "own"
+    if a.kind is FindingKind.EXPOSURE and a.origin is Origin.INHERITED:
+        return "supplier"
+    return "defect" if a.kind is FindingKind.DEFECT else "runtime"
+
+
 def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, allow_llm: bool,
             replay: dict | None) -> str:
     """Assess ``out`` and write its outputs; or, given the ``replay`` of an earlier run.json, only return the report
@@ -256,8 +268,12 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "vulnerable": sum(a.exposure is Exposure.VULNERABLE for a in open_),
         "defects": sum(a.kind is FindingKind.DEFECT and a.risk_score > 0 for a in open_),
         "publicly_broken": sum(a.publicly_broken for a in open_),
-        "hndl_exposed": sum(a.hndl_exposed for a in open_),
-        "evidence_exposed": sum(a.evidence_exposed for a in open_),
+        # The two counts the At risk now column shows (HNDL, evidence), then the same for each other table a
+        # finding at risk can sit in, so every finding at risk is counted once.
+        "hndl_exposed": sum(a.hndl_exposed for a in open_ if _at_risk_group(a) == "own"),
+        "evidence_exposed": sum(a.evidence_exposed for a in open_ if _at_risk_group(a) == "own"),
+        **{f"{g}_{k}_exposed": sum(getattr(a, f"{k}_exposed") for a in open_ if _at_risk_group(a) == g)
+           for g in ("dependency", "supplier", "defect") for k in ("hndl", "evidence")},
         "crypto_dependencies": {s: sum(d.status == s for d in dependencies if not d.non_production)
                                 for s in ("no_support", "upgrade", "unknown", "supported", "post_quantum")},
         "packages_with_high_alerts": sum(any(x.severity in ("high", "critical") for x in d.package.alerts)

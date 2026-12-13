@@ -10,9 +10,19 @@ from test_cbom_locations import SSL, zeek_run
 from test_tls_scan import chain_files, tls_server  # noqa: F401  (chain_files is a fixture)
 
 from helpers import REPO, run, system
-from qsentinel.engine.inventory import classify
+from qsentinel.engine.inventory import build_inventory, classify
 from qsentinel.knowledge import kb_text, load_kb, protocol_family
-from qsentinel.models import STACKS, Confidence, CryptoAsset, Exposure, LocationKind, Occurrence, Package, Usage
+from qsentinel.models import (
+    STACKS,
+    Confidence,
+    CryptoAsset,
+    Exposure,
+    LocationKind,
+    Observation,
+    Occurrence,
+    Package,
+    Usage,
+)
 from qsentinel.report import backlog, dashboard, markdown, recipes
 
 # Exposure classes that call for a change: everything but resistant and post-quantum.
@@ -266,3 +276,29 @@ def test_library_notes_agree_with_the_corrected_recipes():
     assert "OpenSSL 3.5 wheels" not in notes["cryptography"] and "OpenSSL 4.0 from 47.0.0" in notes["cryptography"]
     assert "ML-DSA and SLH-DSA are marked experimental" not in notes[".NET"] and "MLDsa is supported" in notes[".NET"]
     assert "24.6.0 adds ML-DSA to node:crypto" in notes["Node.js"]
+
+
+@pytest.mark.parametrize(("location", "role", "jdk"), [
+    ("src/Tls.java:4", None, True), ("src/Tls.kt:4", "client", True), ("src/Tls.scala:4", "server", True),
+    ("srv.py:2", None, False), ("srv.go:7", "client", False),
+    ("Tls.java:4", "client", False),  # the same context seen in C# too: neither stack's advice alone
+    ("Tls.java:5", "client", False),  # ... or beside C, which the stacks do not cover and may run on OpenSSL
+    ("application.properties:3", None, True),  # Java's configuration format
+    ("app/src/main/java/com/example/Tls.java:4", "client", True),  # Android too, told Android uses Conscrypt
+])
+def test_tls_advice_written_for_one_stack_is_given_only_to_that_stack(location, role, jdk):
+    """#115: the JDK advice is for findings whose evidence is JVM code alone; everything else keeps the
+    TLS-library advice its role gets."""
+    seen = [location] + {"Tls.java:4": ["Tls.cs:9"], "Tls.java:5": ["native/tls.c:12"]}.get(location, [])
+    observations = [Observation(collector="semgrep", system="s", target="/r", location=loc, role=role,
+                                algorithm_raw="TLS key exchange", usage=Usage.KEY_EXCHANGE, protocol="TLS")
+                    for loc in seen]
+    [asset] = build_inventory(observations, load_kb())
+    assert ("JSSE" in asset.recommendation) is jdk
+    if jdk:  # the caveat and the older-JDK option the issue asked for, in every role's text
+        assert "unless another provider such as Conscrypt, BoringSSL or wolfJSSE is installed (Android uses " \
+               "Conscrypt)" in " ".join(asset.recommendation.split())
+        assert "Bouncy Castle 1.87's JSSE provider (BCJSSE) offers the hybrid by default" in asset.recommendation
+        assert "Oracle JDK 21 and earlier do not" in asset.recommendation and "OpenSSL" not in asset.recommendation
+    if role == "client" and not jdk:
+        assert "OpenSSL 3.5 and later offer X25519MLKEM768 first" in asset.recommendation
