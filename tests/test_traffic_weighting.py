@@ -169,8 +169,10 @@ def test_shares_are_computed_per_system_and_test_code_apart_rulings_included():
 
 # tests/data/no_counts: high-confidence findings seen two to four times by probes (no connection counts), in
 # systems scored away from the 90/100 clamps, assessed with the code at origin/main 4951f9f. An engagement
-# without connection counts must score exactly as it did there.
-MAIN_READINESS = 44
+# without connection counts must score exactly as it did there. Readiness was 44 there; scoring version 2
+# (issue #86) counts ECDH key exchange in edge, seen on b.example (62.5) and c.example (62.0), as one use at its
+# worst, 62.5, which makes it 45. The finding scores, which traffic weighting must not move, are as they were.
+MAIN_READINESS = 45
 MAIN_SCORES = {"291b3a5522ae": [62.5, "high"], "2947714c7451": [62.5, "high"], "857e5e42c5f3": [62.0, "high"],
                "888255471e91": [62.7, "high"], "ed423ca44c04": [39.6, "medium"]}
 

@@ -582,6 +582,20 @@ def _inventory_note(counts: dict[str, int]) -> str:
             f"quantum risk under this profile ({kinds}) are inventory, counted here and left out of it.")
 
 
+def full_marks_caveat(readiness: int | None, unscanned: int, unexamined: int) -> str:
+    """Beside a readiness of 100 when coverage is incomplete: no risk was found, which is not the same as none."""
+    if readiness != 100 or not (unscanned or unexamined):
+        return ""
+    gaps = " and ".join(part for part in (f"{unscanned} target(s) could not be scanned" if unscanned else "",
+                                          f"{unexamined} area(s) were not examined" if unexamined else "") if part)
+    return (f"No risk-bearing finding was found, but {gaps}: 100 means nothing found carries quantum risk, "
+            "not that nothing does.")
+
+
+def _full_marks_caveat(readiness: int | None, unscanned: int, unexamined: int) -> str:
+    return f" **{caveat}**" if (caveat := full_marks_caveat(readiness, unscanned, unexamined)) else ""
+
+
 def _changes(changes: dict | None) -> list[str]:
     if changes is None:
         return []
@@ -651,11 +665,11 @@ def _method(profile: Profile) -> list[str]:
         f"x {1 + _most(profile)}, and at most 100; a finding that scores 0 stays 0. Priority caps apply after it, so "
         "traffic alone never makes quantum exposure critical. These weights are not yet calibrated on engagement "
         "data.\n"
-        "- Readiness score = 100 minus the average score of the risk-bearing findings, each finding weighted by "
-        "its system's criticality (1-5): sum(criticality x score) / sum(criticality). Findings with no quantum "
-        "risk under this profile (resistant, post-quantum) are inventory: counted beside the score and left out of "
-        "it, so scanning more sound cryptography neither raises nor lowers it. With findings but none "
-        "risk-bearing it is 100. It is an average, so read it with the "
+        "- Readiness score = 100 minus the average risk of the risk-bearing uses of cryptography, each weighted by "
+        "its system's criticality (1-5): sum(criticality x risk) / sum(criticality). A use is a system, algorithm "
+        "and usage, scored at its worst finding, so how many places it is seen does not move the score. Findings "
+        "with no quantum risk under this profile (resistant, post-quantum) are inventory: counted beside the score "
+        "and left out of it. With findings but none risk-bearing it is 100. It is an average, so read it with the "
         "findings tables: one critical finding can sit behind a high score. A finding a reviewer dismissed, or whose "
         "risk a person accepted, is left out; the exposure overview and the rubric still count an accepted risk, "
         "because the algorithm is still in use.\n"
@@ -716,7 +730,8 @@ def render(
         f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for the "
         "coverage listed below."
         + (f" It excludes {excluded} accepted risk(s), listed under Accepted risks." if excluded else "")
-        + _inventory_note(run.get("inventory_no_quantum_risk") or {}),
+        + _inventory_note(run.get("inventory_no_quantum_risk") or {})
+        + _full_marks_caveat(readiness, sum(not c.ok for c in coverage), sum(not a.settled for a in areas)),
         *_milestones(profile, rubric, rubric_rows),
         *_principal_risks(scored, refs),
         *_changes(changes),

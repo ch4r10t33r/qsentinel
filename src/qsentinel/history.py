@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from .collectors.source_code import NOT_FOR_SECURITY, match_key
-from .engine.scoring import SCORING_VERSION, accepted, dismissed
+from .engine.scoring import SCORING_CHANGES, accepted, dismissed, recorded_scoring_version
 from .models import Coverage, CryptoAsset, FindingKind
 
 HISTORY = "history"
@@ -51,20 +51,17 @@ def _comparable(run: dict) -> dict:
     return {k: v for k, v in run.items() if k not in ("generated", "baseline", "report_sha256")}
 
 
-def scoring_version(run: dict) -> int:
-    """The readiness scoring version a run.json was computed under; runs from before it was recorded were 1."""
-    return int(run.get("scoring_version", 1))
-
-
 def incomparable_note(before: dict, after: dict) -> str:
     """What to say when two runs' readiness scores were computed differently, so their difference means nothing;
     empty when they were computed the same way."""
-    if scoring_version(before) == scoring_version(after):
+    old, new = sorted((recorded_scoring_version(before), recorded_scoring_version(after)))
+    if old == new:
         return ""
+    changed = "; ".join(f"from version {v}, {SCORING_CHANGES[v]}" for v in range(old + 1, new + 1)
+                        if v in SCORING_CHANGES)
     return (f"Readiness scores are not comparable across these assessments: the earlier was computed under "
-            f"scoring version {scoring_version(before)}, the later under {scoring_version(after)} (the current "
-            f"version is {SCORING_VERSION}). Since version 2, findings with no quantum risk (resistant, "
-            "post-quantum) are counted apart and no longer raise readiness; see docs/CALIBRATION.md.")
+            f"scoring version {recorded_scoring_version(before)}, the later under {recorded_scoring_version(after)}"
+            + (f" ({changed})" if changed else "") + "; see docs/CALIBRATION.md.")
 
 
 def runs(out: Path) -> list[Path]:

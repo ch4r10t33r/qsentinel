@@ -17,10 +17,11 @@ from pathlib import Path
 from .. import history, reviewers
 from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
-from ..engine.scoring import accepted, dismissed
+from ..engine.scoring import accepted, dismissed, recorded_scoring_version
 from ..models import CryptoAsset, Priority
 from ..review import ISSUED, report_body
 from . import recipes
+from .markdown import full_marks_caveat
 
 _PRIORITY = list(Priority)
 # Status steps for severity; low is neutral so the eye goes to what needs work. Each is at least 3:1
@@ -259,7 +260,7 @@ def render(out: Path) -> str:
     loaded = [history.load(s) for s in snaps]
     labels = _labels([run for run, _, _ in loaded], snaps)
     readiness = [run.get("readiness_score") for run, _, _ in loaded]
-    versions = [history.scoring_version(run) for run, _, _ in loaded]
+    versions = [recorded_scoring_version(run) for run, _, _ in loaded]
     counts = [_live(assets) for _, assets, _ in loaded]
     carried = _carried(loaded)
     unseen = [Counter(a.priority for a in c) for c in carried]
@@ -288,7 +289,9 @@ def render(out: Path) -> str:
                     f'{f"<small>{escape(note)}</small>" if note else ""}</div>' for k, v, note in [
         ("Readiness", "n/a" if score is None else f"{score}/100",
          "; ".join(note for note in ("may be overstated: coverage gaps" if gone else "",
-                                     f"excludes {risks} accepted risk(s)" if risks else "") if note)),
+                                     f"excludes {risks} accepted risk(s)" if risks else "",
+                                     full_marks_caveat(score, sum(not c.ok for c in coverage or []), len(gaps)))
+                   if note)),
         ("Inventory, no quantum risk", sum(no_risk.values()),
          ", ".join(f"{v} {k.replace('_', '-')}" for k, v in no_risk.items()) + "; left out of readiness"
          if no_risk else ""),
