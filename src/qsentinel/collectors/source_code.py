@@ -61,8 +61,42 @@ MAX_BYTES = 1_000_000
 # Path segments and file names that mark code as not shipped to production.
 NON_PRODUCTION_DIRS = {"test", "tests", "__tests__", "spec", "examples", "example", "scripts", "fixtures",
                        "testdata", "docs", "demo", "e2e", "benchmarks", "vectors", "test-vectors",
-                       "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories"}
+                       "testvectors", "mocks", "mock", "samples", "sample", "__mocks__", "stories",
+                       "testing", "system-tests", "integration-tests", "integration_tests", "functional-tests",
+                       "acceptance-tests", "e2e-tests", "test-common", "test-utils", "testutils"}
+# Names that make a whole target test code when the target folder itself is called that (issue #113), as
+# when a manifest scopes repo/tests as a path of its own. Deliberately narrower than NON_PRODUCTION_DIRS: a
+# service scoped as .../docs, .../scripts, .../examples or .../demo may well ship, and every finding of a target
+# marked this way leaves the score. A target's `production: true` option overrides it.
+TEST_TARGET_NAMES = {"test", "tests", "__tests__", "testing", "e2e", "e2e-tests", "system-tests",
+                     "integration-tests", "integration_tests", "functional-tests", "acceptance-tests",
+                     "test-common", "test-utils", "testutils"}
+PRODUCTION = "production"
 NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+# Files that list class names for a build tool rather than use them (issue #112): GraalVM native-image
+# configuration, and ProGuard or R8 keep rules. A class such as java.security.interfaces.RSAPublicKey kept
+# for reflection is not a use of RSA. These files are not scanned; the limitations name them.
+NATIVE_IMAGE_CONFIGS = {"reflect-config.json", "resource-config.json", "jni-config.json", "proxy-config.json",
+                        "serialization-config.json", "predefined-classes-config.json", "reachability-metadata.json"}
+# A list entry names a class (or a proxy's interfaces) and has no key outside these: a list of objects with
+# any other key, such as {"name": "x", "algorithm": "RSA"}, is not native-image configuration and is read.
+_NATIVE_IMAGE_NAMES = {"name", "type", "interfaces", "classes"}
+_NATIVE_IMAGE_ENTRY = _NATIVE_IMAGE_NAMES | {
+    "condition", "methods", "queriedMethods", "fields", "allDeclaredConstructors", "allPublicConstructors",
+    "allDeclaredMethods", "allPublicMethods", "allDeclaredFields", "allPublicFields", "allDeclaredClasses",
+    "allPublicClasses", "allRecordComponents", "allPermittedSubclasses", "allNestMembers", "allSigners",
+    "queryAllDeclaredConstructors", "queryAllPublicConstructors", "queryAllDeclaredMethods",
+    "queryAllPublicMethods", "unsafeAllocated", "customTargetConstructorClass", "jniAccessible", "serializable"}
+# Every key of a document that is an object.
+_NATIVE_IMAGE_TOP = {"resources", "bundles", "reflection", "jni", "serialization", "types",
+                     "lambdaCapturingTypes", "proxies", "globs", "foreign"}
+NATIVE_IMAGE_DIR_SUFFIXES = {".json", ".properties"}  # under META-INF/native-image/; code there is read
+KEEP_RULES = re.compile(r"(?i)^(?:proguard|r8)(?:[-_.][\w.-]*)?\.(?:cfg|conf)$")
+# A ProGuard or R8 rules file, once comments and {...} member lists are removed: every line an option
+# (-word ...), at least one of them a keep or warning rule.
+_KEEP_OPTION = re.compile(r"^-[a-z]+\b")
+_KEEP_RULE = re.compile(r"^-(?:keep\w*|dontwarn|dontnote|assumenosideeffects|assumevalues|if)\b")
+MAX_NAMED = 10  # skipped files named in a limitation, before "and n more"
 # qsentinel: describes-crypto-begin detection rules: patterns and tables of algorithm names, not their use
 EDWARDS = re.compile(r"(?i)\bed(?:25519|448)\b|\beddsa\b")
 # A PEM block, possibly inside a JSON or code string where line breaks are written as \\n.
@@ -396,10 +430,70 @@ def scan_line(line: str, files: str = "code") -> list[Hit]:
 # qsentinel: describes-crypto-end
 
 
-def is_non_production(relative: PurePath) -> bool:
-    """Tests, examples, scripts and fixtures, judged by path segments below the target and file name."""
-    return bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
+def is_non_production(relative: PurePath, tests_target: bool = False) -> bool:
+    """Tests, examples, scripts and fixtures, judged by file name and by the folders above the file below the
+    target; or every file, when the target itself is a tests folder (``is_tests_target``). Findings marked here
+    are listed apart and leave the score: a production file wrongly marked is a risk hidden, so folders above
+    the target are not looked at (a checkout may sit anywhere, under a folder that happens to be called test)."""
+    return tests_target or bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
         bool(NON_PRODUCTION_FILE.search(relative.name))
+
+
+def is_tests_target(root: Path, options: dict) -> bool:
+    """Whether the target folder's own name marks all of it as tests (issue #113): a manifest that scopes
+    repo/tests as its own path reads tests/docker/Dockerfile as docker/Dockerfile. Only the clear test names of
+    TEST_TARGET_NAMES count, and a target's ``production: true`` option turns it off."""
+    return options.get(PRODUCTION) is not True and root.resolve().name.lower() in TEST_TARGET_NAMES
+
+
+def tests_target_limitation(root: Path) -> str:
+    """The limitation a collector reports for a target ``is_tests_target`` marks, so it is never silent."""
+    return (f"The target folder is named {root.resolve().name!r}: everything found in it is counted as test code, "
+            "listed apart from production and left out of the score. If it ships, set `production: true` in "
+            "the target's options.")
+
+
+def _native_image_shape(text: str) -> bool:
+    """JSON in the shape of native-image configuration: a non-empty list of entries that each name a class and
+    use only native-image keys, or a non-empty object whose every key is a native-image section. An empty list
+    or object names nothing, so it is read like any file (and has nothing to find); invalid or too deeply
+    nested JSON is read too."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    if isinstance(data, dict):
+        return bool(data) and data.keys() <= _NATIVE_IMAGE_TOP
+    return isinstance(data, list) and bool(data) and all(
+        isinstance(e, dict) and bool(e.keys() & _NATIVE_IMAGE_NAMES) and e.keys() <= _NATIVE_IMAGE_ENTRY for e in data)
+
+
+def _keep_rules(text: str) -> bool:
+    """ProGuard or R8 rules: see _KEEP_OPTION and _KEEP_RULE."""
+    lines = [line.strip() for line in re.sub(r"\{[^{}]*\}", "", re.sub(r"#.*", "", text)).splitlines()]
+    lines = [line for line in lines if line]
+    return bool(lines) and all(_KEEP_OPTION.match(line) for line in lines) and any(_KEEP_RULE.match(line) for line in lines)
+
+
+def lists_classes(relative: PurePath, text: str) -> bool:
+    """A file that lists class names for a build tool rather than using them (see NATIVE_IMAGE_CONFIGS): a
+    .json or .properties file under META-INF/native-image/; a file with a native-image configuration name
+    holding JSON of that shape; or a file named for ProGuard or R8 holding only their rules."""
+    parts = [p.lower() for p in relative.parts[:-1]]
+    if relative.suffix.lower() in NATIVE_IMAGE_DIR_SUFFIXES and any(
+            a == "meta-inf" and b == "native-image" for a, b in zip(parts, parts[1:], strict=False)):
+        return True
+    if KEEP_RULES.search(relative.name):
+        return _keep_rules(text)
+    return relative.name.lower() in NATIVE_IMAGE_CONFIGS and _native_image_shape(text)
+
+
+def named(paths: list[str]) -> str:
+    """Up to MAX_NAMED paths in sorted order, then how many more: the walk's folder order depends on the file
+    system, so without sorting, which paths are named would differ between machines."""
+    paths = sorted(paths)
+    more = len(paths) - MAX_NAMED
+    return ", ".join(paths[:MAX_NAMED]) + (f" and {more} more" if more > 0 else "")
 
 
 # The option the pipeline sets for `--diff`: the changed files under the target, relative to it, in POSIX form.
@@ -536,6 +630,8 @@ class SourceCodeCollector(Collector):
         exclude = frozenset(Path(p) for p in options.get("exclude", []))
         out: list[Observation] = []
         skipped = unreadable = not_for_security = 0
+        class_lists: list[str] = []
+        tests_target = is_tests_target(root, options)
         unread: Counter[str] = Counter()
         notebooks: list[str] = []  # "file (why)" for each notebook not read
         tally = markers.Tally()
@@ -544,11 +640,14 @@ class SourceCodeCollector(Collector):
                 skipped += 1
                 continue
             relative = PurePosixPath(path.relative_to(root).as_posix())  # a location reads the same on Windows
-            non_production = is_non_production(relative)
+            non_production = is_non_production(relative, tests_target)
             try:
                 text, places = readable(path, path.read_text(encoding="utf-8", errors="ignore"))
             except NotRead as e:
                 notebooks.append(f"{relative} ({e})")
+                continue
+            if lists_classes(relative, text):
+                class_lists.append(str(relative))
                 continue
 
             def at(lineno: int, places: list[str] | None = places) -> str:
@@ -630,6 +729,12 @@ class SourceCodeCollector(Collector):
             limitations.append(f"{skipped} file(s) over {MAX_BYTES} bytes were skipped.")
         if unreadable:
             limitations.append(f"{unreadable} PEM certificate(s) or public key(s) could not be parsed.")
+        if tests_target:
+            limitations.append(tests_target_limitation(root))
+        if class_lists:
+            limitations.append(f"{len(class_lists)} file(s) listing class names for a build tool (GraalVM native-image "
+                               "configuration, ProGuard or R8 rules) were not read: a class such as RSAPublicKey "
+                               f"kept there is not a use of RSA. {named(class_lists)}.")
         if not_for_security:
             limitations.append(f"{not_for_security} MD5 or SHA-1 call(s) declared usedforsecurity=False were not "
                                "counted as findings; the report lists each, with the reason.")

@@ -39,7 +39,9 @@ from .source_code import (
     TLS_CONTEXT,
     TLS_PINNED,
     is_non_production,
+    is_tests_target,
     iter_source_files,
+    tests_target_limitation,
 )
 
 RULES = Path(__file__).with_name("semgrep_rules.yaml")
@@ -272,7 +274,7 @@ class SemgrepCode(Collector):
                 key_bits=bits, protocol=meta.get("protocol"), role=meta.get("role"),
                 confidence=confidence,
                 # Rule id only: Semgrep's output carries the matched source, which may hold secrets.
-                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative), suppressed=reason,
+                evidence=f"rule:semgrep/{rule}", non_production=is_non_production(relative, is_tests_target(root, options)), suppressed=reason,
             ))
 
         limitations = [
@@ -296,4 +298,6 @@ class SemgrepCode(Collector):
                                "cryptography in them is not in this report.")
         if unparsed := {e["path"] for e in errors if e.get("path")}:
             limitations.append(f"Semgrep could not fully parse or scan {len(unparsed)} file(s).")
+        if is_tests_target(root, options):
+            limitations.append(tests_target_limitation(root))
         return out, limitations
