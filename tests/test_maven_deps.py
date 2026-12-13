@@ -115,3 +115,75 @@ def test_a_parent_cycle_ends(tmp_path):
 def test_malformed_pom_is_reported():
     with pytest.raises(lockfiles.Unreadable, match="not well-formed"):
         lockfiles.pom_xml(Path("pom.xml"), "<project><dependencies></project>")
+
+
+# --- Review of #124.
+
+def pom(tmp_path, text: str, git: bool = True):
+    root = tmp_path / "repo"
+    root.mkdir(exist_ok=True)
+    if git:
+        (root / ".git").mkdir(exist_ok=True)
+    (root / "pom.xml").write_text(text)
+    return root
+
+
+def dep(artifact: str, version: str = "", extra: str = "") -> str:
+    v = f"<version>{version}</version>" if version else ""
+    return f"<dependency><groupId>g</groupId><artifactId>{artifact}</artifactId>{v}{extra}</dependency>"
+
+
+def test_management_is_keyed_by_type_and_classifier(tmp_path):
+    # A test-jar or a natives classifier is managed apart from the plain jar.
+    root = pom(tmp_path, "<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version>"
+                         "<dependencyManagement><dependencies>"
+                         + dep("a", "1.0") + dep("a", "2.0", "<type>test-jar</type>")
+                         + dep("a", "3.0", "<classifier>linux</classifier>")
+                         + "</dependencies></dependencyManagement><dependencies>"
+                         + dep("b", "", "<type>test-jar</type>") + dep("a", "", "<classifier>linux</classifier>")
+                         + "</dependencies></project>")
+    path = root / "pom.xml"
+    pkgs = [(p.name, p.version) for p in lockfiles.pom_xml(path, path.read_text()) if p.ecosystem == "maven"]
+    assert pkgs[-1] == ("g:a", "3.0")
+    root = pom(tmp_path, "<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version>"
+                         "<dependencyManagement><dependencies>" + dep("a", "1.0") + dep("a", "2.0", "<type>test-jar</type>")
+                         + "</dependencies></dependencyManagement><dependencies>"
+                         + dep("a", "", "<type>test-jar</type><scope>test</scope>") + "</dependencies></project>")
+    assert [p.version for p in lockfiles.pom_xml(path, path.read_text())][-1] == "2.0"
+
+
+@pytest.mark.parametrize("version", ["LATEST", "RELEASE", "(,1.0]", "[,2.0]"])
+def test_versions_that_name_no_lower_bound_are_unknown(tmp_path, version):
+    root = pom(tmp_path, f"<project><dependencies>{dep('a', version)}</dependencies></project>")
+    assert read("pom.xml", root)["g:a"][0] is None
+
+
+def test_a_profile_dependency_management_is_not_listed_and_is_noted(tmp_path):
+    root = pom(tmp_path, "<project><profiles><profile><id>legacy</id><dependencyManagement><dependencies>"
+                         + dep("managed-only", "1.0") + "</dependencies></dependencyManagement></profile></profiles>"
+                         + "<dependencies>" + dep("a") + "</dependencies></project>")
+    path = root / "pom.xml"
+    out = lockfiles.pom_xml(path, path.read_text())
+    assert [(p.name, p.version) for p in out] == [("g:a", None)]  # nor used to resolve it
+    assert any("profile legacy" in n for n in out.notes)
+    _, limitations = DependenciesCollector().collect(str(root), {})
+    assert any("pom.xml: the dependencyManagement of profile legacy" in x for x in limitations)
+
+
+def test_a_parent_above_the_scan_root_is_not_read_outside_a_checkout(tmp_path):
+    (tmp_path / "pom.xml").write_text("<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version>"
+                                      "<properties><v>9.9</v></properties></project>")
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "pom.xml").write_text("<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version>"
+                                   "</parent><artifactId>c</artifactId><dependencies>"
+                                   + dep("y", "${v}") + "</dependencies></project>")
+    observations, _ = DependenciesCollector().collect(str(child), {})
+    assert [(o.package.name, o.package.version) for o in observations] == [("g:y", None)]
+    observations, _ = DependenciesCollector().collect(str(tmp_path), {})
+    assert ("g:y", "9.9") in {(o.package.name, o.package.version) for o in observations}
+
+
+def test_reactor_poms_are_parsed_once_while_unchanged(tmp_path):
+    root = pom(tmp_path, "<project><groupId>g</groupId><artifactId>p</artifactId></project>")
+    assert lockfiles._load_pom(root / "pom.xml") is lockfiles._load_pom(root / "pom.xml")

@@ -40,6 +40,7 @@ class DependenciesCollector(Collector):
         notes: list[str] = []
         unresolved: set[str] = set()  # Gradle coordinates whose version or name the build's scripts do not settle
         unsettled: dict[str, set[str]] = {"nuget": set(), "maven": set()}  # packages whose version the build files do not settle
+        unlisted: list[str] = []  # declarations a reader read but could not list or resolve, with the file
 
         def excluded(relative: Path) -> bool:
             return any(relative.is_relative_to(e) for e in exclude)
@@ -86,6 +87,7 @@ class DependenciesCollector(Collector):
                 continue
             reader = reader_for(path)
             assert reader is not None
+            scope = lockfiles.SCAN_ROOT.set(root)  # outside a git checkout, readers look no higher than the target
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
                 if reader is lockfiles.gradle:
@@ -99,10 +101,13 @@ class DependenciesCollector(Collector):
             except Exception as exc:  # one malformed file must not hide the others
                 failed.append(f"{relative} ({type(exc).__name__})")
                 continue
+            finally:
+                lockfiles.SCAN_ROOT.reset(scope)
             read[path.name] += 1
             if reader is lockfiles.gradle:
                 unresolved |= {p.name for p in packages
                                if p.ecosystem == "maven" and (not p.version or "$" in p.name or p.name.startswith("libs."))}
+            unlisted += [f"{relative}: {note}" for note in getattr(packages, "notes", [])]
             if reader in (lockfiles.csproj, lockfiles.pom_xml):
                 ecosystem = "nuget" if reader is lockfiles.csproj else "maven"
                 unsettled[ecosystem] |= {p.name for p in packages if p.ecosystem == ecosystem and not p.version}
@@ -127,15 +132,18 @@ class DependenciesCollector(Collector):
                 f"listed with what is known: {', '.join(sorted(unresolved))}.")
         for ecosystem, why in (
             ("nuget", ".NET projects reference {n} package{s} whose version the repository's MSBuild files do not settle "
-                      "(no central PackageVersion, a property they do not define, or a value that depends on a condition)"),
+                      "(no central PackageVersion, a property they do not define, a value that depends on a condition, "
+                      "or a floating version or range with no lower bound)"),
             ("maven", "Maven POMs declare {n} librar{ies} whose version the POMs in the repository do not settle "
                       "(managed by a parent POM or imported BOM that is not in the repository, a property they do not "
-                      "define, or one a profile changes)"),
+                      "define, one a profile changes, LATEST or RELEASE, or a range with no lower bound)"),
         ):
             if names := unsettled[ecosystem]:
                 n = len(names)
                 limitations.append(why.format(n=n, s="" if n == 1 else "s", ies="y" if n == 1 else "ies")
                                    + f"; they are listed with no version: {', '.join(sorted(names))}.")
+        if unlisted:
+            limitations.append(f"Read but not listed or not resolved: {'; '.join(unlisted)}.")
         if failed:
             limitations.append(f"Could not read: {', '.join(failed)}.")
         if is_tests_target(root, options):

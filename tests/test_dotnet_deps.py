@@ -161,3 +161,184 @@ def test_entity_declarations_are_refused(tmp_path):
     path.write_text('<!DOCTYPE p [<!ENTITY a "aaaa">]><Project>&a;</Project>')
     with pytest.raises(lockfiles.Unreadable, match="entities"):
         lockfiles.csproj(path, path.read_text())
+
+
+# --- Review of #124: each test pins a way a version was wrongly settled or a declaration silently lost.
+
+def repo_with(tmp_path, files: dict[str, str], git: bool = True) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir(exist_ok=True)
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    if git:
+        (root / ".git").mkdir(exist_ok=True)
+    return root
+
+
+def project(items: str, props: str = "", head: str = "") -> str:
+    return f"<Project>{head}<PropertyGroup>{props}</PropertyGroup><ItemGroup>{items}</ItemGroup></Project>"
+
+
+CPM = "<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>"
+
+
+def found(root: Path, relative: str = "A.csproj"):
+    path = root / relative
+    return lockfiles.csproj(path, path.read_text())
+
+
+def versions(root: Path, relative: str = "A.csproj") -> dict[str, str | None]:
+    return {p.name: p.version for p in found(root, relative) if p.ecosystem == "nuget"}
+
+
+def test_an_unknown_value_is_not_replaced_by_a_default(tmp_path):
+    # $(CI_VER) comes from the environment: the "if empty" default must not stand in for it.
+    root = repo_with(tmp_path, {
+        "Directory.Build.props": "<Project><PropertyGroup><V>$(CI_VER)</V></PropertyGroup></Project>",
+        "A.csproj": project('<PackageReference Include="X" Version="$(V)" />', "<V Condition=\"'$(V)'==''\">1.0.0</V>"),
+    })
+    assert versions(root)["X"] is None
+
+
+def test_an_unknown_version_override_is_unknown_not_the_central_version(tmp_path):
+    root = repo_with(tmp_path, {
+        "Directory.Packages.props": project('<PackageVersion Include="X" Version="1.0.0" />', CPM),
+        "A.csproj": project('<PackageReference Include="X" VersionOverride="$(Unknown)" />'),
+    })
+    assert versions(root)["X"] is None
+
+
+def test_an_update_can_set_version_override(tmp_path):
+    root = repo_with(tmp_path, {
+        "Directory.Packages.props": project('<PackageVersion Include="X" Version="1.0.0" />', CPM),
+        "Directory.Build.targets": project('<PackageReference Update="X" VersionOverride="2.0.0" />'),
+        "A.csproj": project('<PackageReference Include="X" />'),
+    })
+    assert versions(root)["X"] == "2.0.0"
+
+
+@pytest.mark.parametrize("condition, imported, noted", [
+    ("'$(CI)' == 'true'", False, True),  # decided when the build runs: not read, and said so
+    ("Exists('Shared.props')", True, False),
+    ("!Exists('Shared.props')", False, False),  # provably not imported
+    ("'$(Flavor)' == 'full' and Exists('Shared.props')", True, False),  # $(Flavor) is set before the import
+    ("Exists('Missing.props')", False, False),
+])
+def test_a_conditional_import_is_read_only_where_its_condition_is_settled(tmp_path, condition, imported, noted):
+    root = repo_with(tmp_path, {
+        "Shared.props": project('<PackageReference Include="FromImport" Version="1.0.0" />', "<V>2.0.0</V>"),
+        "Directory.Build.props": project("", "<Flavor>full</Flavor>"),
+        "A.csproj": project('<PackageReference Include="X" Version="$(V)" />',
+                            head=f'<Import Project="Shared.props" Condition="{condition}" />'),
+    })
+    out = found(root)
+    names = {p.name: p.version for p in out}
+    assert ("FromImport" in names, names["X"]) == ((True, "2.0.0") if imported else (False, None))
+    assert any("Shared.props" in n and "condition" in n for n in out.notes) == noted
+
+
+def test_an_import_group_condition_applies_to_its_imports(tmp_path):
+    root = repo_with(tmp_path, {
+        "Shared.props": project('<PackageReference Include="FromImport" Version="1.0.0" />'),
+        "A.csproj": project("", head="<ImportGroup Condition=\"'$(OS)' == 'Windows_NT'\">"
+                                     '<Import Project="Shared.props" /></ImportGroup>'),
+    })
+    out = found(root)
+    assert "FromImport" not in {p.name for p in out} and out.notes
+
+
+def test_imports_of_the_file_read_are_its_own_declarations(tmp_path):
+    # A project's imported file declares packages for that project: listed, at the imported line.
+    root = repo_with(tmp_path, {
+        "eng/Shared.props": project('<PackageReference Include="FromImport" Version="1.0.0" />'),
+        "src/A.csproj": project("", head='<Import Project="../eng/Shared.props" />'),
+    })
+    assert [(p.name, p.declared_at) for p in found(root, "src/A.csproj")] == [("FromImport", "../eng/Shared.props:1")]
+
+
+@pytest.mark.parametrize("spec, expected", [
+    ("[,2.0]", None), ("(,3.0]", None), ("(,1.0]", None), ("1.*", None), ("*", None), ("1.0.*-*", None),
+    ("LATEST", None), ("RELEASE", None), ("", None), (None, None),
+    ("[1.0,2.0)", "1.0"), ("[1.2.3]", "1.2.3"), ("(1.0,)", "1.0"), ("[1.0,2.0),[3.0,)", "1.0"),
+    ("8.0.0", "8.0.0"), ("8.0.0-preview.1", "8.0.0-preview.1"),
+])
+def test_pinned_versions(spec, expected):
+    # A floating version or a range with no lower bound names no version to assess: unknown, not its bound.
+    assert lockfiles._pinned(spec) == expected
+
+
+def test_a_floating_reference_is_unknown_and_named(tmp_path):
+    root = repo_with(tmp_path, {"A.csproj": project('<PackageReference Include="X" Version="1.*" />'
+                                                    '<PackageReference Include="Y" Version="[,2.0]" />')})
+    assert versions(root) == {"X": None, "Y": None}
+    _, limitations = DependenciesCollector().collect(str(root), {})
+    assert any(x.startswith(".NET projects reference 2 packages") and x.endswith(": X, Y.") for x in limitations)
+
+
+def test_an_unsettled_package_name_is_not_listed_but_named(tmp_path):
+    root = repo_with(tmp_path, {"A.csproj": project('<PackageReference Include="$(PkgName)" Version="1.0.0" />')})
+    out = found(root)
+    assert list(out) == []
+    _, limitations = DependenciesCollector().collect(str(root), {})
+    assert any("A.csproj: a PackageReference Include=\"$(PkgName)\"" in x for x in limitations)
+
+
+def test_packages_inside_choose_are_named(tmp_path):
+    root = repo_with(tmp_path, {"A.csproj": "<Project><Choose><When Condition=\"'$(TargetFramework)' == 'net48'\">"
+                                            '<ItemGroup><PackageReference Include="Legacy.Crypto" Version="1.0" />'
+                                            "</ItemGroup></When></Choose></Project>"})
+    out = found(root)
+    assert list(out) == [] and any("<Choose>" in n and "Legacy.Crypto" in n for n in out.notes)
+
+
+def test_the_walk_up_stops_at_the_scan_root_outside_a_checkout(tmp_path):
+    # No .git: a Directory.Packages.props above the folder being scanned belongs to something else.
+    root = repo_with(tmp_path, {
+        "Directory.Packages.props": project('<PackageVersion Include="X" Version="1.0.0" />', CPM),
+        "scan/A.csproj": project('<PackageReference Include="X" />', CPM),
+    }, git=False)
+    observations, _ = DependenciesCollector().collect(str(root / "scan"), {})
+    assert [(o.package.name, o.package.version) for o in observations] == [("X", None)]
+    # Scanned from the top, the same file is found.
+    observations, _ = DependenciesCollector().collect(str(root), {})
+    assert ("X", "1.0.0") in {(o.package.name, o.package.version) for o in observations}
+
+
+def test_read_on_its_own_outside_a_checkout_a_project_looks_no_higher_than_its_folder(tmp_path):
+    root = repo_with(tmp_path, {"Directory.Build.props": project("", "<V>9.9.9</V>"),
+                                "sub/A.csproj": project('<PackageReference Include="X" Version="$(V)" />')}, git=False)
+    assert versions(root, "sub/A.csproj")["X"] is None
+
+
+def test_a_shared_file_linked_from_outside_the_repository_is_not_read(tmp_path):
+    outside = tmp_path / "elsewhere.props"
+    outside.write_text(project("", "<V>9.9.9</V>"))
+    root = repo_with(tmp_path, {"A.csproj": project('<PackageReference Include="X" Version="$(V)" />')})
+    try:
+        (root / "Directory.Build.props").symlink_to(outside)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    assert versions(root)["X"] is None
+
+
+def test_net_dotted_four_is_framework():
+    assert lockfiles._frameworks("net4.8") == [("dotnet-framework", "4.8")]
+
+
+def test_utf16_project_files_are_read(tmp_path):
+    root = repo_with(tmp_path, {})
+    # Visual Studio's UTF-16 with a byte order mark and no XML declaration to say so.
+    # A non-ASCII character is what breaks a UTF-8 reading of it (expat alone can spot UTF-16 ASCII).
+    (root / "A.csproj").write_bytes('<Project><!-- Zürich --><ItemGroup>'
+                                    '<PackageReference Include="X" Version="1.0.0" /></ItemGroup></Project>'
+                                    .encode("utf-16"))
+    observations, _ = DependenciesCollector().collect(str(root), {})
+    assert [(o.package.name, o.package.version) for o in observations] == [("X", "1.0.0")]
+
+
+def test_oversized_build_files_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(lockfiles, "_MAX_BUILD_FILE", 100)
+    root = repo_with(tmp_path, {"A.csproj": project('<PackageReference Include="X" Version="1.0.0" />' * 5)})
+    with pytest.raises(lockfiles.Unreadable, match="larger than"):
+        found(root)
