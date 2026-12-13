@@ -787,8 +787,8 @@ target), and a Kubernetes cluster or jump host that can read them.
    The chart creates a ConfigMap with the manifest (mounted at `/config`), a PersistentVolumeClaim
    `acme-qsentinel` for the engagement directory (`/work/out`, so decisions survive between runs), and
    the Job, or a CronJob when `schedule` is set. The pod runs as uid 10001 with a read-only root
-   filesystem, no capabilities and no service-account token. Set `args` to `["run", ...]` to assess in
-   the cluster too. To ship each run, append `"--ship"` to `args` and set `envFromSecret` to a Secret
+   filesystem (temporary files and `HOME` are on an `emptyDir` at `/tmp`), no capabilities and no
+   service-account token. Set `args` to `["run", ...]` to assess in the cluster too. To ship each run, append `"--ship"` to `args` and set `envFromSecret` to a Secret
    holding `QSENTINEL_SHIP_URL` and `QSENTINEL_BUNDLE_KEY`.
 
 3. **On a jump host instead**, run `qsentinel collect engagement.yaml -o out`.

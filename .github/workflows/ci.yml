@@ -98,6 +98,9 @@ jobs:
           kubectl logs job/t-qsentinel | tee job.log
           test "$(kubectl get job t-qsentinel -o jsonpath='{.status.succeeded}')" = "1"
           grep -q "observation(s)" job.log
+          # Semgrep must run under the pod's read-only root filesystem: a NOT SCANNED target fails the job.
+          grep -Eq "/ semgrep / .*: [0-9]+ observation\(s\)" job.log
+          if grep "NOT SCANNED" job.log; then exit 1; fi
 
   image:
     if: github.event.action != 'labeled'
@@ -112,3 +115,9 @@ jobs:
         run: docker run --rm qsentinel:ci --help
       - name: Semgrep is in the image, at the pinned version
         run: test "$(docker run --rm --entrypoint semgrep qsentinel:ci --version)" = "1.188.0"
+      - name: Semgrep scans with a read-only root filesystem
+        run: |
+          docker run --rm --read-only --tmpfs /tmp -v "$PWD/deploy/helm/ci-engagement.yaml:/config/engagement.yaml:ro" \
+            --tmpfs /work/out:uid=10001 qsentinel:ci collect /config/engagement.yaml -o /work/out | tee collect.log
+          grep -Eq "/ semgrep / .*: [0-9]+ observation\(s\)" collect.log
+          if grep "NOT SCANNED" collect.log; then exit 1; fi
