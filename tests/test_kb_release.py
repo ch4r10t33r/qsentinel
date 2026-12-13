@@ -93,8 +93,8 @@ def test_a_release_folds_accepted_changes_into_a_new_version_with_who_accepted_e
     # A reviewable diff: the header, comments and every unchanged entry are kept as they were.
     before, after = kb_text().splitlines(), text.splitlines()
     assert after[0] == before[0] and "  # --- Public-key algorithms broken by Shor's algorithm ---" in after
-    # version, released list, RSA rewritten (with its 6-line remediation map and the break) and HQC appended
-    assert len(set(after) - set(before)) <= 18
+    # version, released list, RSA rewritten (with its 6-line remediation map, its CBOM facts and the break) and HQC
+    assert len(set(after) - set(before)) <= 22
     assert after.index("  - name: HQC") < after.index("recipes:")  # appended to the algorithms, not the recipes
 
     assert notes["base_version"] == load_kb().version and notes["released_by"] == "Release Manager"

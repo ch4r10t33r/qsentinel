@@ -31,6 +31,53 @@ class Break(BaseModel):
     max_bits: int | None = None  # the break applies up to this key size; None means every size
 
 
+# CycloneDX 1.6 algorithmProperties.primitive and .mode vocabularies (bom-1.6.schema.json).
+PRIMITIVES = ("drbg", "mac", "block-cipher", "stream-cipher", "signature", "hash", "pke", "xof", "kdf", "key-agree",
+              "kem", "ae", "combiner", "other", "unknown")
+MODES = ("cbc", "ecb", "ccm", "gcm", "cfb", "ofb", "ctr", "other", "unknown")
+
+
+class CbomFacts(BaseModel):
+    """What the CBOM says about an algorithm, or about one named variant of it (ML-KEM-768, AES-128-GCM, P-256).
+
+    Facts only, each from a primary source: left unset where there is none (AES without a mode has no OID)."""
+
+    primitive: str | None = None
+    by_usage: dict[str, str] = {}  # primitive for one use of an algorithm with several (RSA signs: signature)
+    oid: str | None = None
+    curve: str | None = None  # as https://neuromancer.sk/std/ names it, which CycloneDX recommends: secg/secp256r1
+    mode: str | None = None
+    parameter_set: str | None = None  # CycloneDX parameterSetIdentifier: 768 in ML-KEM-768, 128s in SLH-DSA-SHA2-128s
+    nist_level: int | None = Field(default=None, ge=0, le=6)  # NIST PQC security category; 0 for classical public-key
+
+    @field_validator("primitive")
+    @classmethod
+    def _primitive(cls, v: str | None) -> str | None:
+        if v is not None and v not in PRIMITIVES:
+            raise ValueError(f"primitive {v} is not one CycloneDX 1.6 allows")
+        return v
+
+    @field_validator("by_usage")
+    @classmethod
+    def _by_usage(cls, v: dict[str, str]) -> dict[str, str]:
+        if bad := [f"{u}: {p}" for u, p in v.items() if u not in {x.value for x in Usage} or p not in PRIMITIVES]:
+            raise ValueError(f"by_usage maps an unknown usage or primitive: {', '.join(bad)}")
+        return v
+
+    @field_validator("mode")
+    @classmethod
+    def _mode(cls, v: str | None) -> str | None:
+        if v is not None and v not in MODES:
+            raise ValueError(f"mode {v} is not one CycloneDX 1.6 allows")
+        return v
+
+
+class Variant(CbomFacts):
+    """A named form of an algorithm: its spellings (each the algorithm's name or an alias) and what it overrides."""
+
+    names: list[str]
+
+
 class Algorithm(BaseModel):
     name: str
     family: str
@@ -47,6 +94,19 @@ class Algorithm(BaseModel):
     broken: Break | None = None
     usage: Usage | None = None  # what the algorithm can only be used for, if that is fixed
     runtime: bool = False  # decided at run time, not in code: inventoried to confirm, never scored
+    cbom: CbomFacts | None = None  # what the CBOM says about it, whatever the variant
+    variants: list[Variant] = []  # named forms with facts of their own, told apart by the name a collector saw
+
+    def cbom_facts(self, variant: str | None) -> CbomFacts:
+        """The algorithm's facts, with the named variant's (its first name) laid over them."""
+        base = self.cbom or CbomFacts()
+        found = next((v for v in self.variants if v.names[0] == variant), None)
+        if found is None:
+            return base
+        # Only what the variant says: an overlay rebuilds algorithms from model_dump(), which marks every field set,
+        # so "set" cannot tell an override from an absent value; None and an empty map never override.
+        override = {k: v for k, v in found.model_dump(exclude={"names"}).items() if v is not None and v != {}}
+        return base.model_copy(update=override)
 
     def nsa_status(self, bits: int | None) -> NSAStatus:
         if self.interim_from_bits is None:
@@ -80,6 +140,13 @@ class KnowledgeBase:
                 raise ValueError(f"recipe {recipe_id} names unknown stack(s) {', '.join(sorted(unknown))}")
         self._index = {_key(n): a for a in algorithms for n in [a.name, *a.aliases]}
         self._bits = {_key(n): bits for a in algorithms for n, bits in a.alias_bits.items()}
+        self._variants: dict[str, str] = {}
+        for a in algorithms:
+            for v in a.variants:
+                for n in v.names:  # a variant's spelling must find its own algorithm, or the variant is never seen
+                    if self._index.get(_key(n)) is not a:
+                        raise ValueError(f"variant {n} of {a.name} is not {a.name}'s name or one of its aliases")
+                    self._variants[_key(n)] = v.names[0]
 
     def lookup(self, raw: str) -> Algorithm | None:
         return self._index.get(_key(raw))
@@ -94,6 +161,10 @@ class KnowledgeBase:
         keys = [role or "", f"{usage}@{family}" if family else "", usage, "default"]
         found = next((algo.remediation[k] for k in keys if k and k in algo.remediation), None)
         return self.recipes.get(found) if found else None
+
+    def variant(self, raw: str) -> str | None:
+        """The named variant ``raw`` spells (P-256 and prime256v1 -> secp256r1), if the knowledge base has one."""
+        return self._variants.get(_key(raw))
 
     def implied_bits(self, raw: str) -> int | None:
         """Key size a name carries on its own (secp384r1, ffdhe3072), if any."""

@@ -62,10 +62,11 @@ def suite_findings(suite: str, protocol: str, group: str | None = None) -> list[
         elif auth_part.startswith("RSA") or kex == "RSA":
             out.append(("RSA", Usage.SIGNATURE, Confidence.HIGH))
 
-    if m := re.search(r"AES_?(128|256)", name):
-        bulk = f"AES-{m.group(1)}"
+    if m := re.search(r"AES_?(128|256)", name):  # the AEAD mode is named so the CBOM can call it ae
+        mode = "-GCM" if "_GCM" in name else "-CCM" if "_CCM" in name else ""
+        bulk = f"AES-{m.group(1)}{mode}"
     elif "CHACHA20" in name:
-        bulk = "ChaCha20"
+        bulk = "ChaCha20-Poly1305" if "POLY1305" in name else "ChaCha20"
     elif "3DES" in name:
         bulk = "3DES"
     elif "RC4" in name:
@@ -107,8 +108,8 @@ def ssh_host_key(name: str) -> tuple[str, int | None] | None:
         return "Ed25519", None
     if "ed448" in name:
         return "Ed448", None
-    if m := re.search(r"ecdsa-sha2-nistp(\d+)", name):
-        return "ECDSA", int(m.group(1))
+    if m := re.search(r"ecdsa-sha2-nistp(\d+)", name):  # the curve is in the name: nistp256 is P-256
+        return _ECDSA_ON.get(f"secp{m.group(1)}r1", "ECDSA"), int(m.group(1))
     for token, algorithm in (("rsa", "RSA"), ("dss", "DSA")):
         if token in name:
             return algorithm, None  # RSA names carry the hash, not the key size
@@ -116,9 +117,11 @@ def ssh_host_key(name: str) -> tuple[str, int | None] | None:
 
 
 def ssh_cipher(name: str) -> str:
-    if m := re.match(r"aes(128|192|256)", name):
-        return f"AES-{m.group(1)}"
-    return "ChaCha20" if name.startswith("chacha20") else "3DES" if name.startswith("3des") else name
+    if m := re.match(r"aes(128|192|256)(-gcm)?", name):  # aes128-gcm@openssh.com is AEAD; aes128-ctr is not
+        return f"AES-{m.group(1)}" + ("-GCM" if m.group(2) else "")
+    if name.startswith("chacha20"):
+        return "ChaCha20-Poly1305" if "poly1305" in name else "ChaCha20"
+    return "3DES" if name.startswith("3des") else name
 
 
 def ssh_findings(kex: str | None, host_key: str | None, cipher: str | None) -> list[tuple[str, Usage, int | None, str, FixRoute]]:
@@ -157,10 +160,17 @@ def public_key_algorithm(key: object) -> tuple[str, int | None]:
     return type(key).__name__, None
 
 
+# ECDSA on a curve the knowledge base names (see ECDSA's variants in algorithms.yaml); any other curve stays ECDSA.
+_ECDSA_ON = {"secp256r1": "ECDSA-P256", "secp384r1": "ECDSA-P384", "secp521r1": "ECDSA-P521"}
+
+
 def certificate_findings(cert: x509.Certificate) -> list[tuple[str, int | None, str]]:
     """(algorithm, key bits, what) for a certificate's own key and the issuer's signature on it."""
-    name, bits = public_key_algorithm(cert.public_key())
-    own = ("ECDSA" if name == "ECC" else name, bits)  # a certificate key signs
+    key = cert.public_key()
+    name, bits = public_key_algorithm(key)
+    if name == "ECC":  # a certificate key signs; on a NIST curve it is named, so the CBOM can give the curve
+        name = _ECDSA_ON.get(key.curve.name, "ECDSA") if isinstance(key, ec.EllipticCurvePublicKey) else "ECDSA"
+    own = (name, bits)
     sig = cert.signature_algorithm_oid._name
     lowered = sig.lower()
     issuer = "RSA" if "rsa" in lowered else "ECDSA" if "ecdsa" in lowered else "Ed25519" if "ed25519" in lowered else sig

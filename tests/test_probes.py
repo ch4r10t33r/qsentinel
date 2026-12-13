@@ -117,7 +117,7 @@ def test_ssh_server_offer_is_classified_without_authenticating():
     seen = {(o.algorithm_raw, o.key_bits, o.usage.value) for o in found}
     assert ("X25519MLKEM768", None, "key_exchange") in seen
     assert ("DH", 1024, "key_exchange") in seen
-    assert ("ECDSA", 256, "signature") in seen
+    assert ("ECDSA-P256", 256, "signature") in seen  # nistp256 names the curve
     assert not any("ext-info" in o.algorithm_raw for o in found)
     assert all("OpenSSH_9.9" in o.evidence for o in found)
     assert {o.fix_route.value for o in found if o.usage.value == "signature"} == {"key_replacement"}

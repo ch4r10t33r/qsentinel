@@ -125,7 +125,7 @@ def test_every_accepted_tls12_suite_and_group_is_listed_not_only_the_negotiated_
     suites = {o.evidence for o in found if o.usage is Usage.ENCRYPTION}
     assert suites == {"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
                       "TLS_RSA_WITH_AES_256_CBC_SHA"}
-    assert {o.algorithm_raw for o in found if o.usage is Usage.ENCRYPTION} == {"AES-128", "ChaCha20", "AES-256"}
+    assert {o.algorithm_raw for o in found if o.usage is Usage.ENCRYPTION} == {"AES-128-GCM", "ChaCha20-Poly1305", "AES-256"}  # AEAD named (#89)
     assert [o.evidence for o in found if o.algorithm_raw == "RSA" and o.usage is Usage.KEY_EXCHANGE] == [
         "TLS_RSA_WITH_AES_256_CBC_SHA"]
     # The ECDHE curve is named (P-384, sized by the knowledge base), not left as a bare ECDH.
@@ -140,7 +140,7 @@ def test_the_chain_is_read_past_the_leaf_and_the_unsent_root_is_not_invented(cha
     the chain forgeable. A root the server does not send cannot be seen, and is said not to be."""
     with tls_server(chain_files, maximum=ssl.TLSVersion.TLSv1_2) as port:
         found, limitations = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
-    ecdsa = [o for o in found if o.algorithm_raw == "ECDSA" and o.key_bits]
+    ecdsa = [o for o in found if o.algorithm_raw == "ECDSA-P384" and o.key_bits]  # curve named (#89)
     assert [(o.key_bits, o.location.split("(", 1)[1]) for o in ecdsa] == [
         (384, "chain certificate 1 (CN=Test Intermediate) certificate key)")]
     assert [o.key_bits for o in found if o.location.endswith("(certificate key)")] == [2048]
@@ -263,7 +263,7 @@ def test_a_server_with_an_rsa_and_an_ecdsa_certificate_has_both_inspected(chain_
                     server_order=True) as port:
         found, _ = TLSEndpointCollector().collect(f"127.0.0.1:{port}", {"timeout": 2})
     leaves = sorted((o.algorithm_raw, o.key_bits) for o in found if o.location.endswith("(certificate key)"))
-    assert leaves == [("ECDSA", 256), ("RSA", 2048)]
+    assert leaves == [("ECDSA-P256", 256), ("RSA", 2048)]
 
 
 def test_a_server_trickling_empty_records_cannot_hold_the_scan():
