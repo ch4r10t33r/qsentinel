@@ -463,9 +463,12 @@ def _dispatch(args) -> None:
         print(f"{len(work)} work item(s) covering {sum(i['findings'] for i in work)} finding(s): {args.file}")
     elif args.command == "diff":
         frm, to, changed = history.compare(args.out, args.frm, args.to)
+        note = history.readiness_note(args.out, args.frm, args.to)
         if args.json:
-            print(json.dumps({"from": frm, "to": to, **changed}, indent=2))
+            print(json.dumps({"from": frm, "to": to, "readiness_note": note, **changed}, indent=2))
             return
+        if note:
+            print(f"note: {note}")
         print(f"{frm} -> {to}: {len(changed['new'])} new, {len(changed['resolved'])} resolved, "
               f"{len(changed['accepted'])} accepted as a risk (not resolved), "
               f"{len(changed['reopened'])} re-opened (accepted or rejected before), "

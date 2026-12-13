@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import reviewers
 from .decisions import Decision, DecisionStore, files
+from .engine.scoring import SCORING_VERSION, recorded_scoring_version
 from .knowledge import load_coverage_areas, load_rubric
 from .models import CryptoAsset, FindingKind
 from .reviewers import Signer
@@ -165,6 +166,11 @@ def _signoff(out: Path, by: str, signer: Signer | None) -> None:
     if run.get("report_sha256") != report_digest(text):
         raise ValueError(f"{report} is not the report the last assessment wrote (it was changed since, or the "
                          "assessment recorded no digest of it); re-run assess and sign off the report it writes")
+    if (version := recorded_scoring_version(run)) != SCORING_VERSION:
+        # Re-rendering would compute readiness the current way and differ for that reason alone; say so.
+        raise ValueError(f"{out / 'run.json'} was scored under readiness scoring version {version}, and this "
+                         f"qsentinel scores under version {SCORING_VERSION} (see docs/CALIBRATION.md): re-run "
+                         "`assess` with this qsentinel and sign off the report it writes")
     from .pipeline import rerender  # the pipeline imports this module
     if rerender(out) != text:
         raise ValueError(f"{report} is not the report the engagement's inputs produce: re-rendered from the manifest, "

@@ -41,6 +41,9 @@ def seen(system, algorithm="X25519", count=1, exposure=Exposure.VULNERABLE, usag
     )
 
 
+DEFAULT = load_profile("default")
+
+
 def scored(assets, *systems, profile="default"):
     score(assets, manifest(*systems), load_profile(profile) if isinstance(profile, str) else profile, TODAY)
     return assets
@@ -92,7 +95,7 @@ def test_a_ruling_on_one_finding_never_moves_another_findings_score(ruling):
 
     (open_a, _), (a, b) = pair(False), pair(True)
     assert a.risk_score == open_a.risk_score and a.traffic_share == 0.5
-    assert readiness_score([a, b], manifest("pay")) == readiness_score([a], manifest("pay"))
+    assert readiness_score([a, b], manifest("pay"), DEFAULT) == readiness_score([a], manifest("pay"), DEFAULT)
 
 
 def test_traffic_cannot_make_a_zero_score_or_an_accepted_risk_count():
@@ -105,7 +108,7 @@ def test_traffic_cannot_make_a_zero_score_or_an_accepted_risk_count():
     assert resistant.risk_score == dismissed.risk_score == 0
     quiet_accepted = scored([seen("s", "P-256", review=Review.ACCEPTED, decided_by="A")], "s")[0]
     assert busy_accepted.risk_score == quiet_accepted.risk_score > 0  # keeps its score, gains nothing from traffic
-    assert readiness_score([busy_accepted], manifest("s")) is None
+    assert readiness_score([busy_accepted], manifest("s"), DEFAULT) is None
 
 
 def test_probe_sightings_are_not_traffic_and_keep_the_weighting_from_before_share():
@@ -166,8 +169,10 @@ def test_shares_are_computed_per_system_and_test_code_apart_rulings_included():
 
 # tests/data/no_counts: high-confidence findings seen two to four times by probes (no connection counts), in
 # systems scored away from the 90/100 clamps, assessed with the code at origin/main 4951f9f. An engagement
-# without connection counts must score exactly as it did there.
-MAIN_READINESS = 44
+# without connection counts must score exactly as it did there. Readiness was 44 there; scoring version 2
+# (issue #86) counts ECDH key exchange in edge, seen on b.example (62.5) and c.example (62.0), as one use at its
+# worst, 62.5, which makes it 45. The finding scores, which traffic weighting must not move, are as they were.
+MAIN_READINESS = 45
 MAIN_SCORES = {"291b3a5522ae": [62.5, "high"], "2947714c7451": [62.5, "high"], "857e5e42c5f3": [62.0, "high"],
                "888255471e91": [62.7, "high"], "ed423ca44c04": [39.6, "medium"]}
 
