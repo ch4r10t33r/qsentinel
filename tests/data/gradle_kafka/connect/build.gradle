@@ -1,0 +1,11 @@
+dependencies {
+  implementation libs.nettyHandler
+  implementation "io.netty:netty-codec:${versions.netty}"
+  implementation libs.bcpkix
+}
+dependencies {
+  implementation "org.scala-lang:scala-library:$versions.scala"
+}
+dependencies {
+  implementation "org.ow2.asm:asm:${toolVersions.asm}"
+}

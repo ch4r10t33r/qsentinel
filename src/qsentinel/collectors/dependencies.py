@@ -36,6 +36,7 @@ class DependenciesCollector(Collector):
         read: Counter[str] = Counter()
         failed: list[str] = []
         notes: list[str] = []
+        unresolved: set[str] = set()  # Gradle coordinates whose version or name the build's scripts do not settle
 
         def excluded(relative: Path) -> bool:
             return any(relative.is_relative_to(e) for e in exclude)
@@ -90,6 +91,9 @@ class DependenciesCollector(Collector):
                 failed.append(f"{relative} ({type(exc).__name__})")
                 continue
             read[path.name] += 1
+            if reader is lockfiles.gradle:
+                unresolved |= {p.name for p in packages
+                               if p.ecosystem == "maven" and (not p.version or "$" in p.name or p.name.startswith("libs."))}
             if path.name == "package.json" and path.parent.resolve() in covered:
                 packages = [p for p in packages if p.ecosystem != "npm"]  # the lockfile has the exact versions
             record(packages, relative.parent.as_posix(), is_non_production(relative))
@@ -104,6 +108,11 @@ class DependenciesCollector(Collector):
         elif not LOCKFILES & set(read):
             limitations.append("No lockfile was found, so transitive dependencies are not listed.")
         limitations += notes
+        if unresolved:
+            limitations.append(
+                f"Gradle declares {len(unresolved)} librar{'y' if len(unresolved) == 1 else 'ies'} whose version or name its "
+                f"own scripts do not settle (set by a plugin, a platform or BOM, or a value computed when the build runs); "
+                f"they are listed with what is known: {', '.join(sorted(unresolved))}.")
         if failed:
             limitations.append(f"Could not read: {', '.join(failed)}.")
         return out, limitations
