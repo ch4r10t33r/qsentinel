@@ -1205,6 +1205,11 @@ Newer items in the guidance feeds are listed, never applied, and unreviewed mode
    `~/.cache/qsentinel`)). They are checked again each time they are read, so repeat runs and offline runs can
    reuse them. The release an assessment used is copied into `<dir>/kb_release/`, so re-rendering and `signoff`
    read the same files.
+
+   Signed releases cover `algorithms.yaml` only. The library knowledge base
+   ([`libraries.yaml`](src/qsentinel/knowledge/libraries.yaml)), which decides the dependency table's advice, ships
+   with qsentinel and changes only with a qsentinel release. The report header and the dashboard name it apart as
+   "library advice" (versions `lib-YYYY.MM.DD`), next to the knowledge base's version.
 2. **New guidance, not yet applied.** The feeds in [`sources.yaml`](src/qsentinel/intel/sources.yaml) are read
    and classified by the rules alone. Items published after the knowledge base's `as_of` date are listed under
    the report header (up to 20, best ranked) and in `run.json`. They change no score. A feed that cannot be read

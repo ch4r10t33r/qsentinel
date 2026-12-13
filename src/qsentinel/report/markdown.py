@@ -119,6 +119,12 @@ def _ranked(assets: list[CryptoAsset]) -> list[CryptoAsset]:
     return sorted(assets, key=lambda a: (_SEVERITY.index(a.priority), -a.risk_score))
 
 
+def _libraries(run: dict) -> str:
+    """The library knowledge base the dependency advice came from: shipped with qsentinel, not refreshed with the
+    signed knowledge-base releases, so it is named apart (absent from runs before it was recorded)."""
+    return f" · library advice {run['libraries_version']}" if run.get("libraries_version") else ""
+
+
 def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
     details: list[str] = []
     if run.get("guidance"):  # refreshed before the run: which knowledge base, from where, how old, what went wrong
@@ -135,7 +141,7 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
         f"{DRAFT} Not signed off. {waiting} finding(s) await review.",
         f"# Post-Quantum Readiness Assessment: {run['client_id']}",
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
-        f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
+        f"{run['kb_version']}{_libraries(run)} · profile `{profile.name}` · authorised by {run['authorized_by']}",
         f"_{freshness}_",
         *details,
         *([f"_Reviewer decisions are signed under root of trust `{root['fingerprint']}` (engagement "

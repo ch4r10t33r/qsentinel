@@ -59,8 +59,7 @@ def status(lib: Library, version: str | None) -> tuple[str, str]:
     if pq is None or (not pq.none and pq.from_ is None):
         if lib.ecosystem == "runtime":
             return "unknown", f"The {lib.name} version alone does not decide its post-quantum support. {lib.notes}".strip()
-        return "unknown", (f"Post-quantum support in {lib.name} not yet established; check the project's "
-                           "roadmap and plan a replacement if it has none.")
+        return "unknown", f"Post-quantum support in {lib.name} not established; check with its vendor or project."
     if pq.none:
         return "no_support", f"{lib.name} offers no post-quantum algorithms; replace it" + \
             (f" with {lib.replacement}." if lib.replacement else ".")
@@ -76,6 +75,13 @@ def status(lib: Library, version: str | None) -> tuple[str, str]:
         return "upgrade", f"Upgrade {lib.name} to {pq.from_} or later for {algorithms}, then adopt them."
     if at_least_on_line(version, pq.tls_default_from):
         return "supported", f"This version offers {algorithms} and uses hybrid key exchange in TLS by default."
+    if pq.tls_default_from and lib.ecosystem != "runtime":
+        # A TLS library that offers the hybrid but prefers it by default only later (rustls 0.23.22 offers
+        # X25519MLKEM768 at low priority, 0.23.27 first): its TLS stays classical unless configured, so the row
+        # says upgrade, not supported. Runtimes are left out: a backport such as Oracle JDK 25.0.5 is not a floor.
+        floor = " or ".join(pq.tls_default_from)
+        return "upgrade", (f"This version offers {algorithms}, but its TLS lists the hybrid first by default only "
+                           f"from {floor}: upgrade {lib.name} to {floor} or later.")
     return "supported", f"This version offers {algorithms}; adopt them where it is used."
 
 
@@ -91,6 +97,8 @@ def expand(observations: list[Observation], libraries: Libraries) -> tuple[list[
         if lib is None:
             continue
         state, action = status(lib, p.version)
+        if state == "upgrade" and (successor := lib.successors.get(p.name)):
+            action += f" {p.name} has no release that new: switch to {successor}."
         tls_hybrid = bool(lib.pq and at_least_on_line(p.version, lib.pq.tls_default_from))
         provided = [(x.algorithm, x.usage, x.bits) for x in lib.provides]
         if lib.ecosystem == "runtime" and tls_hybrid:

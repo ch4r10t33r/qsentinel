@@ -322,6 +322,7 @@ class Library(BaseModel):
     verified: bool = False
     notes: str = ""
     replacement: str = ""
+    successors: dict[str, str] = {}  # package -> its successor, when the package's releases end before pq.from
 
 
 class Libraries:
