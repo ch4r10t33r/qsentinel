@@ -1209,18 +1209,37 @@ Newer items in the guidance feeds are listed, never applied, and unreviewed mode
    and classified by the rules alone. Items published after the knowledge base's `as_of` date are listed under
    the report header (up to 20, best ranked) and in `run.json`. They change no score. A feed that cannot be read
    is named, and never fails the run. Set `guidance.feeds: false` to skip the feeds.
-3. **Fail loud.** When the deployment is offline (`--offline`, `QSENTINEL_OFFLINE=1` or `guidance.offline`),
+3. **Fail loud.** When the deployment is offline (`--offline`, `QSENTINEL_OFFLINE` set to `1`, `true`, `yes`, `y`
+   or `on`, or `guidance.offline`),
    nothing at all is fetched. When the fetch fails, or a release fails verification, the cached or bundled
    knowledge base is used. The report header, `run.json` (`guidance`), the dashboard and stderr say which of
    these happened, which knowledge base was used and how many days old it is. A release that fails verification
-   is a bold WARNING and is never used. `--require-fresh-guidance [<days>]` (or `guidance.require_fresh` /
-   `guidance.max_age_days`) stops the run before anything is collected or assessed, when the newest release
-   could not be checked, or when the knowledge base in use is older than `<days>`.
+   is a bold WARNING and is never used. When the source was read but offers nothing as new as a release already
+   in the cache (a release withdrawn, or a mirror behind), the cached release is still used, never downgraded,
+   but the header says it was not confirmed in this run, and names the source's newest release.
 
-The network surface is small: HTTPS only (a redirect to anything else is refused), a 10-second timeout per
-request, and size limits (1 MiB for the release listing, 2 MiB for `algorithms.yaml`, 256 KiB for the notes,
-5 MiB for a feed). Unauthenticated GitHub API calls are rate-limited (60 an hour per address). A busy CI runner
-may hit that limit: it then falls back as above, and says so.
+   `--require-fresh-guidance [<days>]` (or `guidance.require_fresh` / `guidance.max_age_days`) stops the run,
+   before anything is collected or assessed, in any of these cases:
+   - the source could not be read for this run (offline, a fetch failure or a rejected release);
+   - the knowledge base in use is a cached release the source no longer offers;
+   - its `as_of` date is missing or in the future;
+   - it is older than `<days>`.
+
+   Without `<days>`, a reachable source with no release newer than the bundled knowledge base passes, however
+   old the bundled knowledge base is. Give `<days>` to limit its age too.
+
+The network surface is small:
+- HTTPS only; a redirect to anything else is refused.
+- Each connection or read may stall for at most 10 seconds. A whole fetch may take at most 30 seconds, and all
+  the feeds together at most 45.
+- Size limits: 1 MiB for the release listing, 2 MiB for `algorithms.yaml`, 256 KiB for the notes and 5 MiB for
+  a feed.
+- Feed titles, addresses and dates are escaped in the report. Only `http` and `https` addresses become links.
+
+Unauthenticated GitHub API calls are limited to 60 an hour per address. When `GITHUB_TOKEN` is set, as in GitHub
+Actions, it is sent to `api.github.com` only, never on a redirect. A runner that still hits the limit falls back
+as above, and says so. The source lists the 50 most recent releases, so a `kb-` release older than that is not
+seen.
 
 **Publishing a release.** After a reviewed change to `src/qsentinel/knowledge/algorithms.yaml` (with a new
 `version`) reaches `main`, run the [Knowledge-base release](.github/workflows/kb-release.yml) workflow by hand.
@@ -1241,7 +1260,10 @@ gh release create "kb-$(python3 -c "import json; print(json.load(open('kb/kb_rel
 public key; `intel publish` prints its fingerprint.
 - The private key never enters the repository. It lives in the repository secret `QSENTINEL_KB_SIGNING_KEY`,
   with its passphrase in `QSENTINEL_KB_SIGNING_PASSPHRASE`. Keep an offline backup with the maintainers.
-- The workflow runs in the `kb-release` environment. Add required reviewers there to control who may publish.
+- Before the first run, create the `kb-release` environment (Settings > Environments). Limit its deployment
+  branches to `main`, and add required reviewers. Then no branch, and no single person, can sign a release
+  alone. The workflow also refuses to run from any branch but `main`, and it removes the key file however the
+  run ends.
 - Only the fingerprint is committed, in `kb_signing_keys.yaml`. That file starts empty: until a key is pinned,
   every fetched release is refused, and assessments fall back to the bundled knowledge base and say so.
 
@@ -1253,6 +1275,10 @@ public key; `intel publish` prints its fingerprint.
 
 If a key may have leaked, remove its fingerprint at once and release. Builds that still pin it will accept
 releases signed with it until they are upgraded.
+
+After a key is removed, re-rendering an assessment that used a release signed with it fails: the release kept
+in `<dir>/kb_release/` no longer verifies. That includes the comparison `signoff` makes. Sign off such
+assessments before upgrading, or assess them again.
 
 ### Environment variables
 

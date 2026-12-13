@@ -100,10 +100,11 @@ def main() -> None:
                  "guidance.mirror in the manifest)",
         )
         sub.choices[name].add_argument(
-            "--require-fresh-guidance", nargs="?", type=int, const=-1, default=None, metavar="DAYS",
-            help="fail, before assessing, unless the newest signed knowledge-base release was checked for this run; "
-                 "with DAYS, also when the knowledge base in use is older than that (or guidance.require_fresh and "
-                 "guidance.max_age_days in the manifest)",
+            "--require-fresh-guidance", nargs="?", type=_days, const=-1, default=None, metavar="DAYS",
+            help="fail, before assessing, unless the release source was read for this run and the knowledge base in "
+                 "use is the newest it offers (a reachable source with nothing newer than the bundled knowledge base "
+                 "passes, however old that is: give DAYS to limit its age too), and when its date is unknown or in "
+                 "the future (or guidance.require_fresh and guidance.max_age_days in the manifest)",
         )
         sub.choices[name].add_argument(
             "--fail-on", type=str.lower, choices=[p.value for p in Priority], metavar="SEVERITY",
@@ -615,6 +616,13 @@ def _dispatch(args) -> None:
             print(f"report: {pipeline.assess(args.out, args.intel, guidance=guidance)}")
             if args.sarif or args.fail_on or args.baseline or args.write_baseline:
                 _sarif_and_gate(args)
+
+
+def _days(text: str) -> int:
+    """A number of days for --require-fresh-guidance: a whole number, 0 or more."""
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of days (0 or more)")
+    return int(text)
 
 
 def _refresh_guidance(args) -> refresh.Guidance:

@@ -8,6 +8,9 @@ name: Knowledge-base release
 # Needs the repository secret QSENTINEL_KB_SIGNING_KEY: the Ed25519 private key in PEM form, from
 # `qsentinel reviewer keygen`, encrypted with the passphrase in the secret QSENTINEL_KB_SIGNING_PASSPHRASE.
 # The private key is never committed; see "Automatic guidance refresh" in README.md to create and rotate it.
+# Before the first run, set up the environment kb-release (Settings > Environments): deployment branches limited
+# to main, and required reviewers, so that no branch and no single person can sign a release alone. The job
+# also refuses to run from any branch but main.
 on:
   workflow_dispatch:
 
@@ -20,13 +23,14 @@ permissions:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'  # signs the knowledge base as reviewed on main, never another branch's
     runs-on: ubuntu-latest
-    environment: kb-release  # add required reviewers to this environment to gate who may publish
+    environment: kb-release  # limited to main, with required reviewers (see above)
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           python-version: "3.12"
       - run: uv sync
@@ -37,9 +41,12 @@ jobs:
         run: |
           test -n "$KEY" || { echo "the secret QSENTINEL_KB_SIGNING_KEY is not set"; exit 1; }
           umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/kb-signing.pem"
-          uv run qsentinel intel publish -o kb --key "$RUNNER_TEMP/kb-signing.pem" --by "GitHub Actions run $GITHUB_RUN_ID" 2> warnings.txt
-          rm -f "$RUNNER_TEMP/kb-signing.pem"
+          key_file="$RUNNER_TEMP/kb-signing.pem"
+          trap 'rm -f "$key_file"' EXIT  # removed however this step ends
+          printf '%s\n' "$KEY" > "$key_file"
+          uv run qsentinel intel publish -o kb --key "$key_file" --by "GitHub Actions run $GITHUB_RUN_ID" 2> warnings.txt \
+            || { cat warnings.txt; exit 1; }
+          rm -f "$key_file"
           cat warnings.txt
           # A release signed by a key the tool does not pin would be refused by every assessment.
           ! grep -q "is not pinned" warnings.txt || exit 1
@@ -55,3 +62,6 @@ jobs:
             --title "Knowledge base $version" \
             --notes "Signed knowledge-base release. qsentinel fetches it before each assessment and verifies it against the key it pins." \
             kb/algorithms.yaml kb/kb_release.json
+      - name: Remove the signing key, whatever happened
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kb-signing.pem"

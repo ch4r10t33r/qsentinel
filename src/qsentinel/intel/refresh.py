@@ -16,17 +16,20 @@ with size limits and timeouts, and nothing at all when the deployment is offline
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from importlib import resources
 from pathlib import Path
@@ -36,7 +39,7 @@ import yaml
 
 from ..knowledge import KnowledgeBase, kb_text, load_kb
 from . import default_sources, parse_feed, parse_links
-from .proposals import RELEASE_NOTES, _order, read_release
+from .proposals import _VERSION, RELEASE_NOTES, _order, read_release
 
 REPOSITORY = "ch4r10t33r/qsentinel"
 DEFAULT_SOURCE = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=50"
@@ -46,10 +49,18 @@ CACHE_ENV = "QSENTINEL_CACHE_DIR"
 KEYS_FILE = "kb_signing_keys.yaml"  # in the knowledge package: fingerprints of the keys that may sign a release
 RELEASE_DIR = "kb_release"  # in an engagement: the release an assessment used, so a re-render reads the same one
 TAG = re.compile(r"^kb-((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*)$", re.ASCII)
-TIMEOUT = 10  # seconds per request
+TIMEOUT = 10  # seconds a connection or a read may stall
+FETCH_DEADLINE = 30.0  # seconds one fetch may take in all, however slowly the server trickles its answer
+FEEDS_DEADLINE = 45.0  # seconds all the feeds may take together
+CHUNK = 64 << 10
+TRUTHY = ("1", "true", "yes", "y", "on")
+TOKEN_ENV = "GITHUB_TOKEN"  # sent to api.github.com only, when set, to lift the unauthenticated rate limit
 LIMITS = {"listing": 1 << 20, "algorithms": 2 << 20, "notes": 256 << 10, "feed": 5 << 20}
 MAX_NEW_ITEMS = 20
-# What the header says the check found. Fresh: the source was reached and every release it offered was checked.
+# What the check found. Fresh, for --require-fresh-guidance: the source was read in this run, and the knowledge base
+# in use is the newest it offers ("refreshed": a release fetched and verified now) or nothing it offers is newer than
+# the bundled one ("up_to_date"). "cached_newer" is not fresh: the source was read but offers nothing as new as the
+# cached release in use (a release withdrawn, or a mirror behind), so that release was not confirmed in this run.
 FRESH = ("refreshed", "up_to_date")
 
 
@@ -86,7 +97,7 @@ def settings(manifest_guidance: dict | None, *, offline: bool = False, mirror: s
     """The refresh settings: a command-line flag wins over the environment, which wins over the manifest. Offline
     from any of them is offline."""
     m = manifest_guidance or {}
-    env_offline = os.environ.get(OFFLINE_ENV, "").strip().lower() in ("1", "true", "yes")
+    env_offline = os.environ.get(OFFLINE_ENV, "").strip().lower() in TRUTHY
     return Settings(
         offline=offline or env_offline or bool(m.get("offline")),
         mirror=mirror or os.environ.get(MIRROR_ENV) or m.get("mirror"),
@@ -127,20 +138,28 @@ _OPENER = urllib.request.build_opener(_HttpsOnly)
 
 
 def get(url: str, limit: int) -> bytes:
-    """``url``'s body: HTTPS only, at most ``limit`` bytes, within ``TIMEOUT`` seconds."""
+    """``url``'s body: HTTPS only (redirects too), at most ``limit`` bytes, each read within ``TIMEOUT`` seconds and
+    the whole within ``FETCH_DEADLINE``. Anything else is a ``FetchError``."""
     if urlparse(url).scheme != "https":
         raise FetchError(f"{url} is not an HTTPS address")
+    deadline = time.monotonic() + FETCH_DEADLINE
     request = urllib.request.Request(url, headers={"User-Agent": "qsentinel-guidance"})
+    if (token := os.environ.get(TOKEN_ENV)) and urlparse(url).hostname == "api.github.com":
+        request.add_unredirected_header("Authorization", f"Bearer {token}")  # never forwarded on a redirect
+    body = bytearray()
     try:
         with _OPENER.open(request, timeout=TIMEOUT) as response:
-            body = response.read(limit + 1)
+            while chunk := response.read(CHUNK):
+                body += chunk
+                if len(body) > limit:
+                    raise FetchError(f"{url} is larger than {limit:,} bytes")
+                if time.monotonic() > deadline:
+                    raise FetchError(f"{url} took longer than {FETCH_DEADLINE:.0f} s")
     except FetchError:
         raise
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FetchError(f"{url}: {getattr(exc, 'reason', None) or exc}") from None
-    if len(body) > limit:
-        raise FetchError(f"{url} is larger than {limit:,} bytes")
-    return body
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        raise FetchError(f"{url}: {getattr(exc, 'reason', None) or exc!r}") from None
+    return bytes(body)
 
 
 def _newest_tag(listing: bytes) -> tuple[str, dict[str, str]] | None:
@@ -181,12 +200,28 @@ def _download(mirror: str | None) -> tuple[str, str | None, bytes, bytes] | None
             get(assets["algorithms.yaml"], LIMITS["algorithms"]), get(assets[RELEASE_NOTES], LIMITS["notes"]))
 
 
-def verify(directory: Path, tag: str | None = None) -> tuple[dict, KnowledgeBase]:
-    """A release's notes and knowledge base, if it is trusted: signed (``intel verify-release``'s check) by a key
-    pinned in this build, its ``algorithms.yaml`` the version its notes and its tag name. Else ``RejectedRelease``."""
+def as_of_problem(as_of: str, today: date | None = None) -> str | None:
+    """Why a knowledge base's ``as_of`` cannot be trusted to say how old it is, or None: it must be a date no later
+    than tomorrow (a day's clock skew), or it would pass any freshness limit."""
+    today = today or date.today()
     try:
+        when = date.fromisoformat(as_of)
+    except (TypeError, ValueError):
+        return f"its as_of {as_of!r} is not a date"
+    if when > today + timedelta(days=1):
+        return f"its as_of {as_of} is in the future"
+    return None
+
+
+def verify(directory: Path, tag: str | None = None) -> tuple[dict, KnowledgeBase, bytes]:
+    """A release's notes, knowledge base and ``algorithms.yaml`` bytes, if it is trusted: signed (``intel
+    verify-release``'s check) by a key pinned in this build, its ``algorithms.yaml`` the version its notes and its tag
+    name, with a plain version and an ``as_of`` not in the future. Else ``RejectedRelease``. The file is read once:
+    the bytes parsed are the bytes whose digest the signature covers."""
+    try:
+        algorithms = (directory / "algorithms.yaml").read_bytes()
         notes = read_release(directory)
-    except (ValueError, KeyError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         raise RejectedRelease(str(exc)) from None
     signed = notes.get("signed")
     if not isinstance(signed, dict):
@@ -194,42 +229,63 @@ def verify(directory: Path, tag: str | None = None) -> tuple[dict, KnowledgeBase
     if signed.get("fingerprint") not in trusted_keys():
         raise RejectedRelease(f"it is signed by key {signed.get('fingerprint')}, which this build of qsentinel "
                               f"does not pin ({KEYS_FILE})")
+    if hashlib.sha256(algorithms).hexdigest() != signed["line"].get("algorithms_sha256"):
+        raise RejectedRelease("algorithms.yaml changed while it was being verified")
     try:
-        kb = load_kb((directory / "algorithms.yaml").read_text(encoding="utf-8"))
+        kb = load_kb(algorithms.decode("utf-8"))
     except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         raise RejectedRelease(f"its algorithms.yaml does not load: {exc}") from None
     if kb.version != notes.get("version"):
         raise RejectedRelease(f"its algorithms.yaml is version {kb.version}, its notes say {notes.get('version')}")
+    if not _VERSION.fullmatch(str(kb.version)):
+        raise RejectedRelease(f"its version {kb.version!r} is not dotted numbers")
     if tag is not None and tag != f"kb-{kb.version}":
         raise RejectedRelease(f"it is tagged {tag} but holds version {kb.version}")
-    return notes, kb
+    if problem := as_of_problem(kb.as_of):
+        raise RejectedRelease(problem)
+    return notes, kb, algorithms
 
 
-def _store(cache: Path, algorithms: bytes, notes: bytes, tag: str | None) -> tuple[Path, dict, KnowledgeBase]:
-    """Verify a downloaded release in a staging directory, then keep it in the cache under its version."""
+def _store(cache: Path, algorithms: bytes, notes: bytes, tag: str | None) -> str:
+    """Verify a downloaded release in a staging directory, then keep it in the cache under its version, which is
+    returned. Moved into place with one rename: a run reading the cache meanwhile sees the old copy or the new one,
+    never half of either. A copy already there (another run's, at the same moment) is kept if it verifies."""
     root = cache / "kb"
     root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root))
     try:
         (staging / "algorithms.yaml").write_bytes(algorithms)
         (staging / RELEASE_NOTES).write_bytes(notes)
-        meta, kb = verify(staging, tag)
+        _, kb, _ = verify(staging, tag)
         final = root / kb.version
-        if final.exists():
-            shutil.rmtree(final)
-        os.replace(staging, final)
+        try:
+            os.replace(staging, final)
+        except OSError:
+            if not final.is_dir():
+                raise
+            try:
+                verify(final)  # another run cached this version first: theirs stands
+            except RejectedRelease:  # a copy that no longer verifies is swapped out, by renames only
+                old = Path(tempfile.mkdtemp(prefix=".old-", dir=root))
+                os.replace(final, old / "release")
+                os.replace(staging, final)
+                shutil.rmtree(old, ignore_errors=True)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-    return final, meta, kb
+    return kb.version
 
 
-def _cached(cache: Path, warnings: list[str]) -> list[tuple[Path, dict, KnowledgeBase]]:
-    """Every release in the cache that still verifies; one that no longer does is named in ``warnings``."""
+def _cached(cache: Path, warnings: list[str]) -> list[tuple[Path, dict, KnowledgeBase, bytes]]:
+    """Every release in the cache that still verifies; one that no longer does, or a cache that cannot be read, is
+    named in ``warnings``."""
     root, found = cache / "kb", []
-    if not root.is_dir():
+    try:
+        entries = sorted(root.iterdir()) if root.is_dir() else []
+    except OSError as exc:
+        warnings.append(f"WARNING: the knowledge-base cache {root} could not be read ({exc}); it was not used")
         return []
-    for d in sorted(root.iterdir()):
+    for d in entries:
         if d.name.startswith(".") or not d.is_dir():
             continue
         try:
@@ -271,9 +327,14 @@ def new_guidance(since: str, sources: list[dict] | None = None) -> tuple[list[di
         cutoff = None
     status: dict[str, str] = {}
     found = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = {s["name"]: pool.submit(_read_feed, s) for s in sources}
+    pool = ThreadPoolExecutor(max_workers=8)
+    results = {s["name"]: pool.submit(_read_feed, s) for s in sources}
+    wait_for(results.values(), timeout=FEEDS_DEADLINE)
+    pool.shutdown(wait=False, cancel_futures=True)  # a feed still answering is left to its own fetch deadline
     for name, future in results.items():
+        if not future.done():
+            status[name] = f"error: no answer within {FEEDS_DEADLINE:.0f} s"
+            continue
         try:
             items = future.result()
         except Exception as exc:  # a dead feed is noted, not fatal
@@ -299,6 +360,7 @@ def refresh(config: Settings, today: date | None = None, cache: Path | None = No
     source = config.mirror or f"https://github.com/{REPOSITORY}/releases"
     checked_at = datetime.now(UTC).isoformat(timespec="seconds")
     status, reason = "up_to_date", ""
+    fetched = offered = None  # the version stored in this run; the source's newest tag or version
     if config.offline:
         status, reason = "offline", "offline: nothing was fetched"
     else:
@@ -306,13 +368,17 @@ def refresh(config: Settings, today: date | None = None, cache: Path | None = No
             got = _download(config.mirror)
             if got is not None:
                 where, tag, algorithms, notes_bytes = got
-                source = where
+                source, offered = where, tag or "its release"
                 try:
-                    _store(cache, algorithms, notes_bytes, tag)
+                    fetched = _store(cache, algorithms, notes_bytes, tag)
+                    offered = tag or f"version {fetched}"
                 except RejectedRelease as exc:
                     status = "signature_rejected"
                     reason = f"the newest release at {where} was rejected: {exc}"
                     warnings.append(f"WARNING: knowledge-base release at {where} was NOT used: {exc}")
+                except OSError as exc:  # a cache that cannot be written: the release cannot be kept or used
+                    status = "fetch_failed"
+                    reason = f"the release could not be stored in the cache {cache} ({exc})"
         except RejectedRelease as exc:
             status, reason = "signature_rejected", f"the newest release at {source} was rejected: {exc}"
             warnings.append(f"WARNING: {reason}; it was NOT used")
@@ -321,17 +387,22 @@ def refresh(config: Settings, today: date | None = None, cache: Path | None = No
     candidates = [c for c in _cached(cache, warnings) if _order(c[2].version) > _order(bundled.version)]
     best = max(candidates, key=lambda c: _order(c[2].version), default=None)
     if best is not None:
-        release, notes, kb = best
+        release, notes, kb, algorithms_used = best
         if status == "up_to_date":
-            status = "refreshed"
+            if fetched == kb.version:
+                status = "refreshed"
+            else:  # the source was read, but this release did not come from it in this run
+                status = "cached_newer"
+                reason = (f"{source} offers {offered or 'no release'}, nothing as new as the cached release "
+                          f"{kb.version}")
         kb_source, signer = "release", notes["signed"]["fingerprint"]
-        sha = hashlib.sha256((release / "algorithms.yaml").read_bytes()).hexdigest()
+        sha = hashlib.sha256(algorithms_used).hexdigest()
     else:
         release, kb, kb_source, signer = None, bundled, "bundled", None
         sha = hashlib.sha256(kb_text().encode("utf-8")).hexdigest()
     info = {"status": status, "reason": reason, "source": source, "checked_at": None if config.offline else checked_at,
             "kb_source": kb_source, "kb_version": kb.version, "kb_as_of": kb.as_of, "bundled_version": bundled.version,
-            "algorithms_sha256": sha, "signed_by": signer, "warnings": warnings,
+            "algorithms_sha256": sha, "signed_by": signer, "warnings": warnings, "source_offered": offered,
             "new_items": [], "feeds": {}, "feeds_checked": False}
     if config.feeds and not config.offline:
         info["new_items"], info["feeds"] = new_guidance(kb.as_of)
@@ -353,7 +424,9 @@ def freshness_problem(info: dict, config: Settings, today: date) -> str | None:
     if info["status"] not in FRESH:
         return f"guidance could not be refreshed ({info['reason']})"
     age = age_days(info["kb_as_of"], today)
-    if config.max_age_days is not None and (age is None or age > config.max_age_days):
+    if age is None or age < 0:
+        return f"the knowledge base in use gives no usable date ({info['kb_as_of'] or 'none'}), so its age is unknown"
+    if config.max_age_days is not None and age > config.max_age_days:
         return (f"the knowledge base in use ({info['kb_version']}, as of {info['kb_as_of'] or 'an unknown date'}) "
                 f"is older than {config.max_age_days} day(s)")
     return None
@@ -363,7 +436,9 @@ def keep(guidance: Guidance, out: Path) -> None:
     """Copy the release an assessment used into the engagement, so that re-rendering reads the same files; remove
     a copy left by an earlier run when the bundled knowledge base is used."""
     dest = Path(out) / RELEASE_DIR
-    if dest.exists():
+    if dest.is_symlink() or dest.is_file():  # never followed: only the link itself is removed
+        dest.unlink()
+    elif dest.exists():
         shutil.rmtree(dest)
     if guidance.release is not None:
         dest.mkdir()
@@ -379,10 +454,9 @@ def replayed(out: Path, info: dict) -> KnowledgeBase:
         if not (directory / "algorithms.yaml").exists():
             raise ValueError(f"{directory} is missing: the release this assessment used cannot be read again")
         try:
-            _, kb = verify(directory)
+            _, kb, text = verify(directory)
         except RejectedRelease as exc:
             raise ValueError(f"{directory}: {exc}") from None
-        text = (directory / "algorithms.yaml").read_bytes()
     else:
         kb, text = load_kb(), kb_text().encode("utf-8")
     if hashlib.sha256(text).hexdigest() != info.get("algorithms_sha256"):
@@ -394,7 +468,27 @@ _SAID = {
     "offline": "offline, so nothing was fetched",
     "fetch_failed": "the release source could not be reached",
     "signature_rejected": "the newest release failed verification and was not used",
+    "cached_newer": "the source offers nothing as new as the cached release, so it was not confirmed in this run",
 }
+
+
+def _line(text: object) -> str:
+    """Text from outside (a server's error, a feed) on one line: no newline can start a new block in the report."""
+    return " ".join(str(text).split())
+
+
+def _md(text: object) -> str:
+    """Feed text as plain markdown text: on one line, with link, emphasis and HTML syntax escaped."""
+    return re.sub(r"([\\`*_\[\]()<>!|#])", r"\\\1", _line(text))
+
+
+def _link(item: dict) -> str:
+    """A feed item as a markdown link, only for an http(s) address; any other is shown as text, not linked."""
+    url = _line(item.get("url", ""))
+    title = _md(item.get("title", "")) or "untitled"
+    if urlparse(url).scheme not in ("http", "https") or " " in url:
+        return f"{title} ({_md(url)})"
+    return f"[{title}](<{url.replace('<', '%3C').replace('>', '%3E')}>)"
 
 
 def describe(info: dict | None, run: dict, today: date) -> list[str]:
@@ -412,20 +506,22 @@ def describe(info: dict | None, run: dict, today: date) -> list[str]:
         lines = [f"Guidance refreshed {checked} from {info['source']}: signed knowledge-base release, verified with "
                  f"pinned key `{info['signed_by']}`; the assessment rests on {as_of}."]
     elif info["status"] == "up_to_date":
+        offered = f"its newest is {info['source_offered']}" if info.get("source_offered") else "it offers none"
         lines = [f"Guidance checked {checked} at {info['source']}: no signed release is newer than the bundled "
-                 f"knowledge base; the assessment rests on {as_of}."]
+                 f"knowledge base ({offered}); the assessment rests on {as_of}."]
     else:
-        lines = [f"Guidance was NOT refreshed ({_SAID.get(info['status'], info['status'])}: {info['reason']}). "
+        lines = [f"Guidance was NOT refreshed ({_SAID.get(info['status'], info['status'])}: {_md(info['reason'])}). "
                  f"Fell back to {using}; the assessment rests on {as_of}."]
-    lines += [f"**{w}**" for w in info.get("warnings") or []]
+    lines = [_line(line) for line in lines]
+    lines += [f"**{_md(w)}**" for w in info.get("warnings") or []]
     if info.get("feeds_checked"):
         failed = {k: v for k, v in (info.get("feeds") or {}).items() if v.startswith("error")}
         items = info.get("new_items") or []
         lines.append("\n".join([
             f"New guidance, not yet applied: {len(items)} item(s) published since {run.get('kb_as_of')} "
             "(rules-based, unreviewed; they change no score until a signed release includes them)."
-            + (f" Feeds not read: {'; '.join(f'{k} ({v[7:]})' for k, v in failed.items())}." if failed else ""),
-            *(f"- {i['source']}: [{i['title']}]({i['url']}) {i['published']}" for i in items)]))
+            + (f" Feeds not read: {'; '.join(f'{k} ({_md(v[7:])})' for k, v in failed.items())}." if failed else ""),
+            *(f"- {_md(i['source'])}: {_link(i)} {_md(i['published'])}" for i in items)]))
     elif info["status"] != "offline":
         lines.append("Guidance feeds were not checked for new items (turned off in the manifest).")
     return lines
@@ -457,6 +553,8 @@ def sign_release(dest: Path, text: str, key_path: Path, by: str) -> dict:
     fp = reviewers.fingerprint(public)
     algorithms = text.encode("utf-8")
     kb = load_kb(text)
+    if problem := as_of_problem(kb.as_of):
+        raise ValueError(f"the knowledge base cannot be published: {problem}")
     notes: dict = {"version": kb.version, "base_version": kb.version, "released_by": by,
                    "released_at": datetime.now(UTC).isoformat(timespec="seconds"), "changes": [],
                    "pending_not_included": 0, "published_from": "bundled knowledge base"}
