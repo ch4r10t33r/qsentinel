@@ -37,6 +37,19 @@ extraVolumeMounts: []
 # Name of a Secret whose keys become environment variables (model or cloud credentials).
 envFromSecret: ""
 
+# Extra environment variables, e.g. [{name: SEMGREP_TIMEOUT, value: "60"}]. They come after the
+# chart's own TMPDIR, XDG_CONFIG_HOME and XDG_CACHE_HOME, so they can override them; a key from
+# envFromSecret cannot, because env takes precedence over envFrom.
+extraEnv: []
+
+# Scratch space at /tmp, needed because the root filesystem is read-only: the semgrep collector's
+# rules file and Semgrep's settings and log (a few kilobytes a run). Set enabled: false only if you
+# mount your own volume at /tmp through extraVolumes and extraVolumeMounts.
+tmp:
+  enabled: true
+  sizeLimit: 256Mi
+  medium: ""   # "Memory" for a tmpfs, which counts against the memory limit
+
 resources:
   requests: {cpu: 100m, memory: 256Mi}
   limits: {memory: 1Gi}

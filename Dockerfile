@@ -27,7 +27,4 @@ RUN pip install --no-cache-dir ".${EXTRAS}" ${SEMGREP_VERSION:+"semgrep==${SEMGR
 # Unprivileged: the collector only opens outbound connections and reads mounted files.
 USER 10001
 WORKDIR /work
-# Temporary files and Semgrep's settings, log and caches (kept under HOME) go to /tmp, so the image also
-# runs with a read-only root filesystem: docker run --read-only --tmpfs /tmp.
-ENV HOME=/tmp TMPDIR=/tmp
 ENTRYPOINT ["qsentinel"]

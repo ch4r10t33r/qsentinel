@@ -48,10 +48,15 @@ template:
           readOnlyRootFilesystem: true
           capabilities: {drop: [ALL]}
         # The root filesystem is read-only, so temporary files (the semgrep collector's rules) and
-        # Semgrep's own settings, log and caches, all kept under HOME, go to the /tmp volume.
+        # Semgrep's settings, log and caches go to /tmp. HOME is left alone, so credentials mounted
+        # under /home/qsentinel still resolve. env wins over envFromSecret: override these in extraEnv.
         env:
-          - {name: HOME, value: /tmp}
           - {name: TMPDIR, value: /tmp}
+          - {name: XDG_CONFIG_HOME, value: /tmp}
+          - {name: XDG_CACHE_HOME, value: /tmp}
+          {{- with .Values.extraEnv }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
         {{- with .Values.envFromSecret }}
         envFrom:
           - secretRef: {name: {{ . }}}
@@ -60,7 +65,9 @@ template:
         volumeMounts:
           - {name: config, mountPath: /config, readOnly: true}
           - {name: work, mountPath: /work/out}
-          - {name: tmp, mountPath: /tmp}
+          {{- if .Values.tmp.enabled }}
+          - {name: qsentinel-tmp, mountPath: /tmp}
+          {{- end }}
           {{- with .Values.extraVolumeMounts }}
           {{- toYaml . | nindent 10 }}
           {{- end }}
@@ -69,8 +76,14 @@ template:
         configMap: {name: {{ .name }}}
       - name: work
         persistentVolumeClaim: {claimName: {{ .claim }}}
-      - name: tmp
-        emptyDir: {}
+      {{- if .Values.tmp.enabled }}
+      - name: qsentinel-tmp
+        emptyDir:
+          sizeLimit: {{ .Values.tmp.sizeLimit }}
+          {{- with .Values.tmp.medium }}
+          medium: {{ . }}
+          {{- end }}
+      {{- end }}
       {{- with .Values.extraVolumes }}
       {{- toYaml . | nindent 6 }}
       {{- end }}

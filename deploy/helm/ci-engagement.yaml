@@ -12,5 +12,5 @@ systems:
     targets:
       - {collector: source_code, target: /usr/local/lib/python3.12/site-packages/qsentinel}
       - {collector: dependencies, target: /usr/local/lib/python3.12/site-packages/qsentinel}
-      # Semgrep needs a writable /tmp and HOME, which the read-only root filesystem does not give it.
+      # Semgrep needs the chart's writable /tmp volume and env, since the root filesystem is read-only.
       - {collector: semgrep, target: /usr/local/lib/python3.12/site-packages/qsentinel}
