@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import uuid
+from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 
 from .. import __version__
 from ..collectors import guess_location_kind
-from ..models import Coverage, CryptoAsset, Exposure, FindingKind, LocationKind, Occurrence, Usage
+from ..knowledge import CbomFacts, KnowledgeBase, load_kb
+from ..models import Coverage, CryptoAsset, FindingKind, LocationKind, Occurrence, Usage
 
+# For an algorithm the knowledge base does not know: what its use alone says. An unknown cipher may not be a block
+# cipher, so encryption says nothing; what the knowledge base knows is in algorithms.yaml (cbom).
 _PRIMITIVE = {
     Usage.KEY_EXCHANGE: "key-agree",
     Usage.SIGNATURE: "signature",
-    Usage.ENCRYPTION: "block-cipher",
+    Usage.ENCRYPTION: "unknown",
     Usage.HASH: "hash",
     Usage.UNKNOWN: "unknown",
 }
+_SERIAL = re.compile(r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 _HOSTNAME = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")  # a DNS name, not a path or a resource id
@@ -79,26 +85,61 @@ def _occurrence(o: Occurrence, protocol: str | None, files: dict[str, bool]) -> 
     return {"location": o.location, "additionalContext": f"{o.target}: {o.evidence}"}
 
 
-def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] | None = None) -> dict:
+def _algorithm(a: CryptoAsset, facts: CbomFacts, ec: bool) -> dict[str, str | int]:
+    """CycloneDX algorithmProperties: the primitive is the algorithm's (by its use only where it has several), the
+    rest as the knowledge base records them for the variant seen."""
+    algorithm: dict[str, str | int] = {
+        "primitive": facts.by_usage.get(a.usage.value) or facts.primitive or _PRIMITIVE[a.usage]}
+    if facts.parameter_set:
+        algorithm["parameterSetIdentifier"] = facts.parameter_set
+    elif a.key_bits and not ec:  # an EC key's size is not its curve: told as qsentinel:key_bits instead
+        algorithm["parameterSetIdentifier"] = str(a.key_bits)
+    if facts.curve:
+        algorithm["curve"] = facts.curve
+    if facts.mode:
+        algorithm["mode"] = facts.mode
+    if facts.nist_level is not None:
+        algorithm["nistQuantumSecurityLevel"] = facts.nist_level
+    return algorithm
+
+
+def _lineage(previous: dict | None, components: list[dict], generated: str) -> tuple[str, int, str]:
+    """(serialNumber, version, timestamp). One serial for the engagement's output folder, kept from the CBOM written
+    there before; the version goes up by one whenever the components change, so successive CBOMs can be told apart
+    and a re-assessment of unchanged evidence reproduces the last one."""
+    serial = previous.get("serialNumber") if previous else None
+    if not (isinstance(serial, str) and _SERIAL.match(serial) and isinstance(previous, dict)
+            and isinstance(previous.get("version"), int)):
+        return f"urn:uuid:{uuid.uuid4()}", 1, generated
+    if previous.get("components") == components and (stamp := previous.get("metadata", {}).get("timestamp")):
+        return serial, previous["version"], stamp
+    return serial, previous["version"] + 1, generated
+
+
+def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] | None = None,
+            kb: KnowledgeBase | None = None, generated: str | None = None, previous: dict | None = None) -> dict:
+    """``generated`` is the assessment's time (run.json); ``previous`` the CBOM last written for the engagement."""
+    kb = kb or load_kb()
     files = {c.target: c.target_is_file for c in coverage or [] if c.target_is_file is not None}
     components = []
     for a in assets:
-        # qsentinel: describes-crypto-begin reads the family name of a finding
-        algorithm: dict[str, str | int] = {"primitive": "kem" if a.family == "ML-KEM" else _PRIMITIVE[a.usage]}
-        # qsentinel: describes-crypto-end
-        if a.key_bits:
-            algorithm["parameterSetIdentifier"] = str(a.key_bits)
-        if a.exposure is Exposure.VULNERABLE:
-            algorithm["nistQuantumSecurityLevel"] = 0
+        algo = kb.lookup(a.algorithm)
+        facts = algo.cbom_facts(a.variant) if algo else CbomFacts()
+        ec = a.family == "ECC" and not facts.curve and bool(a.key_bits)
+        crypto: dict = {"assetType": "algorithm", "algorithmProperties": _algorithm(a, facts, a.family == "ECC")}
+        if facts.oid:
+            crypto["oid"] = facts.oid
         components.append({
             "type": "cryptographic-asset",
             "bom-ref": a.id,
             "name": a.algorithm,
-            "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": algorithm},
+            "cryptoProperties": crypto,
             "evidence": {"occurrences": [_occurrence(o, a.protocol, files) for o in a.occurrences]
                          or [{"location": loc} for loc in a.locations]},
             "properties": [p for p in [
                 {"name": "qsentinel:system", "value": a.system},
+                *([{"name": "qsentinel:variant", "value": a.variant}] if a.variant else []),
+                *([{"name": "qsentinel:key_bits", "value": str(a.key_bits)}] if ec else []),
                 {"name": "qsentinel:exposure", "value": a.exposure.value},
                 {"name": "qsentinel:priority", "value": a.priority.value},
                 {"name": "qsentinel:risk_score", "value": str(a.risk_score)},
@@ -114,11 +155,14 @@ def to_cbom(assets: list[CryptoAsset], client_id: str, coverage: list[Coverage] 
             # TLS set up in code is confirmed by a scan or an SBOM: it has no priority and no fix to route.
             ] if a.kind is not FindingKind.RUNTIME or p["name"] not in ("qsentinel:priority", "qsentinel:fix_route")],
         })
+    serial, version, timestamp = _lineage(previous, components, generated or datetime.now(UTC).isoformat(timespec="seconds"))
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
-        "version": 1,
+        "serialNumber": serial,
+        "version": version,
         "metadata": {
+            "timestamp": timestamp,
             "tools": {"components": [{"type": "application", "name": "qsentinel", "version": __version__}]},
             "component": {"type": "application", "name": client_id},
         },

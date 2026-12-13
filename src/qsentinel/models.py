@@ -245,6 +245,8 @@ class CryptoAsset(BaseModel):
     system: str
     algorithm: str
     family: str = "unknown"
+    # The knowledge base's named variant (ML-KEM-768, AES-128-GCM, secp256r1) when every observation named the same one.
+    variant: str | None = None
     usage: Usage
     key_bits: int | None = None
     protocol: str | None = None

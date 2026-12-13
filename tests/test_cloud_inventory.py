@@ -165,7 +165,7 @@ def test_azure_resolves_a_predefined_gateway_policy_and_reports_a_default_one(az
     legacy = {(o.algorithm_raw, o.protocol) for o in out if o.location == "appgw:gw-legacy"}
     assert {("3DES", "TLSv1.2"), ("RSA", "TLSv1.2"), ("DH", "TLSv1.2"), ("Legacy TLS", "TLSv1_0")} <= legacy
     modern = {(o.algorithm_raw, o.protocol) for o in out if o.location == "appgw:gw-modern"}
-    assert modern == {("ECDH", "TLSv1.2"), ("AES-256", "TLSv1.2"), ("AES-256", "TLSv1.3"), ("unknown", "TLSv1.3")}
+    assert modern == {("ECDH", "TLSv1.2"), ("AES-256-GCM", "TLSv1.2"), ("AES-256-GCM", "TLSv1.3"), ("unknown", "TLSv1.3")}
     assert any("gw-default sets no SSL policy" in n for n in limitations)
     assert all(u.startswith("https://") for u in azure)
 
@@ -204,7 +204,7 @@ def test_gcp_reads_certificate_chains_and_ssl_policies(gcp):
     compat = {(o.algorithm_raw, o.protocol) for o in out if o.location == "sslpolicy:compat"}
     assert {("3DES", "TLSv1.2"), ("RSA", "TLSv1.2"), ("Legacy TLS", "TLS_1_0")} <= compat
     modern = {(o.algorithm_raw, o.protocol) for o in out if o.location == "sslpolicy:modern"}  # on a second page
-    assert modern == {("ECDH", "TLSv1.2"), ("AES-256", "TLSv1.2"), ("ChaCha20", "TLSv1.2")}
+    assert modern == {("ECDH", "TLSv1.2"), ("AES-256-GCM", "TLSv1.2"), ("ChaCha20-Poly1305", "TLSv1.2")}
 
 
 def test_gcp_flags_proxies_left_on_googles_default_policy(gcp):

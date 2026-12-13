@@ -125,7 +125,7 @@ def test_every_accepted_tls12_suite_and_group_is_listed_not_only_the_negotiated_
     suites = {o.evidence for o in found if o.usage is Usage.ENCRYPTION}
     assert suites == {"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
                       "TLS_RSA_WITH_AES_256_CBC_SHA"}
-    assert {o.algorithm_raw for o in found if o.usage is Usage.ENCRYPTION} == {"AES-128", "ChaCha20", "AES-256"}
+    assert {o.algorithm_raw for o in found if o.usage is Usage.ENCRYPTION} == {"AES-128-GCM", "ChaCha20-Poly1305", "AES-256"}  # AEAD named (#89)
     assert [o.evidence for o in found if o.algorithm_raw == "RSA" and o.usage is Usage.KEY_EXCHANGE] == [
         "TLS_RSA_WITH_AES_256_CBC_SHA"]
     # The ECDHE curve is named (P-384, sized by the knowledge base), not left as a bare ECDH.

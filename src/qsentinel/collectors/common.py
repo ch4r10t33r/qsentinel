@@ -62,10 +62,11 @@ def suite_findings(suite: str, protocol: str, group: str | None = None) -> list[
         elif auth_part.startswith("RSA") or kex == "RSA":
             out.append(("RSA", Usage.SIGNATURE, Confidence.HIGH))
 
-    if m := re.search(r"AES_?(128|256)", name):
-        bulk = f"AES-{m.group(1)}"
+    if m := re.search(r"AES_?(128|256)", name):  # the AEAD mode is named so the CBOM can call it ae
+        mode = "-GCM" if "_GCM" in name else "-CCM" if "_CCM" in name else ""
+        bulk = f"AES-{m.group(1)}{mode}"
     elif "CHACHA20" in name:
-        bulk = "ChaCha20"
+        bulk = "ChaCha20-Poly1305" if "POLY1305" in name else "ChaCha20"
     elif "3DES" in name:
         bulk = "3DES"
     elif "RC4" in name:
@@ -116,9 +117,11 @@ def ssh_host_key(name: str) -> tuple[str, int | None] | None:
 
 
 def ssh_cipher(name: str) -> str:
-    if m := re.match(r"aes(128|192|256)", name):
-        return f"AES-{m.group(1)}"
-    return "ChaCha20" if name.startswith("chacha20") else "3DES" if name.startswith("3des") else name
+    if m := re.match(r"aes(128|192|256)(-gcm)?", name):  # aes128-gcm@openssh.com is AEAD; aes128-ctr is not
+        return f"AES-{m.group(1)}" + ("-GCM" if m.group(2) else "")
+    if name.startswith("chacha20"):
+        return "ChaCha20-Poly1305" if "poly1305" in name else "ChaCha20"
+    return "3DES" if name.startswith("3des") else name
 
 
 def ssh_findings(kex: str | None, host_key: str | None, cipher: str | None) -> list[tuple[str, Usage, int | None, str, FixRoute]]:

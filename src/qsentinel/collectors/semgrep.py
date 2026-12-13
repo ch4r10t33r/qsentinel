@@ -86,13 +86,18 @@ def _algorithm(raw: str, parse: str | None) -> str:
         return raw.lower()
     if parse == "lower_base":  # PHP's md5_file -> md5
         return raw.lower().removesuffix("_file")
-    if parse == "dotnet":  # SHA1CryptoServiceProvider -> SHA1, AesGcm -> AES, ChaCha20Poly1305 -> ChaCha20
+    if parse == "dotnet":  # SHA1CryptoServiceProvider -> SHA1, AesGcm -> AES-GCM, ChaCha20Poly1305 -> ChaCha20-Poly1305
         base = re.sub(r"(CryptoServiceProvider|Managed)$", "", raw)
-        return "AES" if base.startswith("Aes") else "ChaCha20" if base.startswith("ChaCha20") else base
-    if parse == "aead":  # Aes256Gcm, AES_256_GCM -> AES-256; ChaCha20Poly1305 -> ChaCha20
+        if base.startswith("Aes"):
+            return {"AesGcm": "AES-GCM", "AesCcm": "AES-CCM"}.get(base, "AES")
+        return "ChaCha20-Poly1305" if base.startswith("ChaCha20Poly1305") else "ChaCha20" if base.startswith("ChaCha20") else base
+    if parse == "aead":  # Aes256Gcm, AES_256_GCM -> AES-256-GCM; ChaCha20Poly1305 -> ChaCha20-Poly1305
         if m := re.match(r"(?i)aes_?(128|256)", raw):
-            return f"AES-{m[1]}"
-        return "ChaCha20" if "chacha20" in raw.lower() else raw
+            return f"AES-{m[1]}" + ("-GCM" if "gcm" in raw.lower() else "")
+        lower = raw.lower()
+        if "chacha20" not in lower:
+            return raw
+        return "XChaCha20-Poly1305" if lower.startswith("xchacha") else "ChaCha20-Poly1305"
     if m := _CIPHER.match(raw):
         return m[1]
     return {"EC": "ECC", "ec": "ECC"}.get(raw, raw)

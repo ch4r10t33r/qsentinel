@@ -300,7 +300,12 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         "alerts": [{"system": d.system, "package": d.package.model_dump(mode="json"), "locations": d.locations}
                    for d in alerted],
     }, indent=2), encoding="utf-8")
-    (out / "cbom.json").write_text(json.dumps(to_cbom(assets, manifest.client_id, coverage), indent=2), encoding="utf-8")
+    try:  # the engagement's last CBOM: its serial number is kept and its version goes up
+        previous_cbom = json.loads((out / "cbom.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous_cbom = None
+    cbom = to_cbom(assets, manifest.client_id, coverage, kb=kb, generated=str(run["generated"]), previous=previous_cbom)
+    (out / "cbom.json").write_text(json.dumps(cbom, indent=2), encoding="utf-8")
     (out / "report.md").write_text(text, encoding="utf-8")
     run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
