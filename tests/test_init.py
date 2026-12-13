@@ -123,8 +123,10 @@ def test_a_remote_repository_is_cloned_and_the_clone_is_scanned(tmp_path, monkey
     origin = tree(tmp_path / "origin", {"pyproject.toml": '[project]\nname = "svc"\n', "svc.py": "print()\n"})
     for cmd in (["init", "-q"], ["add", "."], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
         subprocess.run(["git", *cmd], cwd=origin, check=True)
-    monkeypatch.setattr(init, "REMOTE", init.re.compile(r".*/origin$"))  # a local path standing in for a link
-    ask, _ = answers(str(origin), str(tmp_path / "clone"), "", "", "", "me", "")
+    # A file:// link stands in for a GitHub one: git clones it, and it has forward slashes on Windows too, where
+    # the bare path (C:\\...\\origin) would match neither this pattern nor repo_name's split.
+    monkeypatch.setattr(init, "REMOTE", init.re.compile(r"^file://.*/origin$"))
+    ask, _ = answers(origin.as_uri(), str(tmp_path / "clone"), "", "", "", "me", "")
     manifest, name = init.interview(ask, lambda _: None)
     clone = str((tmp_path / "clone").resolve())
     assert name == "origin" and manifest["scope"]["paths"] == [clone]
