@@ -458,7 +458,9 @@ def test_an_empty_or_hostile_config_neither_counts_as_a_class_list_nor_stops_the
 
 
 def test_skipped_class_lists_are_named_in_the_coverage_and_the_report(tmp_path):
-    """A reader must be able to check what was left out: the files, not only how many, up to a limit."""
+    """A reader must be able to check what was left out: the files, not only how many, up to a limit. The ones
+    named are the first in sorted order whatever order the file system lists folders in, so two runs over the
+    same tree say the same thing."""
     files = {f"m{n:02}/reflect-config.json": REFLECT_CONFIG for n in range(12)}
     root = repo(tmp_path, {"app.py": "x = 1\n"})
     for name, text in files.items():

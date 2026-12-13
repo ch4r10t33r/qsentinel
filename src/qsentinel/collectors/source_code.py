@@ -489,7 +489,9 @@ def lists_classes(relative: PurePath, text: str) -> bool:
 
 
 def named(paths: list[str]) -> str:
-    """Up to MAX_NAMED paths, then how many more."""
+    """Up to MAX_NAMED paths in sorted order, then how many more: the walk's folder order depends on the file
+    system, so without sorting, which paths are named would differ between machines."""
+    paths = sorted(paths)
     more = len(paths) - MAX_NAMED
     return ", ".join(paths[:MAX_NAMED]) + (f" and {more} more" if more > 0 else "")
 
