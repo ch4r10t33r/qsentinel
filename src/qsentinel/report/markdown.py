@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from datetime import date
 
 from ..engine.rubric import MAX_LEVEL, milestone_status
 from ..engine.scoring import (
@@ -18,6 +19,7 @@ from ..engine.scoring import (
     unattributed,
 )
 from ..history import marked_counts, suppressed_counts
+from ..intel import refresh
 from ..knowledge import KnowledgeBase, Profile, Rubric
 from ..models import (
     AreaStatus,
@@ -115,7 +117,12 @@ def _ranked(assets: list[CryptoAsset]) -> list[CryptoAsset]:
 
 
 def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
-    if run.get("intel_synced"):
+    details: list[str] = []
+    if run.get("guidance"):  # refreshed before the run: which knowledge base, from where, how old, what went wrong
+        freshness, *details = refresh.describe(run["guidance"], run, date.fromisoformat(run["assessed_on"]))
+        if run.get("intel_synced"):
+            freshness += f" Intel pack synced {run['intel_synced'][:10]}."
+    elif run.get("intel_synced"):  # an assessment that did not refresh (a library call, the intake, an older run)
         freshness = f"Guidance checked {run['intel_synced'][:10]} from the intel pack."
     else:
         freshness = (f"Guidance was not refreshed for this run: the assessment rests on knowledge base "
@@ -127,6 +134,7 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']} · profile `{profile.name}` · authorised by {run['authorized_by']}",
         f"_{freshness}_",
+        *details,
         *([f"_Reviewer decisions are signed under root of trust `{root['fingerprint']}` (engagement "
            f"{root['engagement']}): check it against the fingerprint agreed with the assessor._"]
           if (root := run.get("reviewers_root")) else []),

@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from collections import Counter
+from datetime import date
 from html import escape
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from .. import history, reviewers
 from ..collectors.source_code import NOT_FOR_SECURITY
 from ..decisions import DecisionStore
 from ..engine.scoring import accepted, dismissed, recorded_scoring_version
+from ..intel import refresh
 from ..models import CryptoAsset, Priority
 from ..review import ISSUED, report_body
 from . import recipes
@@ -313,6 +315,14 @@ def render(out: Path) -> str:
     if recorded and (registry is None or recorded != {"engagement": registry.engagement, "fingerprint": registry.root}):
         raise ValueError(f"the latest assessment's run.json records reviewer root {recorded}, but the decision log's is "
                          f"{registry.root if registry else 'none'}; re-run assess")
+    guidance = ""
+    if info := run.get("guidance"):  # as the report header says it: which knowledge base, how old, what went wrong
+        said = refresh.describe(info, run, date.fromisoformat(run["assessed_on"]))[0].replace("`", "")
+        loud = info["status"] not in refresh.FRESH or info.get("warnings")
+        guidance = (f'<p class="{"status draft" if loud else "muted"}">{escape(said)}'
+                    + "".join(f"<br><b>{escape(w)}</b>" for w in info.get("warnings") or [])
+                    + (f"<br>{len(info.get('new_items') or [])} new guidance item(s) not yet applied; listed in the report."
+                       if info.get("feeds_checked") else "") + "</p>")
     root = (f" Reviewer decisions are signed under root of trust <code>{escape(registry.root)}</code> (engagement "
             f"{escape(registry.engagement)})." if registry else "")
     return f"""<!DOCTYPE html>
@@ -323,6 +333,7 @@ def render(out: Path) -> str:
 <p class="muted">{len(snaps)} assessment(s), latest recorded {escape(run['generated'])} (a re-assessment that
 changed nothing is not recorded again). Profile {escape(run['profile'])},
 knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
+{guidance}
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen], versions)}{_version_note(loaded, labels)}
 <h2>Findings that need work, by priority</h2>

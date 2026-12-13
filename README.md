@@ -1120,15 +1120,18 @@ and the collectors (the image has it).
 | Command | Where it runs | What it does |
 |---|---|---|
 | `init [-o <file>]` | Anywhere | Asks a few questions and writes an engagement manifest for a repository, with its systems detected from the code; clones a GitHub or GitLab link first |
-| `run <manifest> -o <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--diff <base>] [--baseline <file>] [--write-baseline <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
+| `run <manifest> -o <dir> [--intel <pack>] [--offline] [--kb-mirror <url>] [--require-fresh-guidance [<days>]] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--diff <base>] [--baseline <file>] [--write-baseline <file>]` | Anywhere with access to the targets | `collect`, then `assess` |
 | `collect <manifest> -o <dir> [--ship] [--no-cache] [--diff <base>]` | Inside the client network | Read-only scan of the manifest's targets plus approved proposals; writes the evidence |
-| `assess <dir> [--intel <pack>] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--baseline <file>] [--write-baseline <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
+| `assess <dir> [--intel <pack>] [--offline] [--kb-mirror <url>] [--require-fresh-guidance [<days>]] [--no-cache] [--fail-on <priority>] [--sarif <file>] [--baseline <file>] [--write-baseline <file>]` | Anywhere | Classifies, scores and writes the report from the evidence |
 | `plan <manifest> -o <dir> --docs <file>...` | Anywhere | The planner agent reads client documents and proposes more targets (needs the LLM) |
 
 | Option | Commands | Meaning |
 |---|---|---|
 | `-o`, `--out <dir>` | `run`, `collect`, `plan` | Engagement directory to write (created if missing) |
 | `--intel <pack>` | `run`, `assess` | An intel pack from `intel sync`; the report then lists new guidance and how fresh it is |
+| `--offline` | `run`, `assess` | Fetch no guidance: assess with the cached or bundled knowledge base, as the report header then says. See [Automatic guidance refresh](#automatic-guidance-refresh) |
+| `--kb-mirror <url>` | `run`, `assess` | Fetch signed knowledge-base releases from this HTTPS address instead of the qsentinel GitHub releases |
+| `--require-fresh-guidance [<days>]` | `run`, `assess` | Exit with status 1, before collecting or assessing, unless the newest signed release was checked for this run; with `<days>`, also when the knowledge base in use is older than that |
 | `--fail-on <priority>` | `run`, `assess` | Exit with status 3 when a finding of this priority (`critical`, `high`, `medium`, `low`, any case) or above is neither accepted as a risk nor dismissed by a person; otherwise with status 4 when a target was not scanned, or none was. Errors exit with status 1. See [Gate a build](#gate-a-build-and-show-findings-in-code-scanning) |
 | `--sarif <file>` | `run`, `assess` | Also write the findings as SARIF 2.1.0 for code scanning; only files under the current directory are written, relative to it |
 | `--diff <base>` | `collect`, `run` | Scan only the files changed since the merge base of this git ref and HEAD; code targets only, others are scanned in full. Fails if the clone lacks the base. See [Check only what a pull request introduces](#gate-a-build-and-show-findings-in-code-scanning) |
@@ -1177,7 +1180,79 @@ and the collectors (the image has it).
 | `intel decide <pack> <id> accept\|reject --by <name> [--reason <why>]` | Records the decision, once. Accepting writes the change to the pack's `kb_overlay.yaml`, which `assess --intel <pack>` applies under a marked knowledge-base version; the packaged knowledge base is not edited. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by` |
 | `decide <dir> <id> approve\|reject --by <name> --intel <pack>` | The same decision as `intel decide`, taken in the review flow: when the id is a knowledge-base proposal in the pack, approve (or accept) takes the change into the pack's overlay and reject declines it; any other id is decided as an engagement's target or finding. Where the pack enrols reviewers, give `--as <id> --key <file>` of a pack reviewer |
 | `intel release <pack> --version <v> --by <name> -o <dir> [--force]` | Folds the pack's accepted changes into a new knowledge-base release: writes `<dir>/algorithms.yaml` (the packaged file with each changed algorithm rewritten and new ones appended, comments kept, under the new version, which must come after the packaged one, and listing the proposals it includes in `released_proposals`) and `<dir>/kb_release.json` (each change, its source item, who accepted it and when, and how many proposals are still pending). The file is read back and must equal the packaged knowledge base plus the overlay, or nothing is written. Every overlay entry must be one of the pack's proposals, accepted and applied, for exactly the change the overlay holds: an entry for a rejected, pending or unknown proposal, or a change edited after acceptance, is refused here and by `assess --intel`. A version is dotted numbers in ASCII digits without leading zeros; one equal to the packaged one with trailing zeros (`2026.12.6.0`) does not count as newer. An earlier release's files in `<dir>` are not overwritten without `--force`, a symbolic link there is never written through, and `<dir>` may not be the installed package's knowledge directory. Install it by replacing `src/qsentinel/knowledge/algorithms.yaml` in a reviewed change; an overlay then skips the proposals the release includes. Where the pack enrols reviewers, `--as <id> --key <file>` (role `knowledge`) replaces `--by`, and only verified acceptances are released (see [Authenticate reviewers](#authenticate-reviewers-and-use-the-review-queue)); the release is then signed |
+| `intel publish -o <dir> --key <file> --by <name>` | Signs the bundled `algorithms.yaml` as a knowledge-base release (`algorithms.yaml` and `kb_release.json`, in the format `intel release` writes and `intel verify-release` checks), to publish as the GitHub release `kb-<version>`; warns when the key is not pinned in `kb_signing_keys.yaml`. The [Knowledge-base release](.github/workflows/kb-release.yml) workflow runs it. See [Automatic guidance refresh](#automatic-guidance-refresh) |
 | `intel verify-release <dir> [--pack <pack>]` | Checks a signed release: the signature in `kb_release.json` must cover this version, this `algorithms.yaml` and these notes. The signed line names the pack and its root. With `--pack`, the line must also be in the pack's log, under a key enrolled there, for that pack and its root, and the root printed is the pack's; without it, the root is printed as the release states it, unchecked. A pack that enrols reviewers accepts no unsigned release |
+
+### Automatic guidance refresh
+
+Before `assess` or `run`, qsentinel looks for newer reviewed guidance, so an assessment starts from the latest
+knowledge base anyone has signed off. Only a signed, human-reviewed knowledge-base release can change a score.
+Newer items in the guidance feeds are listed, never applied, and unreviewed model output never is either.
+
+1. **The newest signed knowledge-base release.** By default qsentinel reads the
+   [qsentinel GitHub releases](https://github.com/ch4r10t33r/qsentinel/releases) tagged `kb-YYYY.MM.DD`. Each has
+   `algorithms.yaml` and `kb_release.json` as assets. A deployment can point at a mirror instead
+   (`guidance.mirror`, `--kb-mirror` or `QSENTINEL_KB_MIRROR`): an HTTPS address serving the same two files as
+   `<mirror>/algorithms.yaml` and `<mirror>/kb_release.json`. A release is used only when all of these hold:
+   - its signature holds (the check `intel verify-release` makes);
+   - its key's fingerprint is pinned in this build of qsentinel, in
+     [`kb_signing_keys.yaml`](src/qsentinel/knowledge/kb_signing_keys.yaml);
+   - its `algorithms.yaml` is the version its notes and tag name;
+   - it is newer than the bundled knowledge base. It never downgrades.
+
+   Verified releases are cached per user, in `$QSENTINEL_CACHE_DIR` or else the platform's cache directory
+   (`%LOCALAPPDATA%\qsentinel\Cache`, `~/Library/Caches/qsentinel`, or `$XDG_CACHE_HOME/qsentinel` (by default
+   `~/.cache/qsentinel`)). They are checked again each time they are read, so repeat runs and offline runs can
+   reuse them. The release an assessment used is copied into `<dir>/kb_release/`, so re-rendering and `signoff`
+   read the same files.
+2. **New guidance, not yet applied.** The feeds in [`sources.yaml`](src/qsentinel/intel/sources.yaml) are read
+   and classified by the rules alone. Items published after the knowledge base's `as_of` date are listed under
+   the report header (up to 20, best ranked) and in `run.json`. They change no score. A feed that cannot be read
+   is named, and never fails the run. Set `guidance.feeds: false` to skip the feeds.
+3. **Fail loud.** When the deployment is offline (`--offline`, `QSENTINEL_OFFLINE=1` or `guidance.offline`),
+   nothing at all is fetched. When the fetch fails, or a release fails verification, the cached or bundled
+   knowledge base is used. The report header, `run.json` (`guidance`), the dashboard and stderr say which of
+   these happened, which knowledge base was used and how many days old it is. A release that fails verification
+   is a bold WARNING and is never used. `--require-fresh-guidance [<days>]` (or `guidance.require_fresh` /
+   `guidance.max_age_days`) stops the run before anything is collected or assessed, when the newest release
+   could not be checked, or when the knowledge base in use is older than `<days>`.
+
+The network surface is small: HTTPS only (a redirect to anything else is refused), a 10-second timeout per
+request, and size limits (1 MiB for the release listing, 2 MiB for `algorithms.yaml`, 256 KiB for the notes,
+5 MiB for a feed). Unauthenticated GitHub API calls are rate-limited (60 an hour per address). A busy CI runner
+may hit that limit: it then falls back as above, and says so.
+
+**Publishing a release.** After a reviewed change to `src/qsentinel/knowledge/algorithms.yaml` (with a new
+`version`) reaches `main`, run the [Knowledge-base release](.github/workflows/kb-release.yml) workflow by hand.
+It runs `qsentinel intel publish`, which signs the bundled knowledge base, checks the result with
+`intel verify-release`, and publishes it as `kb-<version>`. It refuses to publish a version that already has a
+release, or one signed by a key the tool does not pin. To publish by hand:
+
+```bash
+qsentinel intel publish -o kb --key kb-signing.pem --by "Your Name"
+```
+
+```bash
+gh release create "kb-$(python3 -c "import json; print(json.load(open('kb/kb_release.json'))['version'])")" --latest=false kb/algorithms.yaml kb/kb_release.json
+```
+
+**The signing key.** It is an Ed25519 key, created with
+`QSENTINEL_REVIEWER_PASSPHRASE=<passphrase> qsentinel reviewer keygen kb-signing.pem`. That command prints the
+public key; `intel publish` prints its fingerprint.
+- The private key never enters the repository. It lives in the repository secret `QSENTINEL_KB_SIGNING_KEY`,
+  with its passphrase in `QSENTINEL_KB_SIGNING_PASSPHRASE`. Keep an offline backup with the maintainers.
+- The workflow runs in the `kb-release` environment. Add required reviewers there to control who may publish.
+- Only the fingerprint is committed, in `kb_signing_keys.yaml`. That file starts empty: until a key is pinned,
+  every fetched release is refused, and assessments fall back to the bundled knowledge base and say so.
+
+**Rotating the key.**
+1. Create a new key, and add its fingerprint to `kb_signing_keys.yaml` beside the old one in a reviewed change.
+2. Release qsentinel.
+3. Replace the secrets, so new knowledge-base releases are signed with the new key.
+4. Once the versions in use carry the new fingerprint, remove the old one in a reviewed change.
+
+If a key may have leaked, remove its fingerprint at once and release. Builds that still pin it will accept
+releases signed with it until they are upgraded.
 
 ### Environment variables
 
@@ -1187,7 +1262,10 @@ and the collectors (the image has it).
 | `QSENTINEL_SHIP_URL` | `collect --ship` | Where to `PUT` the bundle, for example a pre-signed object-store URL |
 | `ANTHROPIC_API_KEY` | LLM features on the Anthropic API | API key; Bedrock and Vertex use the cloud's own credentials |
 | `QSENTINEL_NO_AGENT_CACHE` | `collect`, `assess`, `run` | Set to `1` to ask the agents afresh, like `--no-cache` |
-| `QSENTINEL_REVIEWER_PASSPHRASE` | `reviewer keygen`, `--key`, `queue` | Passphrase that encrypts a new reviewer key and decrypts it when used |
+| `QSENTINEL_REVIEWER_PASSPHRASE` | `reviewer keygen`, `--key`, `queue`, `intel publish` | Passphrase that encrypts a new reviewer key and decrypts it when used |
+| `QSENTINEL_OFFLINE` | `run`, `assess` | Set to `1` to fetch no guidance, like `--offline` |
+| `QSENTINEL_KB_MIRROR` | `run`, `assess` | HTTPS address to fetch signed knowledge-base releases from, like `--kb-mirror` |
+| `QSENTINEL_CACHE_DIR` | `run`, `assess` | Where verified knowledge-base releases are cached (default: the platform's user cache directory) |
 
 ---
 
@@ -1204,6 +1282,7 @@ One YAML file per engagement. [examples/engagement.yaml](examples/engagement.yam
 | `systems` | yes | The systems to assess (below) |
 | `not_applicable` | no | Coverage areas the estate does not have, each with the reason, e.g. `dnssec: No signed zones` |
 | `llm` | no | `enabled` (default `false`), `provider` (`anthropic`, `bedrock`, `vertex`), `model`, `region`, `project_id` |
+| `guidance` | no | How guidance is refreshed before an assessment: `offline` (default `false`), `mirror` (an HTTPS address), `feeds` (default `true`: list new feed items), `require_fresh` (default `false`) and `max_age_days`. See [Automatic guidance refresh](#automatic-guidance-refresh) |
 | `bundle.include_agent_transcripts` | no | Default `false`: the evidence bundle carries the agent log redacted. `true` ships the model's full replies, which quote client source; the bundle's signed index records it and the report's coverage section says so |
 
 Each system:

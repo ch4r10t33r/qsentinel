@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 from . import __version__, baseline, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
@@ -13,9 +14,9 @@ from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
 from .decisions import files as decision_files
 from .engine.scoring import blocking
-from .intel import proposals
+from .intel import proposals, refresh
 from .knowledge import load_kb
-from .manifest import LLMConfig
+from .manifest import LLMConfig, load_manifest
 from .models import Coverage, CryptoAsset, Priority
 from .report import backlog, dashboard, sarif
 
@@ -87,6 +88,23 @@ def main() -> None:
     p.add_argument("out", type=Path, help="engagement directory written by `collect`")
     for name in ("run", "assess"):
         sub.choices[name].add_argument("--intel", type=Path, help="intel pack directory from `intel sync`")
+        sub.choices[name].add_argument(
+            "--offline", action="store_true",
+            help=f"fetch no guidance: assess with the cached or bundled knowledge base, as the report header then "
+                 f"says (or set {refresh.OFFLINE_ENV}=1, or guidance.offline in the manifest)",
+        )
+        sub.choices[name].add_argument(
+            "--kb-mirror", metavar="URL",
+            help=f"fetch signed knowledge-base releases from this HTTPS address (serving algorithms.yaml and "
+                 f"kb_release.json) instead of the qsentinel GitHub releases (or {refresh.MIRROR_ENV}, or "
+                 "guidance.mirror in the manifest)",
+        )
+        sub.choices[name].add_argument(
+            "--require-fresh-guidance", nargs="?", type=int, const=-1, default=None, metavar="DAYS",
+            help="fail, before assessing, unless the newest signed knowledge-base release was checked for this run; "
+                 "with DAYS, also when the knowledge base in use is older than that (or guidance.require_fresh and "
+                 "guidance.max_age_days in the manifest)",
+        )
         sub.choices[name].add_argument(
             "--fail-on", type=str.lower, choices=[p.value for p in Priority], metavar="SEVERITY",
             help=f"exit with status {GATE_EXIT} when a finding at or above this priority (critical, high, medium, "
@@ -255,6 +273,13 @@ def main() -> None:
     p.add_argument("-o", "--dest", type=Path, required=True,
                    help="directory to write algorithms.yaml and kb_release.json into")
     p.add_argument("--force", action="store_true", help="overwrite an earlier release's files in that directory")
+    p = intel_sub.add_parser("publish", help="sign the bundled knowledge base as a release to publish as kb-<version>")
+    p.add_argument("-o", "--dest", type=Path, required=True,
+                   help="directory to write algorithms.yaml and kb_release.json into (never overwritten)")
+    p.add_argument("--key", type=Path, required=True,
+                   help=f"the knowledge-base signing key (Ed25519, from `reviewer keygen`; encrypted keys need "
+                        f"{reviewers.PASSPHRASE_ENV})")
+    p.add_argument("--by", required=True, help="who or what is publishing, recorded in the release notes")
     p = intel_sub.add_parser("verify-release", help="check a knowledge-base release's signature")
     p.add_argument("dest", type=Path, help="directory holding algorithms.yaml and kb_release.json")
     p.add_argument("--pack", type=Path, help="the intel pack it was released from: its log must hold the signed line")
@@ -370,6 +395,15 @@ def _dispatch(args) -> None:
         if signed := notes.get("signed"):
             print(f"signed by {signed['reviewer']} (key {signed['fingerprint']}) under root of trust {signed['root']}")
         print("install it by replacing src/qsentinel/knowledge/algorithms.yaml in a reviewed change")
+
+    elif args.command == "intel" and args.intel_command == "publish":
+        notes = refresh.publish(args.dest, args.key, args.by)
+        signed = notes["signed"]
+        print(f"knowledge base {notes['version']} signed with key {signed['fingerprint']}: "
+              f"{args.dest / 'algorithms.yaml'}, {args.dest / proposals.RELEASE_NOTES}")
+        print(f"publish both files as the GitHub release kb-{notes['version']}")
+        if warning := notes.get("warning"):
+            print(f"warning: {warning}", file=sys.stderr)
 
     elif args.command == "intel" and args.intel_command == "verify-release":
         notes = proposals.read_release(args.dest, args.pack)
@@ -559,6 +593,7 @@ def _dispatch(args) -> None:
             args.baseline_data = baseline.load(args.baseline, diff_base)
         if args.no_cache:  # before collect, so `run --no-cache` asks the code analyst afresh too
             os.environ[NO_CACHE_ENV] = "1"
+        guidance = _refresh_guidance(args) if args.command in ("assess", "run") else None  # before collecting
         if args.command in ("collect", "run"):
             coverage = pipeline.collect(args.manifest, args.out, diff=args.diff)
             for c in coverage:
@@ -577,9 +612,28 @@ def _dispatch(args) -> None:
             bundle.ship(packed, url, busy_wait=args.busy_wait)
             print(f"shipped {packed.name} ({packed.stat().st_size:,} bytes)")
         if args.command in ("assess", "run"):
-            print(f"report: {pipeline.assess(args.out, args.intel)}")
+            print(f"report: {pipeline.assess(args.out, args.intel, guidance=guidance)}")
             if args.sarif or args.fail_on or args.baseline or args.write_baseline:
                 _sarif_and_gate(args)
+
+
+def _refresh_guidance(args) -> refresh.Guidance:
+    """Fetch the newest signed knowledge-base release and the guidance published since, before the run; say on
+    stderr what happened, and stop here when --require-fresh-guidance is not met."""
+    path = args.manifest if args.command == "run" else args.out / "manifest.yaml"
+    settings = load_manifest(path).guidance.model_dump() if path.exists() else None  # a missing one fails later
+    days = args.require_fresh_guidance
+    config = refresh.settings(settings, offline=args.offline, mirror=args.kb_mirror,
+                              require_fresh=days is not None, max_age_days=days if days is not None and days >= 0 else None)
+    guidance = refresh.refresh(config)
+    today = date.today()
+    lines = refresh.describe(guidance.info, {"kb_version": guidance.kb.version, "kb_as_of": guidance.kb.as_of}, today)
+    print(lines[0].replace("`", ""), file=sys.stderr)
+    for warning in guidance.warnings:
+        print(warning, file=sys.stderr)
+    if problem := refresh.freshness_problem(guidance.info, config, today):
+        raise ValueError(f"--require-fresh-guidance: {problem}; nothing was assessed")
+    return guidance
 
 
 def _check_sarif(args) -> None:

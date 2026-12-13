@@ -1,0 +1,57 @@
+name: Knowledge-base release
+
+# Publishes the bundled knowledge base (src/qsentinel/knowledge/algorithms.yaml) as a signed GitHub release
+# tagged kb-<version>. Assessments fetch the newest one before they run (issue #122) and use it only if it is
+# newer than the knowledge base they bundle and its key is pinned in src/qsentinel/knowledge/kb_signing_keys.yaml.
+# Run it by hand after a reviewed change to algorithms.yaml reaches main.
+#
+# Needs the repository secret QSENTINEL_KB_SIGNING_KEY: the Ed25519 private key in PEM form, from
+# `qsentinel reviewer keygen`, encrypted with the passphrase in the secret QSENTINEL_KB_SIGNING_PASSPHRASE.
+# The private key is never committed; see "Automatic guidance refresh" in README.md to create and rotate it.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: kb-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: kb-release  # add required reviewers to this environment to gate who may publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - name: Sign the bundled knowledge base
+        env:
+          KEY: ${{ secrets.QSENTINEL_KB_SIGNING_KEY }}
+          QSENTINEL_REVIEWER_PASSPHRASE: ${{ secrets.QSENTINEL_KB_SIGNING_PASSPHRASE }}
+        run: |
+          test -n "$KEY" || { echo "the secret QSENTINEL_KB_SIGNING_KEY is not set"; exit 1; }
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/kb-signing.pem"
+          uv run qsentinel intel publish -o kb --key "$RUNNER_TEMP/kb-signing.pem" --by "GitHub Actions run $GITHUB_RUN_ID" 2> warnings.txt
+          rm -f "$RUNNER_TEMP/kb-signing.pem"
+          cat warnings.txt
+          # A release signed by a key the tool does not pin would be refused by every assessment.
+          ! grep -q "is not pinned" warnings.txt || exit 1
+          uv run qsentinel intel verify-release kb
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('kb/kb_release.json'))['version'])")
+          gh release view "kb-$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            && { echo "kb-$version is already published: bump the knowledge base's version first"; exit 1; }
+          gh release create "kb-$version" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --latest=false \
+            --title "Knowledge base $version" \
+            --notes "Signed knowledge-base release. qsentinel fetches it before each assessment and verifies it against the key it pins." \
+            kb/algorithms.yaml kb/kb_release.json
