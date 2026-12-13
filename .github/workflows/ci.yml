@@ -84,6 +84,24 @@ jobs:
           helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml > /dev/null
           helm template t deploy/helm/qsentinel --set-file manifest=examples/engagement.yaml --set schedule="0 2 * * 0" \
             | grep -q "kind: CronJob"
+      - name: Chart's /tmp volume, extraEnv and user volumes render valid
+        run: |
+          C=deploy/helm/qsentinel; M=examples/engagement.yaml
+          job() { helm template t "$C" --set-file manifest=$M "$@" | yq ea '[.] | map(select(.kind == "Job")) | .[0].spec.template.spec'; }
+          unique() {  # volume names and mount paths must be unique, or the API server rejects the Job
+            spec="$(job "$@")"
+            for q in '[.volumes[].name]' '[.containers[0].volumeMounts[].name]' '[.containers[0].volumeMounts[].mountPath]'; do
+              test "$(yq "($q | length) == ($q | unique | length)" <<< "$spec")" = true || { echo "duplicate in $q: $*"; exit 1; }
+            done
+          }
+          # /tmp has a size limit.
+          test "$(job | yq '.volumes[] | select(.name == "qsentinel-tmp") | .emptyDir.sizeLimit')" = 256Mi
+          # extraEnv comes after the chart's env, so it overrides it.
+          test "$(job --set 'extraEnv[0].name=TMPDIR' --set 'extraEnv[0].value=/scratch' | yq '.containers[0].env[-1].value')" = /scratch
+          # A user's own volume named tmp does not collide with the chart's, and one at /tmp can replace it.
+          unique
+          unique --set-json 'extraVolumes=[{"name":"tmp","emptyDir":{}}]' --set-json 'extraVolumeMounts=[{"name":"tmp","mountPath":"/scratch"}]'
+          unique --set tmp.enabled=false --set-json 'extraVolumes=[{"name":"tmp","emptyDir":{}}]' --set-json 'extraVolumeMounts=[{"name":"tmp","mountPath":"/tmp"}]'
       - name: Build the image for the cluster
         run: docker build -t qsentinel:ci .
       - uses: helm/kind-action@v1
@@ -98,6 +116,10 @@ jobs:
           kubectl logs job/t-qsentinel | tee job.log
           test "$(kubectl get job t-qsentinel -o jsonpath='{.status.succeeded}')" = "1"
           grep -q "observation(s)" job.log
+          # Semgrep must run under the pod's read-only root filesystem with only the chart's /tmp volume and
+          # env (the image sets neither): a NOT SCANNED target fails the job.
+          grep -Eq "/ semgrep / .*: [0-9]+ observation\(s\)" job.log
+          if grep "NOT SCANNED" job.log; then exit 1; fi
 
   image:
     if: github.event.action != 'labeled'
@@ -112,3 +134,11 @@ jobs:
         run: docker run --rm qsentinel:ci --help
       - name: Semgrep is in the image, at the pinned version
         run: test "$(docker run --rm --entrypoint semgrep qsentinel:ci --version)" = "1.188.0"
+      - name: HOME is the user's home, so credentials mounted there resolve
+        run: test "$(docker run --rm --entrypoint sh qsentinel:ci -c 'echo $HOME')" = /home/qsentinel
+      - name: Semgrep scans with a read-only root filesystem, given the chart's /tmp settings
+        run: |
+          docker run --rm --read-only --tmpfs /tmp -e TMPDIR=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp -v "$PWD/deploy/helm/ci-engagement.yaml:/config/engagement.yaml:ro" \
+            --tmpfs /work/out:uid=10001 qsentinel:ci collect /config/engagement.yaml -o /work/out | tee collect.log
+          grep -Eq "/ semgrep / .*: [0-9]+ observation\(s\)" collect.log
+          if grep "NOT SCANNED" collect.log; then exit 1; fi

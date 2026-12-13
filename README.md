@@ -791,6 +791,16 @@ target), and a Kubernetes cluster or jump host that can read them.
    the cluster too. To ship each run, append `"--ship"` to `args` and set `envFromSecret` to a Secret
    holding `QSENTINEL_SHIP_URL` and `QSENTINEL_BUNDLE_KEY`.
 
+   Temporary files and Semgrep's settings and log go to an `emptyDir` at `/tmp` (`tmp.sizeLimit`,
+   256Mi by default; a run uses a few kilobytes). The chart points `TMPDIR`, `XDG_CONFIG_HOME` and
+   `XDG_CACHE_HOME` at it and leaves `HOME` as `/home/qsentinel`, so credentials mounted there
+   (`~/.aws`, `~/.azure`, `~/.config/gcloud`) still resolve. These variables take precedence over
+   `envFromSecret`; to change them, set `extraEnv`.
+
+   > **Upgrading from 0.5.1 or earlier:** if you worked around the missing `/tmp` by mounting your own
+   > volume there through `extraVolumes` and `extraVolumeMounts`, either remove it or set
+   > `tmp.enabled: false`. Otherwise the Job has two mounts at `/tmp` and the API server rejects it.
+
 3. **On a jump host instead**, run `qsentinel collect engagement.yaml -o out`.
 
 4. Get the evidence out as described in
