@@ -495,7 +495,8 @@ def describe(info: dict | None, run: dict, today: date) -> list[str]:
     """The report header's lines on how current the guidance is: which knowledge base, from where, how old, and
     whatever went wrong. ``info`` is ``run.json``'s ``guidance``; None for an assessment that did not refresh."""
     age = age_days(run.get("kb_as_of") or "", today)
-    old = f"{age} day(s) old on {today.isoformat()}" if age is not None else "of unknown age"
+    old = ("of unknown age" if age is None else f"dated {-age} day(s) after the assessment date {today.isoformat()}"
+           if age < 0 else f"{age} day(s) old on {today.isoformat()}")
     as_of = f"knowledge base {run['kb_version']}, last checked {run.get('kb_as_of') or 'on an unknown date'} ({old})"
     if info is None:
         return [f"Guidance was not refreshed for this run (no refresh was requested): the assessment rests on {as_of}."]

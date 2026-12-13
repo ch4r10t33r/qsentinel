@@ -53,7 +53,7 @@ def _release(tmp_path, key, version, name="rel"):
 
 def _github(release, tag=None, feeds=None):
     """What the network would answer: a GitHub release listing with one kb release, and the feeds."""
-    tag = tag or f"kb-{json.loads((release / 'kb_release.json').read_text())['version']}"
+    tag = tag or f"kb-{json.loads((release / 'kb_release.json').read_text(encoding='utf-8'))['version']}"
     base = f"https://github.com/ch4r10t33r/qsentinel/releases/download/{tag}"
     pages = {
         LISTING: json.dumps([
@@ -117,7 +117,7 @@ def test_an_older_release_is_ignored_never_a_downgrade(tmp_path, key, monkeypatc
 def test_a_release_whose_signature_fails_is_rejected_loudly(tmp_path, key, monkeypatch):
     release = _release(tmp_path, key, NEWER)
     algorithms = release / "algorithms.yaml"
-    algorithms.write_text(algorithms.read_text().replace(MARKER, "Keep RSA", 1))  # altered after signing
+    algorithms.write_text(algorithms.read_text(encoding="utf-8").replace(MARKER, "Keep RSA", 1), encoding="utf-8")  # altered after signing
     _serve(monkeypatch, _github(release))
     cache = tmp_path / "cache"
     guidance = refresh.refresh(_online(), cache=cache)
@@ -143,7 +143,7 @@ def test_a_cached_release_altered_on_disk_is_not_used(tmp_path, key, monkeypatch
     cache = tmp_path / "cache"
     refresh.refresh(_online(), cache=cache)
     cached = cache / "kb" / NEWER / "algorithms.yaml"
-    cached.write_text(cached.read_text().replace(MARKER, "Keep RSA", 1))
+    cached.write_text(cached.read_text(encoding="utf-8").replace(MARKER, "Keep RSA", 1), encoding="utf-8")
     guidance = refresh.refresh(_online(offline=True), cache=cache)
     assert guidance.kb.version == BUNDLED.version
     assert any("cached knowledge-base release" in w for w in guidance.warnings)
@@ -215,11 +215,11 @@ def test_new_feed_items_are_listed_but_change_no_score(tmp_path, monkeypatch):
     after = inventory(out)
     assert {k: (a["risk_score"], a["priority"], a["recommendation"]) for k, a in after.items()} == \
            {k: (a["risk_score"], a["priority"], a["recommendation"]) for k, a in before.items()}
-    report = (out / "report.md").read_text()
+    report = (out / "report.md").read_text(encoding="utf-8")
     assert "New guidance, not yet applied: 1 item(s)" in report
     assert "[NIST finalises post-quantum migration guidance for ML-KEM](<https://nist.example/new>)" in report
     assert "Feeds not read: Dead" in report
-    run = json.loads((out / "run.json").read_text())
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["guidance"]["new_items"][0]["url"] == "https://nist.example/new"
     assert run["kb_version"] == BUNDLED.version
 
@@ -231,15 +231,15 @@ def test_the_release_used_is_recorded_scored_with_and_re_rendered(tmp_path, key,
     pipeline.collect(write_manifest(tmp_path, [system()], (REPO,)), out)
     pipeline.assess(out, today=TODAY, guidance=guidance)
     assert MARKER in inventory(out)[("RSA", "unknown")]["recommendation"], "the release's advice is applied"
-    run = json.loads((out / "run.json").read_text())
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["kb_version"] == NEWER and run["guidance"]["status"] == "refreshed"
-    report = (out / "report.md").read_text()
+    report = (out / "report.md").read_text(encoding="utf-8")
     assert "_Guidance refreshed " in report and "Guidance was not refreshed for this run" not in report
     assert "Guidance refreshed" in dashboard.render(out)
     # Re-rendering (what signoff compares) reads the release kept in the engagement, not the network or the cache.
     _serve(monkeypatch, {})
     assert pipeline.rerender(out) == report
-    (out / refresh.RELEASE_DIR / "algorithms.yaml").write_text(_text(NEWER).replace(MARKER, "Keep RSA", 1))
+    (out / refresh.RELEASE_DIR / "algorithms.yaml").write_text(_text(NEWER).replace(MARKER, "Keep RSA", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="changed since it was signed"):
         pipeline.rerender(out)
 
@@ -282,7 +282,7 @@ def test_require_fresh_guidance_fails_the_run_before_assessing(tmp_path):
     result = _cli("assess", out)  # without it, the same offline run goes on and says so
     assert result.returncode == 0, result.stderr
     assert "Guidance was NOT refreshed (offline" in result.stderr
-    assert "Guidance was NOT refreshed (offline" in (out / "report.md").read_text()
+    assert "Guidance was NOT refreshed (offline" in (out / "report.md").read_text(encoding="utf-8")
 
 
 def test_publish_signs_the_bundled_knowledge_base_so_assessments_accept_it(tmp_path, key):
@@ -362,7 +362,7 @@ def _sign_raw(dest, text, key, notes_version=None):
     notes["signed"] = {"pack": "p", "root": fp, "reviewer": "kb", "public_key": public, "fingerprint": fp, "line": line}
     dest.mkdir()
     (dest / "algorithms.yaml").write_bytes(algorithms)
-    (dest / "kb_release.json").write_text(json.dumps(notes))
+    (dest / "kb_release.json").write_text(json.dumps(notes), encoding="utf-8")
     return dest
 
 
@@ -509,7 +509,7 @@ def test_the_replay_digest_must_match_the_release_used(tmp_path, key, monkeypatc
 def test_keep_removes_a_symlink_without_following_it(tmp_path):
     target = tmp_path / "elsewhere"
     target.mkdir()
-    (target / "keep-me").write_text("x")
+    (target / "keep-me").write_text("x", encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
     try:
