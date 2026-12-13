@@ -143,9 +143,66 @@ Recalibrate when any of the following happens:
 
 Bump the version, update each affected `sources` entry, then update the pins in `tests/test_calibration.py`.
 
-## Readiness score: risk-bearing uses of cryptography (issue #86, scoring version 2)
+## Readiness score: worst first, not an average (issue #123, scoring version 3)
 
-Readiness is 100 minus the criticality-weighted average risk of the **risk-bearing uses of cryptography**:
+Readiness is 100 minus half the risk of the worst risk-bearing use of cryptography, a quarter of the next worst,
+an eighth of the one after, and so on:
+
+    readiness = round(100 - (r1/2 + r2/4 + r3/8 + ...)),  r1 >= r2 >= r3 >= ...
+
+Which uses count, and what a use is, are unchanged from version 2 (next section). A system's criticality is
+already part of each finding's risk score (`weights.criticality`), so it is not weighted a second time.
+
+**Why.** Versions 1 and 2 took a criticality-weighted average. An average is not monotonic: removing a use
+whose risk is below the average lowers it, and adding one raises it. On apache/kafka, removing three false
+positives scored 78, 68 and 62 (PR #120) took readiness from 23 to 19, because the uses left averaged higher.
+Fixing or dismissing a medium could lower the score, and a pile of low findings propped it up.
+
+**Properties.** These hold for any set of uses and are tested with a seeded random search
+(`tests/test_readiness_monotonic.py`):
+
+1. Removing or resolving any risk-bearing finding never lowers readiness.
+2. Adding one never raises it.
+3. Lowering a finding's risk never lowers it.
+
+They hold because the weights fall with rank. Write `S(k)` for the total risk of the `k` worst uses (of all of them, once `k` passes their number). Then
+
+    r1/2 + r2/4 + r3/8 + ... = S(1)/4 + S(2)/8 + S(3)/16 + ...
+
+Removing a use or lowering a risk can only lower or keep each `S(k)`, and adding a use can only raise or keep
+it, and every coefficient is positive. Rounding preserves the order.
+
+**It still tells few critical uses from many low ones.** The weights add up to 1, never reached, so readiness
+is never below 100 minus the worst risk, and many uses at the same risk approach that floor without passing it.
+One use at 90 gives 55 and three give 21; twenty uses at 25 give 75. The fourth use onwards moves it by at
+most 1/16 of its risk, so a wider scan cannot drag a sound estate to 0.
+
+**Alternatives considered.**
+
+- A product, 100 x the product of (1 - r/100), or a capped sum: both fall to about 0 for any real repository
+  (apache/kafka gives 1), so they no longer tell estates apart.
+- Worst systems, combined by criticality: averaging systems is non-monotonic again when a system's last use
+  goes, unless clean systems count as 100, which lets the manifest's length raise the score.
+- Keeping the average beside a monotonic headline: two numbers for one question.
+
+**Real runs** (re-assessed from the same evidence; version 2 then version 3):
+
+| Run | Uses (risk) | v2 | v3 |
+|---|---|---|---|
+| apache/kafka before PR #120 | 84, 80, 80, 78, 68, 62 | 23 | 20 |
+| apache/kafka after PR #120 | 84, 80, 80 | 19 | 28 |
+| agent-custody | 100, 100, 100, 94 x 6, 74, 74, 44 | 11 | 1 |
+
+agent-custody's three worst uses score 100, so its floor is 0. Version 2's 11 came from averaging in the
+74s and the 44, which is the dilution this version removes.
+
+**Accepting a risk** still raises readiness, as fixing it would; the report and dashboard say how many accepted
+risks the score excludes.
+
+## Which findings count: risk-bearing uses of cryptography (issue #86, scoring version 2)
+
+Version 2 took 100 minus the criticality-weighted average risk of the **risk-bearing uses of cryptography**.
+Version 3 keeps which uses count and how a use is scored, and replaces the average (previous section):
 
 - A **use** is a system, algorithm and usage, such as RSA for key exchange in `payments`. It is scored at its
   worst finding. However many places it is seen (call sites, files, repositories, lockfiles, hosts), and
@@ -176,13 +233,13 @@ Readiness is 100 minus the criticality-weighted average risk of the **risk-beari
 One entry per use removes both effects of the finding count. It also keeps the formula, the weights and the
 0-100 meaning the reports already explain.
 
-**What can still move it.** Readiness is still an average. A use not seen before, of criticality `c` and risk
+**What could still move it under version 2.** Readiness was still an average. A use not seen before, of criticality `c` and risk
 `r`, added to uses of total criticality `W` and average risk `R`, moves readiness by `c (R - r) / (W + c)`
 points before rounding. It raises the score only when `r < R`. So a scan can raise readiness only by finding
 cryptography used in a way it had not seen before, at most once for each system, algorithm and usage. More
-places, files, repositories or hosts cannot raise it. Example (`tests/test_readiness_inventory.py`): under
-CNSA, the first AES-128 encryption use in a criticality-5 system takes the test case from 28 to 44. Two hundred
-such findings also give 44. Inventory itself never moves readiness: it has weight 0 and is left out.
+places, files, repositories or hosts cannot raise it. Example: under CNSA, the first AES-128 encryption use in a
+criticality-5 system took a test case from 28 to 44, and two hundred such findings also gave 44. Version 3
+removes this: the same use lowers that case (`tests/test_readiness_inventory.py`). Inventory itself never moves readiness: it has weight 0 and is left out.
 
 Two other effects to keep in mind:
 
@@ -195,13 +252,13 @@ Two other effects to keep in mind:
 
 | Findings readiness is judged on | Readiness |
 |---|---|
-| some risk-bearing | 100 minus the weighted average of the uses |
+| some risk-bearing | 100 - (r1/2 + r2/4 + ...), worst first (version 3) |
 | some, none risk-bearing | 100: nothing found carries quantum risk; with unscanned targets or areas not examined, the report and dashboard say it is not proof |
 | none at all | n/a (`null`): nothing was found to judge |
 
 As before, test code, TLS set up in code, dismissed findings and accepted risks are left out first.
 
-**Comparing assessments.** `run.json` records `scoring_version` (2). A run without one was scored under
+**Comparing assessments.** `run.json` records `scoring_version` (3). A run without one was scored under
 version 1. Scores under different versions are not comparable, and history says so:
 
 - The report's change section and `qsentinel diff` print a note naming what changed between the two versions

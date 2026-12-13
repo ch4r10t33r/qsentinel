@@ -248,12 +248,19 @@ def blocking(assets: list[CryptoAsset], threshold: Priority) -> list[CryptoAsset
 # 1: 100 minus the criticality-weighted average risk over every rated finding, inventory included.
 # 2: the same average over risk-bearing uses of cryptography, one per system, algorithm and usage (issue #86), so
 #    neither inventory nor the number of places a use is seen can move it.
-SCORING_VERSION = 2
+# 3: worst first, half the worst use's risk, a quarter of the next and so on, instead of an average (issue #123),
+#    so removing or lowering a risk never lowers readiness and adding one never raises it.
+SCORING_VERSION = 3
 # What each version changed, said when history compares scores across it.
 SCORING_CHANGES = {
     2: "findings with no quantum risk (resistant, post-quantum) are counted apart and no longer raise readiness, "
        "and each use of cryptography (system, algorithm, usage) counts once however many places it is seen",
+    3: "readiness is 100 minus a worst-first sum of the uses' risks (half the worst, a quarter of the next, and so "
+       "on) instead of their average, so fixing or dismissing a finding can no longer lower it",
 }
+# How readiness is computed, in one sentence, for the report and the dashboard.
+READINESS_FORMULA = ("100 minus half the risk of the worst risk-bearing use of cryptography, a quarter of the next "
+                     "worst, an eighth of the one after, and so on")
 
 
 def recorded_scoring_version(run: dict) -> int:
@@ -286,30 +293,33 @@ def inventory_counts(assets: list[CryptoAsset], profile: Profile) -> dict[str, i
 def readiness_score(assets: list[CryptoAsset], manifest: Manifest, profile: Profile) -> int | None:
     """100 = nothing found carries quantum risk. Only as good as the coverage behind it.
 
-    100 minus the average risk of the risk-bearing uses of cryptography, each weighted by its system's
-    criticality (1-5): a use in a core system moves readiness five times as much as one in a peripheral system.
+    100 minus a worst-first weighted sum of the risks of the risk-bearing uses of cryptography: half the worst
+    use's risk, a quarter of the next worst, an eighth of the one after, and so on (issue #123). The weights add
+    up to less than 1, so readiness is never below 100 minus the worst risk, and many uses at one risk approach
+    that floor without passing it: a few critical uses score far lower than many low ones. Unlike an average
+    (scoring versions 1 and 2), it is monotonic: removing, resolving or lowering the risk of any use never lowers
+    readiness, and adding one never raises it. Because the weights fall with rank, the sum equals a quarter of
+    the worst risk, plus an eighth of the two worst together, plus a sixteenth of the three worst together, and
+    so on; no removal or lowered risk can raise the total of the k worst, and no addition can lower it.
     A use is a system, algorithm and usage (RSA for key exchange in payments), scored at its worst finding. So
     the number of places a use is seen (call sites, files, repositories, lockfiles) does not move readiness:
     seen once or 200 times, split into many findings or merged into one, it is one entry, and it stops counting
-    only when its last finding goes. Findings whose exposure the profile gives no weight (resistant, post-quantum,
-    reduced margin without CNSA 2.0) are inventory, counted apart (issue #86). See docs/CALIBRATION.md for what
-    can still move it.
+    only when its last finding goes. A system's criticality is already in each finding's risk score, so it is
+    not weighted again here. Findings whose exposure the profile gives no weight (resistant, post-quantum,
+    reduced margin without CNSA 2.0) are inventory, counted apart (issue #86). See docs/CALIBRATION.md.
     With findings but none risk-bearing, it is 100; with no findings at all, None (n/a): nothing was found to judge.
     Non-production findings are left out: a test fixture neither lowers nor raises readiness. So is
-    what is decided at run time (a TLS context in code): averaged in, it would move the score either way.
-    So are accepted risks: they are listed apart and are not open work. Leaving one out raises readiness as
-    fixing it would, so the report says how many accepted risks the score excludes.
+    what is decided at run time (a TLS context in code). So are accepted risks: they are listed apart and are
+    not open work. Leaving one out raises readiness as fixing it would, so the report says how many accepted
+    risks the score excludes.
     """
     counted = readiness_counted(assets)
     if not counted:
         return None
-    criticality = {s.name: s.criticality for s in manifest.systems}
     uses: dict[tuple[str, str, Usage], float] = {}
     for a in counted:
         if risk_bearing(a, profile):
             key = (a.system, a.algorithm, a.usage)
             uses[key] = max(uses.get(key, 0.0), a.risk_score)
-    if not uses:
-        return 100
-    weights = {key: criticality[key[0]] for key in uses}
-    return round(100 - sum(weights[k] * risk for k, risk in uses.items()) / sum(weights.values()))
+    worst_first = sorted(uses.values(), reverse=True)
+    return round(100 - sum(risk / 2 ** (rank + 1) for rank, risk in enumerate(worst_first)))
