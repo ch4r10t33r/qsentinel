@@ -113,17 +113,23 @@ jobs:
           head -1 run-check/report.md | grep -q DRAFT
       - name: The executable verifies HTTPS against the OS trust store (#128)
         # v0.7.0 shipped executables whose bundled OpenSSL found no CA certificates, so every guidance fetch failed
-        # verification. --require-fresh-guidance fails the run unless the GitHub releases API was read and verified;
-        # a feed may be down, but none may fail certificate verification, and at least one must be read.
+        # verification. Runners have CA files where OpenSSL looks, which hid that: SSL_CERT_FILE and SSL_CERT_DIR
+        # point nowhere here, so an executable relying on OpenSSL's paths fails, while the OS trust store (truststore)
+        # still verifies. --require-fresh-guidance fails the run unless the GitHub releases API was read and
+        # verified (retried once for an outage); the check then fails only if every feed failed verification.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # the API rate limit is shared by every runner on an address
+          SSL_CERT_FILE: /nonexistent/cert.pem
+          SSL_CERT_DIR: /nonexistent
         run: |
           exe=dist/qsentinel; [ -f dist/qsentinel.exe ] && exe=dist/qsentinel.exe
-          "$exe" run examples/engagement.yaml -o tls-check --require-fresh-guidance
-          if grep -E 'SSLCertVerificationError|CERTIFICATE_VERIFY_FAILED|certificate verify failed' tls-check/run.json; then
-            echo "a guidance fetch failed TLS verification"; exit 1
-          fi
-          grep -q '": "ok: ' tls-check/run.json || { echo "no guidance feed was read"; exit 1; }
+          for attempt in 1 2; do
+            rm -rf tls-check
+            "$exe" run examples/engagement.yaml -o tls-check --require-fresh-guidance && break
+            [ "$attempt" = 2 ] && exit 1
+            sleep 30
+          done
+          uv run --no-sync python packaging/check_guidance_tls.py tls-check/run.json
       - name: Package
         run: |
           name=qsentinel-${{ needs.check.outputs.version }}-${{ matrix.target }}

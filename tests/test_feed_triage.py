@@ -5,7 +5,6 @@ item that tries to instruct it, a reply naming items it was not sent, or a malfo
 and every item it does not settle is classified by the rules as it would be with no model at all.
 """
 
-import io
 import json
 import sys
 
@@ -45,7 +44,7 @@ class Model:
 
 
 def sync(tmp_path, monkeypatch, feed, llm, cap=25):
-    monkeypatch.setattr(intel.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(feed.encode()))
+    monkeypatch.setattr(intel, "_download", lambda url: feed)
     status = intel.sync(tmp_path, [{"name": "Gov", "url": "https://example.org/rss", "max_items": cap}], llm=llm)["Gov"]
     stored = [json.loads(line) for line in (tmp_path / "intel.jsonl").read_text(encoding="utf-8").splitlines()]
     return status, {s["title"]: s for s in stored}
@@ -174,7 +173,7 @@ def test_the_cap_and_guidance_rules_hold_with_the_models_categories(tmp_path, mo
 def test_intel_sync_says_which_decided(tmp_path, monkeypatch, capsys):
     """`intel sync --llm` uses the model configured like any agent's; without it the rules decide, and it says so."""
     feed = rss(("Agencies must replace RSA key exchange by 2030", "New federal deadline."))
-    monkeypatch.setattr(intel.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(feed.encode()))
+    monkeypatch.setattr(intel, "_download", lambda url: feed)
     monkeypatch.setattr(intel, "default_sources", lambda: [{"name": "Gov", "url": "https://example.org/rss"}])
     made = []
 

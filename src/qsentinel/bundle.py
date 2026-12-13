@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from . import __version__
+from . import __version__, net
 from .agents import redact_log, unredacted_lines
 from .manifest import load_manifest
 
@@ -219,8 +219,7 @@ def ship(bundle: Path, url: str, attempts: int | None = None, max_wait: float = 
         raise ValueError("refusing to ship evidence over an unencrypted connection")
     context = None
     if parsed.scheme == "https":
-        context = ssl.create_default_context()
-        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context = net.client_context(minimum=ssl.TLSVersion.TLSv1_3)  # the OS trust store, as every fetch (#128)
         if ssl.OPENSSL_VERSION_INFO < PQ_OPENSSL:  # the server decides, but it can only pick what is offered
             warnings.warn(f"{ssl.OPENSSL_VERSION} cannot offer post-quantum key exchange (OpenSSL 3.5 or later "
                           "can): this upload's key exchange is classical", stacklevel=2)

@@ -9,13 +9,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 
 import pytest
 
 from helpers import REPO, TODAY, inventory, system, write_manifest
-from qsentinel import pipeline, reviewers
+from qsentinel import net, pipeline, reviewers
 from qsentinel.intel import refresh
 from qsentinel.knowledge import kb_text, load_kb
 from qsentinel.report import dashboard
@@ -452,9 +453,9 @@ def test_a_server_that_trickles_is_cut_off(monkeypatch):
 
 
 def test_a_redirect_away_from_https_is_refused():
-    handler = refresh._HttpsOnly()
+    handler = net.HttpsOnly()
     request = urllib.request.Request("https://example.test/a")
-    with pytest.raises(refresh.FetchError, match="not HTTPS"):
+    with pytest.raises(urllib.error.URLError, match="not HTTPS"):
         handler.redirect_request(request, None, 302, "Found", {}, "http://example.test/b")
     assert handler.redirect_request(request, None, 302, "Found", {}, "https://example.test/b") is not None
 

@@ -37,9 +37,9 @@ from urllib.parse import urlparse
 
 import yaml
 
+from .. import net
 from ..knowledge import KnowledgeBase, kb_text, load_kb
 from . import default_sources, parse_feed, parse_links
-from .net import tls_context
 from .proposals import _VERSION, RELEASE_NOTES, _order, read_release
 
 REPOSITORY = "ch4r10t33r/qsentinel"
@@ -128,14 +128,7 @@ def cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qsentinel"
 
 
-class _HttpsOnly(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlparse(newurl).scheme != "https":
-            raise FetchError(f"{req.full_url} redirects to {newurl}, which is not HTTPS")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls_context()), _HttpsOnly)
+_OPENER = net.https_opener()
 
 
 def get(url: str, limit: int) -> bytes:
@@ -476,8 +469,9 @@ _SAID = {
 
 
 def _line(text: object) -> str:
-    """Text from outside (a server's error, a feed) on one line: no newline can start a new block in the report."""
-    return " ".join(str(text).split())
+    """Text from outside (a server's error, a feed) on one line, without control characters: no newline can start
+    a new block in the report, and no escape sequence reaches a terminal."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
 
 
 def _md(text: object) -> str:
@@ -487,26 +481,42 @@ def _md(text: object) -> str:
 
 # A fetch error's cause, in the words the report uses, by the first pattern its text matches. The report says only
 # the cause, once per cause: the full error, with its address, stays in run.json and on stderr (#128).
+CERT_UNVERIFIED = "TLS certificate could not be verified"
 _CAUSES = [
+    (re.compile(r"HTTP Error (\d{3})"), "HTTP error {0}"),
     (re.compile(r"CERTIFICATE_VERIFY_FAILED|SSLCertVerificationError|certificate verify failed"),
-     "TLS certificate could not be verified"),
+     CERT_UNVERIFIED),
     (re.compile(r"no answer within|took longer than|timed? ?out", re.IGNORECASE), "timed out"),
     (re.compile(r"getaddrinfo|Name or service not known|nodename nor servname|No address associated|Temporary "
                 r"failure in name resolution", re.IGNORECASE), "host name could not be resolved"),
     (re.compile(r"Connection refused|Connection reset|unreachable", re.IGNORECASE), "connection failed"),
     (re.compile(r"\bSSL|\bTLS", re.IGNORECASE), "TLS handshake failed"),
-    (re.compile(r"HTTP Error (\d{3})"), "HTTP error {0}"),
     (re.compile(r"is larger than"), "answer too large"),
     (re.compile(r"not HTTPS"), "not an HTTPS address"),
 ]
 
 
+_ADDRESS = re.compile(r"https?://\S+?(?=: |\)|,|\s|$)")
+
+
+def _without_addresses(error: str) -> str:
+    """The error with its addresses taken out: a feed at /tls-news must not read as a TLS failure."""
+    return _ADDRESS.sub("", error)
+
+
 def fetch_cause(error: str) -> str | None:
     """The short cause of a fetch error (``FetchError``'s text, or a feed's status), or None if it is none known."""
+    text = _without_addresses(error)
     for pattern, said in _CAUSES:
-        if m := pattern.search(error):
+        if m := pattern.search(text):
             return said.format(*m.groups())
     return None
+
+
+def _other(status: str) -> str:
+    """An unrecognised feed error, named briefly: its text without the ``error:`` prefix and addresses."""
+    text = _line(_without_addresses(status.removeprefix("error:"))).lstrip(" :")
+    return "other error: " + (text[:80] + "…" if len(text) > 80 else text or "unknown")
 
 
 def _failed_feeds(feeds: dict[str, str]) -> str:
@@ -515,7 +525,7 @@ def _failed_feeds(feeds: dict[str, str]) -> str:
     by_cause: dict[str, list[str]] = {}
     for name, status in feeds.items():
         if status.startswith("error"):
-            by_cause.setdefault(fetch_cause(status) or "other error", []).append(_md(name))
+            by_cause.setdefault(fetch_cause(status) or _md(_other(status)), []).append(_md(name))
     return "; ".join(f"{cause} ({len(names)} source{'s' if len(names) > 1 else ''}: {', '.join(names)})"
                      for cause, names in by_cause.items())
 

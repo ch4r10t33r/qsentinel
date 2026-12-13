@@ -8,7 +8,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import __version__, baseline, bundle, history, intake, intel, pipeline, review, review_queue, reviewers
+from . import __version__, baseline, bundle, history, intake, intel, net, pipeline, review, review_queue, reviewers
 from .agents import NO_CACHE_ENV, AgentLog
 from .agents.intel_analyst import propose_updates
 from .decisions import DecisionStore
@@ -625,6 +625,11 @@ def _days(text: str) -> int:
     return int(text)
 
 
+def _printable(text: object) -> str:
+    """Server text for the terminal: no control character can move the cursor or rewrite earlier lines."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
 def _refresh_guidance(args) -> refresh.Guidance:
     """Fetch the newest signed knowledge-base release and the guidance published since, before the run; say on
     stderr what happened, and stop here when --require-fresh-guidance is not met."""
@@ -636,12 +641,16 @@ def _refresh_guidance(args) -> refresh.Guidance:
     guidance = refresh.refresh(config)
     today = date.today()
     lines = refresh.describe(guidance.info, {"kb_version": guidance.kb.version, "kb_as_of": guidance.kb.as_of}, today)
-    print(lines[0].replace("`", ""), file=sys.stderr)
-    if guidance.info["status"] == "fetch_failed":  # the report gives only the cause: the full error is said here
-        print(f"  {guidance.info['reason']}", file=sys.stderr)
+    print(_printable(lines[0].replace("`", "")), file=sys.stderr)
+    errors = [guidance.info["reason"]] if guidance.info["status"] == "fetch_failed" else []
+    if errors:  # the report gives only the cause: the full error is said here
+        print(f"  {_printable(guidance.info['reason'])}", file=sys.stderr)
     for name, status in guidance.info["feeds"].items():
         if status.startswith("error"):
-            print(f"  feed {name}: {status}", file=sys.stderr)
+            errors.append(status)
+            print(f"  feed {_printable(name)}: {_printable(status)}", file=sys.stderr)
+    if any(refresh.fetch_cause(e) == refresh.CERT_UNVERIFIED for e in errors) and (hint := net.missing_ca_hint()):
+        print(f"  {hint}", file=sys.stderr)
     for warning in guidance.warnings:
         print(warning, file=sys.stderr)
     if problem := refresh.freshness_problem(guidance.info, config, today):

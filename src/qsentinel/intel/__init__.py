@@ -20,10 +20,10 @@ from urllib.parse import urljoin
 import yaml
 from defusedxml import ElementTree
 
+from .. import net
 from ..agents import LLM, AgentLog
 from ..agents.feed_triage import judge
 from ..models import IntelItem
-from .net import tls_context
 
 # Terms that mean post-quantum on their own, and terms that only support it (lattices and
 # cryptanalysis are also about homomorphic encryption, zero knowledge and classical attacks).
@@ -195,7 +195,7 @@ def parse_links(html_text: str, source: str, base_url: str, link_pattern: str) -
 
 def _download(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "qsentinel-intel/0.1"})
-    with urllib.request.urlopen(request, timeout=20, context=tls_context()) as response:
+    with net.https_opener().open(request, timeout=20) as response:
         return response.read().decode("utf-8", errors="replace")
 
 

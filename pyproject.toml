@@ -15,7 +15,7 @@ dependencies = [
     "pyyaml>=6",
     "cryptography>=42",
     "defusedxml>=0.7",
-    "truststore>=0.10",  # HTTPS verified against the OS trust store, also in the standalone executables (#128)
+    "truststore>=0.10,<1",  # HTTPS verified against the OS trust store, also in the standalone executables (#128)
 ]
 
 [project.optional-dependencies]

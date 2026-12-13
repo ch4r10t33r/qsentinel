@@ -17,12 +17,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 
+from .. import net
 from ..manifest import credential_problem
 from ..models import Confidence, FixRoute, LocationKind, Observation
 from . import Collector, register
@@ -83,7 +83,8 @@ class Client:
     """HTTPS requests to one SIEM, with any error text the API sends back cleared of the credentials."""
 
     def __init__(self, options: dict) -> None:
-        context = ssl.create_default_context(cafile=options.get("ca_file"))  # verifies; ca_file replaces the store
+        ca_file = options.get("ca_file")  # verifies; ca_file replaces the OS store
+        context = net.client_context(cafile=ca_file) if ca_file else net.tls_context()
         self.opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), _NoRedirect)
         self.timeout = float(options.get("timeout", 300))
         self.secrets: list[str] = []

@@ -1,6 +1,5 @@
 """Guidance feeds are classified and ranked, not keyword-matched (#18)."""
 
-import io
 import json
 
 from qsentinel import intel
@@ -64,7 +63,7 @@ def test_items_are_ranked_and_a_noisy_feed_keeps_only_its_best():
 
 
 def sync_with(tmp_path, monkeypatch, feed, cap):
-    monkeypatch.setattr(intel.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(feed.encode()))
+    monkeypatch.setattr(intel, "_download", lambda url: feed)
     status = intel.sync(tmp_path, [{"name": "Gov", "url": "https://example.org/rss", "max_items": cap}])["Gov"]
     return status, [json.loads(line) for line in (tmp_path / "intel.jsonl").read_text(encoding="utf-8").splitlines()]
 
