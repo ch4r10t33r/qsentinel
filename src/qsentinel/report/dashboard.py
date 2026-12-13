@@ -333,7 +333,7 @@ def render(out: Path) -> str:
 {_status(out, run["generated"], run.get("pending_reviews", 0))}{warning}
 <p class="muted">{len(snaps)} assessment(s), latest recorded {escape(run['generated'])} (a re-assessment that
 changed nothing is not recorded again). Profile {escape(run['profile'])},
-knowledge base {escape(run['kb_version'])}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
+knowledge base {escape(run['kb_version'])}{", library advice " + escape(run["libraries_version"]) if run.get("libraries_version") else ""}. Figures cover only what was scanned; see the report's coverage section.{root}</p>
 {guidance}
 <div class="tiles">{tiles}</div>
 <h2>Readiness score</h2>{_readiness_chart(list(zip(labels, readiness, strict=True)), [sum(g.values()) for g in unseen], versions)}{_version_note(loaded, labels)}

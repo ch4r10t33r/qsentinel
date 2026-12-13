@@ -13,11 +13,12 @@
 #             tls_default_from: for runtimes and TLS libraries, the first version whose TLS uses hybrid ML-KEM by default;
 #               a list gives one floor per release line when it shipped on several
 # pq_native   the library is itself post-quantum
+# successors  package -> the package that replaced it, for artifacts whose releases stop before the pq version
 # verified    true only when every version above was read in the cited primary source
 #
 # Only versions read in a primary source are filled in. Everything else stays null until
 # researched: a guessed version would tell a client to upgrade to a release that may not help.
-version: "2026.12.13"
+version: "lib-2026.12.13"
 as_of: "2026-12-13"
 
 libraries:
@@ -106,48 +107,56 @@ libraries:
   - name: Bouncy Castle (Java)
     ecosystem: maven
     packages: ["org.bouncycastle:bcprov-jdk18on", "org.bouncycastle:bcprov-jdk15to18", "org.bouncycastle:bcprov-jdk15on",
-               "org.bouncycastle:bcprov-ext-jdk18on"]
+               "org.bouncycastle:bcprov-ext-jdk18on", "org.bouncycastle:bcprov-jdk14"]
+    successors: {"org.bouncycastle:bcprov-jdk15on": "org.bouncycastle:bcprov-jdk18on"}
     provides: *general
     pq: {from: "1.79", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
     sources: [https://bouncycastle.org/releasenotes.html]
     verified: true
-  # The other Bouncy Castle Java jars (#129). Versions read in bc-java's release notes at tag r1rv87:
-  # 1.79 adds ML-KEM, ML-DSA and SLH-DSA; 1.81 ML-DSA SignedData in CMS and hybrid ECDHE-MLKEM in BCJSSE;
-  # 1.87 X25519MLKEM768 first among BCJSSE's default groups, and RFC 9980 post-quantum OpenPGP.
+  # The other Bouncy Castle Java jars (#129), from bc-java's release notes at tag r1rv87, naming only what they name:
+  # 1.79 ML-KEM, ML-DSA and SLH-DSA in the provider and RFC 9629 KEM recipients in CMS; 1.81 ML-DSA SignedData in
+  # CMS and hybrid ECDHE-MLKEM (draft-ietf-tls-ecdhe-mlkem, which defines X25519MLKEM768) in BCJSSE; 1.87
+  # X25519MLKEM768 first among BCJSSE's default groups, and RFC 9980 post-quantum OpenPGP.
+  # The -jdk15on artifacts end at 1.70 on Maven Central, before any of these: they name a -jdk18on successor.
   - name: Bouncy Castle PKIX (Java)
     ecosystem: maven
-    packages: ["org.bouncycastle:bcpkix-jdk18on", "org.bouncycastle:bcpkix-jdk15to18", "org.bouncycastle:bcpkix-jdk15on"]
+    packages: ["org.bouncycastle:bcpkix-jdk18on", "org.bouncycastle:bcpkix-jdk15to18", "org.bouncycastle:bcpkix-jdk15on",
+               "org.bouncycastle:bcpkix-jdk14"]
+    successors: {"org.bouncycastle:bcpkix-jdk15on": "org.bouncycastle:bcpkix-jdk18on"}
     provides: *general
-    pq: {from: "1.81", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
+    pq: {from: "1.81", algorithms: [ML-KEM, ML-DSA]}
     sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md]
     verified: true
     notes: >-
-      Certificates, CMS, OCSP and time stamps. ML-DSA certificates and the RFC 9629 KEM recipient (ML-KEM) work from
-      1.79 with bcprov's algorithms; 1.81 adds ML-DSA SignedData generation in CMS. Keep bcprov at the same version.
+      Certificates, CMS, OCSP and time stamps. ML-KEM as a CMS KEM recipient (RFC 9629 KEMRecipientInfo) from 1.79;
+      ML-DSA SignedData generation in CMS from 1.81, so 1.81 is the first with both. Keep bcprov at the same version.
   - name: Bouncy Castle TLS (Java)
     ecosystem: maven
-    packages: ["org.bouncycastle:bctls-jdk18on", "org.bouncycastle:bctls-jdk15to18", "org.bouncycastle:bctls-jdk15on"]
+    packages: ["org.bouncycastle:bctls-jdk18on", "org.bouncycastle:bctls-jdk15to18", "org.bouncycastle:bctls-jdk15on",
+               "org.bouncycastle:bctls-jdk14"]
+    successors: {"org.bouncycastle:bctls-jdk15on": "org.bouncycastle:bctls-jdk18on"}
     provides: [{algorithm: X25519, usage: key_exchange}, {algorithm: ECDH, usage: key_exchange}]
     pq: {from: "1.81", algorithms: [X25519MLKEM768], tls_default_from: "1.87"}
-    sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md]
+    sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md,
+              https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/00/]
     verified: true
     notes: >-
-      The BCJSSE TLS provider and the low-level TLS API. 1.81 adds hybrid ECDHE-MLKEM (draft-ietf-tls-ecdhe-mlkem);
-      1.87 lists X25519MLKEM768 first among its default named groups, so a TLS 1.3 client sends a key share for it
-      (the Java TLS recipe: on JDK 17 or 21, register 1.87's BCJSSE as the TLS provider).
+      The BCJSSE TLS provider and the low-level TLS API. 1.81 adds hybrid ECDHE-MLKEM (draft-ietf-tls-ecdhe-mlkem-00,
+      which defines X25519MLKEM768); 1.87 lists X25519MLKEM768 first among its default named groups, so a TLS 1.3
+      client sends a key share for it (the Java TLS recipe: on JDK 17 or 21, register 1.87's BCJSSE).
   - name: Bouncy Castle utilities (Java)
     ecosystem: maven
-    packages: ["org.bouncycastle:bcutil-jdk18on", "org.bouncycastle:bcutil-jdk15to18", "org.bouncycastle:bcutil-jdk15on"]
+    packages: ["org.bouncycastle:bcutil-jdk18on", "org.bouncycastle:bcutil-jdk15to18", "org.bouncycastle:bcutil-jdk15on",
+               "org.bouncycastle:bcutil-jdk14"]
     provides: []
-    pq: {from: "1.79", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
-    sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md]
+    pq: null
     verified: false
-    notes: >-
-      ASN.1 structures shared by bcpkix, bcpg and bctls; it brings no algorithm of its own. Its floor is bcprov's
-      (1.79, when the release notes add the post-quantum object identifiers), not read for bcutil itself.
+    notes: "ASN.1 structures shared by bcpkix, bcpg and bctls; it brings no algorithm of its own. Upgrade it with bcprov."
   - name: Bouncy Castle OpenPGP (Java)
     ecosystem: maven
-    packages: ["org.bouncycastle:bcpg-jdk18on", "org.bouncycastle:bcpg-jdk15to18", "org.bouncycastle:bcpg-jdk15on"]
+    packages: ["org.bouncycastle:bcpg-jdk18on", "org.bouncycastle:bcpg-jdk15to18", "org.bouncycastle:bcpg-jdk15on",
+               "org.bouncycastle:bcpg-jdk14"]
+    successors: {"org.bouncycastle:bcpg-jdk15on": "org.bouncycastle:bcpg-jdk18on"}
     provides: *general
     pq: {from: "1.87", algorithms: [ML-KEM, ML-DSA, SLH-DSA]}
     sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md]
@@ -158,17 +167,26 @@ libraries:
   - name: Bouncy Castle S/MIME (Java)
     ecosystem: maven
     packages: ["org.bouncycastle:bcjmail-jdk18on", "org.bouncycastle:bcjmail-jdk15to18", "org.bouncycastle:bcmail-jdk18on",
-               "org.bouncycastle:bcmail-jdk15to18", "org.bouncycastle:bcmail-jdk15on"]
+               "org.bouncycastle:bcmail-jdk15to18", "org.bouncycastle:bcmail-jdk15on", "org.bouncycastle:bcmail-jdk14"]
     provides: *general
-    pq: {from: "1.81", algorithms: [ML-DSA]}
-    sources: [https://github.com/bcgit/bc-java/blob/r1rv87/docs/releasenotes.md]
+    pq: null
     verified: false
     notes: >-
-      S/MIME (bcjmail for jakarta.mail, bcmail for javax.mail) signs and encrypts through bcpkix's CMS, so its floor
-      is bcpkix's ML-DSA SignedData (1.81); the release notes name no S/MIME-specific post-quantum change.
+      S/MIME (bcjmail for jakarta.mail, bcmail for javax.mail) signs and encrypts through bcpkix's CMS; the release
+      notes name no S/MIME-specific post-quantum change, so its support is not established.
+  - name: Bouncy Castle LTS (Java)
+    ecosystem: maven
+    packages: ["org.bouncycastle:bcprov-lts8on", "org.bouncycastle:bcpkix-lts8on", "org.bouncycastle:bctls-lts8on",
+               "org.bouncycastle:bcutil-lts8on", "org.bouncycastle:bcpg-lts8on", "org.bouncycastle:bcmail-lts8on",
+               "org.bouncycastle:bcjmail-lts8on"]
+    provides: *general
+    pq: null
+    verified: false
+    notes: "The long-term-support line, numbered 2.73.x: its versions do not compare with the 1.x releases, and its post-quantum support is not researched."
   - name: Bouncy Castle FIPS (Java)
     ecosystem: maven
-    packages: ["org.bouncycastle:bc-fips", "org.bouncycastle:bcpkix-fips", "org.bouncycastle:bctls-fips"]
+    packages: ["org.bouncycastle:bc-fips", "org.bouncycastle:bcpkix-fips", "org.bouncycastle:bctls-fips",
+               "org.bouncycastle:bcpg-fips", "org.bouncycastle:bcutil-fips", "org.bouncycastle:bcmail-fips"]
     provides: *general
     pq: null
     sources: [https://www.bouncycastle.org/download/bouncy-castle-java-fips/roadmap/]
@@ -187,29 +205,11 @@ libraries:
   - name: jose4j
     ecosystem: maven
     packages: ["org.bitbucket.b_c:jose4j"]
-    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: ECDH, usage: key_exchange}]
-    pq: null
-    verified: false
-    notes: "JWS, JWE and JWT: RS/PS and ES signatures, RSA-OAEP and ECDH-ES key management. Post-quantum support not yet researched."
-  - name: JJWT
-    ecosystem: maven
-    packages: ["io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl", "io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-jackson",
-               "io.jsonwebtoken:jjwt-gson", "io.jsonwebtoken:jjwt-orgjson"]
     provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature},
-               {algorithm: ECDH, usage: key_exchange}, {algorithm: X25519, usage: key_exchange}]
+               {algorithm: ECDH, usage: key_exchange}]
     pq: null
-    sources: [https://github.com/jwtk/jjwt/blob/0.13.0/CHANGELOG.md]
     verified: false
-    notes: "Its changelog through 0.13.0 names no post-quantum algorithm; left unknown rather than 'replace it', as no replacement offering one is established."
-  - name: Nimbus JOSE+JWT
-    ecosystem: maven
-    packages: ["com.nimbusds:nimbus-jose-jwt"]
-    provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature},
-               {algorithm: ECDH, usage: key_exchange}, {algorithm: X25519, usage: key_exchange}]
-    pq: null
-    sources: [https://bitbucket.org/connect2id/nimbus-jose-jwt/raw/master/CHANGELOG.txt]
-    verified: false
-    notes: "Its changelog lists ML-DSA JWS algorithms (RFC 9964 AKP keys) for 11.0, not yet released (10.11.1 is the latest on Maven Central)."
+    notes: "JWS, JWE and JWT: RS/PS, ES (ES256K included) and EdDSA signatures, RSA-OAEP and ECDH-ES key management. Post-quantum support not yet researched."
   - name: rustls
     ecosystem: cargo
     packages: [rustls]
@@ -472,20 +472,23 @@ libraries:
   # Java
   - name: JJWT
     ecosystem: maven
-    packages: ["io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl"]
+    packages: ["io.jsonwebtoken:jjwt", "io.jsonwebtoken:jjwt-api", "io.jsonwebtoken:jjwt-impl", "io.jsonwebtoken:jjwt-jackson",
+               "io.jsonwebtoken:jjwt-gson", "io.jsonwebtoken:jjwt-orgjson"]
     provides: [{algorithm: RSA, usage: signature}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}]
     pq: {none: true}
-    sources: [https://github.com/jwtk/jjwt/blob/master/CHANGELOG.md]
+    sources: [https://github.com/jwtk/jjwt/blob/0.13.0/CHANGELOG.md]
     verified: true
     notes: "No ML-DSA in 0.13.0 (changelog, jjwt-impl jar)."
   - name: Nimbus JOSE+JWT
     ecosystem: maven
     packages: ["com.nimbusds:nimbus-jose-jwt"]
     provides: [{algorithm: RSA, usage: unknown}, {algorithm: ECDSA, usage: signature}, {algorithm: Ed25519, usage: signature}, {algorithm: ECDH, usage: key_exchange}]
-    pq: {none: true}
+    pq: null
     sources: [https://bitbucket.org/connect2id/nimbus-jose-jwt/src/master/CHANGELOG.txt]
-    verified: true
-    notes: "No ML-DSA or ML-KEM in 10.11 (changelog, jar)."
+    verified: false
+    notes: >-
+      No ML-DSA or ML-KEM in 10.11 (changelog, jar). Its changelog lists ML-DSA JWS algorithms (RFC 9964 AKP keys)
+      for 11.0, not released when this was written: not "replace it", but check for 11.0.
   # Rust
   - name: ring
     ecosystem: cargo

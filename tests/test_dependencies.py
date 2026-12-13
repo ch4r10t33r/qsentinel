@@ -14,7 +14,7 @@ from qsentinel.engine.scoring import credits
 from qsentinel.knowledge import load_libraries
 from qsentinel.models import Confidence, Coverage, CryptoAsset, FixRoute, Package, Usage
 
-LIBRARIES_DIGEST = "b4423042c483ea86"  # libraries.yaml without its version lines: bump the version with it
+LIBRARIES_DIGEST = "4170f0d81961a832"  # libraries.yaml without its version lines: bump the version with it
 
 
 def repo(tmp_path, files: dict[str, str]):
@@ -89,7 +89,8 @@ def test_unresearched_libraries_are_unknown_never_reported_as_lacking_support(tm
     """Saying a library has no post-quantum version, without a source, would send a client to replace it needlessly."""
     out = dep_run(tmp_path, {"requirements.txt": "pyopenssl==26.5.1\n"})
     found = deps(out)["pyopenssl"]
-    assert found["status"] == "unknown" and "not yet established" in found["action"]
+    assert found["status"] == "unknown" and "not established" in found["action"]
+    assert "replace" not in found["action"], "nor, without a source, to plan its replacement"
 
 
 def test_a_library_researched_to_have_no_post_quantum_version_is_told_what_to_move_to(tmp_path):
@@ -687,29 +688,83 @@ def test_kafkas_bouncy_castle_and_tls_providers_get_a_dependency_row(tmp_path):
         "org.conscrypt:conscrypt-openjdk-uber": "Conscrypt",
         "org.bitbucket.b_c:jose4j": "jose4j"}
     assert found["org.bouncycastle:bcpkix-jdk18on"]["status"] == "supported"
+    assert found["org.bouncycastle:bcpkix-jdk18on"]["action"] == \
+        "This version offers ML-KEM, ML-DSA; adopt them where it is used.", "only what the release notes name"
+    assert found["org.bouncycastle:bctls-jdk18on"]["status"] == "upgrade", "1.86.2 does not prefer the hybrid"
     assert found["org.conscrypt:conscrypt-openjdk-uber"]["action"].endswith("uses hybrid key exchange in TLS by default.")
     assert found["org.bitbucket.b_c:jose4j"]["status"] == "unknown", "unresearched is unknown, never 'no support'"
+    assert found["org.bitbucket.b_c:jose4j"]["action"] == \
+        "Post-quantum support in jose4j not established; check with its vendor or project.", "no replacement advice"
 
 
-@pytest.mark.parametrize("version,expected", [
-    ("1.80", "Upgrade Bouncy Castle TLS (Java) to 1.81 or later for X25519MLKEM768"),
-    ("1.86.2", "its TLS lists the hybrid first by default only from 1.87: upgrade Bouncy Castle TLS (Java) to 1.87"),
-    ("1.87", "uses hybrid key exchange in TLS by default"),
+@pytest.mark.parametrize("version,state,expected", [
+    ("1.80", "upgrade", "Upgrade Bouncy Castle TLS (Java) to 1.81 or later for X25519MLKEM768"),
+    ("1.86.2", "upgrade",
+     "its TLS lists the hybrid first by default only from 1.87: upgrade Bouncy Castle TLS (Java) to 1.87"),
+    ("1.87", "supported", "uses hybrid key exchange in TLS by default"),
 ])
-def test_bctls_advice_follows_the_java_tls_recipe(tmp_path, version, expected):
+def test_bctls_advice_follows_the_java_tls_recipe(tmp_path, version, state, expected):
     """#115's Java recipe tells a client on JDK 17 or 21 to register Bouncy Castle 1.87's BCJSSE, the first that
     lists X25519MLKEM768 first by default. 1.81 to 1.86 can negotiate the hybrid but do not prefer it, so calling
     them done would leave a client's TLS classical."""
     gradle = f"dependencies {{\n  implementation 'org.bouncycastle:bctls-jdk18on:{version}'\n}}\n"
-    assert expected in deps(dep_run(tmp_path, {"build.gradle": gradle}))["org.bouncycastle:bctls-jdk18on"]["action"]
+    found = deps(dep_run(tmp_path, {"build.gradle": gradle}))["org.bouncycastle:bctls-jdk18on"]
+    assert expected in found["action"] and found["status"] == state, "the row and its advice agree"
+
+
+@pytest.mark.parametrize("crate,state,expected", [
+    ("0.23.21", "upgrade", "Upgrade rustls to 0.23.22 or later"),
+    ("0.23.25", "upgrade", "lists the hybrid first by default only from 0.23.27: upgrade rustls to 0.23.27"),
+    ("0.23.27", "supported", "uses hybrid key exchange in TLS by default"),
+])
+def test_a_tls_library_that_offers_the_hybrid_at_low_priority_is_told_to_upgrade(tmp_path, crate, state, expected):
+    """rustls 0.23.22 offers X25519MLKEM768 at a low priority and 0.23.27 prefers it (release notes): between them
+    a handshake with a classical-preferring peer stays classical, so calling the row supported overstates it."""
+    lock = f'version = 3\n\n[[package]]\nname = "rustls"\nversion = "{crate}"\n'
+    found = deps(dep_run(tmp_path, {"Cargo.lock": lock}))["rustls"]
+    assert expected in found["action"] and found["status"] == state
+
+
+def test_a_jdk15on_artifact_is_told_to_move_to_jdk18on(tmp_path):
+    """The -jdk15on jars end at 1.70 on Maven Central: "upgrade to 1.81" alone names a release that does not exist."""
+    gradle = "dependencies {\n  implementation 'org.bouncycastle:bctls-jdk15on:1.70'\n}\n"
+    action = deps(dep_run(tmp_path, {"build.gradle": gradle}))["org.bouncycastle:bctls-jdk15on"]["action"]
+    assert action.endswith("org.bouncycastle:bctls-jdk15on has no release that new: switch to "
+                           "org.bouncycastle:bctls-jdk18on."), action
+
+
+@pytest.mark.parametrize("package,version,state", [
+    ("org.bouncycastle:bcutil-jdk18on", "1.70", "unknown"),  # brings no algorithm: no upgrade advice of its own
+    ("org.bouncycastle:bcmail-jdk18on", "1.80", "unknown"),  # the notes name no S/MIME post-quantum change
+    ("org.bouncycastle:bcprov-lts8on", "2.73.14", "unknown"),  # 2.73 is not later than 1.79 in any sense that counts
+    ("io.jsonwebtoken:jjwt-jackson", "0.13.0", "no_support"),  # same as jjwt-api: one row per library
+    ("io.jsonwebtoken:jjwt-api", "0.13.0", "no_support"),
+    ("com.nimbusds:nimbus-jose-jwt", "10.11.1", "unknown"),  # ML-DSA is in its changelog for 11.0: never "replace"
+])
+def test_advice_claims_no_more_than_the_sources_show(tmp_path, package, version, state):
+    gradle = f"dependencies {{\n  implementation '{package}:{version}'\n}}\n"
+    assert deps(dep_run(tmp_path, {"build.gradle": gradle}))[package]["status"] == state
+
+
+def test_no_package_is_listed_under_two_libraries():
+    """The lookup keeps the last row for a package, so a second row silently overrides the first's advice."""
+    seen: dict[tuple[str, str], str] = {}
+    clashes = []
+    for lib in load_libraries().libraries:
+        for package in lib.packages:
+            key = (lib.ecosystem, package.lower())
+            if key in seen:
+                clashes.append(f"{package}: {seen[key]} and {lib.name}")
+            seen[key] = lib.name
+    assert clashes == []
 
 
 def test_every_bouncy_castle_jar_variant_is_known():
     libraries = load_libraries()
-    for jar in ("bcpkix", "bctls", "bcutil", "bcpg"):
-        for jdk in ("jdk18on", "jdk15to18", "jdk15on"):
+    for jar in ("bcprov", "bcpkix", "bctls", "bcutil", "bcpg"):
+        for jdk in ("jdk18on", "jdk15to18", "jdk15on", "jdk14", "lts8on"):
             assert libraries.lookup("maven", f"org.bouncycastle:{jar}-{jdk}"), (jar, jdk)
-    for name in ("bcjmail-jdk18on", "bc-fips", "bctls-fips", "bcpkix-fips"):
+    for name in ("bcjmail-jdk18on", "bc-fips", "bctls-fips", "bcpkix-fips", "bcpg-fips", "bcutil-fips"):
         assert libraries.lookup("maven", f"org.bouncycastle:{name}"), name
 
 
@@ -718,4 +773,16 @@ def test_the_library_knowledge_base_version_changes_with_its_content():
     dependency advice as the same. Bump both together (as KB_DIGEST does for algorithms.yaml)."""
     text = (Path(lockfiles.__file__).parent.parent / "knowledge" / "libraries.yaml").read_text(encoding="utf-8")
     body = "\n".join(line for line in text.splitlines() if not line.startswith(("version:", "as_of:")))
-    assert (load_libraries().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("2026.12.13", LIBRARIES_DIGEST)
+    assert (load_libraries().version, hashlib.sha256(body.encode()).hexdigest()[:16]) == ("lib-2026.12.13", LIBRARIES_DIGEST)
+
+
+def test_the_report_and_dashboard_name_the_library_advice_version(tmp_path):
+    """libraries.yaml is not covered by signed knowledge-base releases: a reader must see which copy gave the
+    dependency advice, apart from the knowledge base's version, or the two pass for one."""
+    from qsentinel.report import dashboard
+
+    out = dep_run(tmp_path, {"build.gradle": KAFKA_GRADLE})
+    version = load_libraries().version
+    header = next(line for line in (out / "report.md").read_text(encoding="utf-8").splitlines() if line.startswith("Generated "))
+    assert f" · library advice {version} · " in header and version.startswith("lib-")
+    assert f"library advice {version}." in dashboard.render(out)
