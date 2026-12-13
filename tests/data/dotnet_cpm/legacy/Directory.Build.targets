@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup>
+    <PackageReference Update="jose-jwt" Version="$(JoseVersion)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <PackageReference Update="Polly" Version="8.4.0" />
+  </ItemGroup>
+</Project>

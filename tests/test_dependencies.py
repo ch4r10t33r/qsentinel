@@ -444,7 +444,8 @@ def test_a_cbom_location_is_written_as_its_target_is_whatever_platform_assesses_
      "\n</dependency></dependencies></project>", ("maven", "io.jsonwebtoken:jjwt-api", "0.12.6", True, 4)),
     ("build.gradle", "dependencies {\n  implementation 'org.bouncycastle:bcprov-jdk18on:1.78'\n}\n",
      ("maven", "org.bouncycastle:bcprov-jdk18on", "1.78", True, 2)),
-    ("App.csproj", '<Project>\n  <ItemGroup>\n    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />\n',
+    ("App.csproj", '<Project>\n  <ItemGroup>\n    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />\n'
+     '  </ItemGroup>\n</Project>\n',
      ("nuget", "BouncyCastle.Cryptography", "2.4.0", True, 3)),
     ("bom.cdx.json", json.dumps({"components": [{"purl": "pkg:pypi/PyNaCl@1.5.0"}]}), ("pypi", "pynacl", "1.5.0", None, 1)),
     (".tool-versions", "nodejs 22.11.0\n", ("runtime", "node", "22.11.0", True, 1)),

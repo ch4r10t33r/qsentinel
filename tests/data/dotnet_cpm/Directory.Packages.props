@@ -1,0 +1,18 @@
+<Project>
+  <ItemGroup>
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="$(BouncyCastleVersion)" />
+    <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="$(JwtVersion)" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="8.0.0" />
+    <PackageVersion Include="Newtonsoft.Json" Version="$(NotDefinedAnywhere)" />
+    <PackageVersion Include="Portable.BouncyCastle" Version="1.9.0" />
+    <PackageVersion Include="Microsoft.Bcl.TimeProvider" Version="8.0.0" />
+    <PackageVersion Include="NSec.Cryptography" Version="22.4.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
+    <PackageVersion Update="Microsoft.Bcl.TimeProvider" Version="9.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageVersion Update="NSec.Cryptography" Version="24.4.0" />
+    <GlobalPackageReference Include="Nerdbank.GitVersioning" Version="3.6.143" />
+  </ItemGroup>
+</Project>
