@@ -37,6 +37,7 @@ from urllib.parse import urlparse
 
 import yaml
 
+from .. import net
 from ..knowledge import KnowledgeBase, kb_text, load_kb
 from . import default_sources, parse_feed, parse_links
 from .proposals import _VERSION, RELEASE_NOTES, _order, read_release
@@ -127,14 +128,7 @@ def cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qsentinel"
 
 
-class _HttpsOnly(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlparse(newurl).scheme != "https":
-            raise FetchError(f"{req.full_url} redirects to {newurl}, which is not HTTPS")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_OPENER = urllib.request.build_opener(_HttpsOnly)
+_OPENER = net.https_opener()
 
 
 def get(url: str, limit: int) -> bytes:
@@ -157,6 +151,8 @@ def get(url: str, limit: int) -> bytes:
                     raise FetchError(f"{url} took longer than {FETCH_DEADLINE:.0f} s")
     except FetchError:
         raise
+    except urllib.error.HTTPError as exc:  # "HTTP Error 404: Not Found": the status code says the cause
+        raise FetchError(f"{url}: {exc}") from None
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise FetchError(f"{url}: {getattr(exc, 'reason', None) or exc!r}") from None
     return bytes(body)
@@ -473,13 +469,65 @@ _SAID = {
 
 
 def _line(text: object) -> str:
-    """Text from outside (a server's error, a feed) on one line: no newline can start a new block in the report."""
-    return " ".join(str(text).split())
+    """Text from outside (a server's error, a feed) on one line, without control characters: no newline can start
+    a new block in the report, and no escape sequence reaches a terminal."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
 
 
 def _md(text: object) -> str:
     """Feed text as plain markdown text: on one line, with link, emphasis and HTML syntax escaped."""
     return re.sub(r"([\\`*_\[\]()<>!|#])", r"\\\1", _line(text))
+
+
+# A fetch error's cause, in the words the report uses, by the first pattern its text matches. The report says only
+# the cause, once per cause: the full error, with its address, stays in run.json and on stderr (#128).
+CERT_UNVERIFIED = "TLS certificate could not be verified"
+_CAUSES = [
+    (re.compile(r"HTTP Error (\d{3})"), "HTTP error {0}"),
+    (re.compile(r"CERTIFICATE_VERIFY_FAILED|SSLCertVerificationError|certificate verify failed"),
+     CERT_UNVERIFIED),
+    (re.compile(r"no answer within|took longer than|timed? ?out", re.IGNORECASE), "timed out"),
+    (re.compile(r"getaddrinfo|Name or service not known|nodename nor servname|No address associated|Temporary "
+                r"failure in name resolution", re.IGNORECASE), "host name could not be resolved"),
+    (re.compile(r"Connection refused|Connection reset|unreachable", re.IGNORECASE), "connection failed"),
+    (re.compile(r"\bSSL|\bTLS", re.IGNORECASE), "TLS handshake failed"),
+    (re.compile(r"is larger than"), "answer too large"),
+    (re.compile(r"not HTTPS"), "not an HTTPS address"),
+]
+
+
+_ADDRESS = re.compile(r"https?://\S+?(?=: |\)|,|\s|$)")
+
+
+def _without_addresses(error: str) -> str:
+    """The error with its addresses taken out: a feed at /tls-news must not read as a TLS failure."""
+    return _ADDRESS.sub("", error)
+
+
+def fetch_cause(error: str) -> str | None:
+    """The short cause of a fetch error (``FetchError``'s text, or a feed's status), or None if it is none known."""
+    text = _without_addresses(error)
+    for pattern, said in _CAUSES:
+        if m := pattern.search(text):
+            return said.format(*m.groups())
+    return None
+
+
+def _other(status: str) -> str:
+    """An unrecognised feed error, named briefly: its text without the ``error:`` prefix and addresses."""
+    text = _line(_without_addresses(status.removeprefix("error:"))).lstrip(" :")
+    return "other error: " + (text[:80] + "…" if len(text) > 80 else text or "unknown")
+
+
+def _failed_feeds(feeds: dict[str, str]) -> str:
+    """The feeds that could not be read, one entry per cause: "TLS certificate could not be verified (7 sources:
+    NCSC, NSA, …)"."""
+    by_cause: dict[str, list[str]] = {}
+    for name, status in feeds.items():
+        if status.startswith("error"):
+            by_cause.setdefault(fetch_cause(status) or _md(_other(status)), []).append(_md(name))
+    return "; ".join(f"{cause} ({len(names)} source{'s' if len(names) > 1 else ''}: {', '.join(names)})"
+                     for cause, names in by_cause.items())
 
 
 def _link(item: dict) -> str:
@@ -511,17 +559,19 @@ def describe(info: dict | None, run: dict, today: date) -> list[str]:
         lines = [f"Guidance checked {checked} at {info['source']}: no signed release is newer than the bundled "
                  f"knowledge base ({offered}); the assessment rests on {as_of}."]
     else:
-        lines = [f"Guidance was NOT refreshed ({_SAID.get(info['status'], info['status'])}: {_md(info['reason'])}). "
+        cause = fetch_cause(info["reason"]) if info["status"] == "fetch_failed" else None
+        lines = [f"Guidance was NOT refreshed ({_SAID.get(info['status'], info['status'])}: "
+                 f"{cause + '; the full error is in run.json' if cause else _md(info['reason'])}). "
                  f"Fell back to {using}; the assessment rests on {as_of}."]
     lines = [_line(line) for line in lines]
     lines += [f"**{_md(w)}**" for w in info.get("warnings") or []]
     if info.get("feeds_checked"):
-        failed = {k: v for k, v in (info.get("feeds") or {}).items() if v.startswith("error")}
+        failed = _failed_feeds(info.get("feeds") or {})
         items = info.get("new_items") or []
         lines.append("\n".join([
             f"New guidance, not yet applied: {len(items)} item(s) published since {run.get('kb_as_of')} "
             "(rules-based, unreviewed; they change no score until a signed release includes them)."
-            + (f" Feeds not read: {'; '.join(f'{k} ({_md(v[7:])})' for k, v in failed.items())}." if failed else ""),
+            + (f" Feeds not read: {failed}; the full errors are in run.json." if failed else ""),
             *(f"- {_md(i['source'])}: {_link(i)} {_md(i['published'])}" for i in items)]))
     elif info["status"] != "offline":
         lines.append("Guidance feeds were not checked for new items (turned off in the manifest).")

@@ -9,13 +9,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 
 import pytest
 
 from helpers import REPO, TODAY, inventory, system, write_manifest
-from qsentinel import pipeline, reviewers
+from qsentinel import net, pipeline, reviewers
 from qsentinel.intel import refresh
 from qsentinel.knowledge import kb_text, load_kb
 from qsentinel.report import dashboard
@@ -218,7 +219,7 @@ def test_new_feed_items_are_listed_but_change_no_score(tmp_path, monkeypatch):
     report = (out / "report.md").read_text(encoding="utf-8")
     assert "New guidance, not yet applied: 1 item(s)" in report
     assert "[NIST finalises post-quantum migration guidance for ML-KEM](<https://nist.example/new>)" in report
-    assert "Feeds not read: Dead" in report
+    assert "Feeds not read: connection failed (1 source: Dead)" in report
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["guidance"]["new_items"][0]["url"] == "https://nist.example/new"
     assert run["kb_version"] == BUNDLED.version
@@ -452,9 +453,9 @@ def test_a_server_that_trickles_is_cut_off(monkeypatch):
 
 
 def test_a_redirect_away_from_https_is_refused():
-    handler = refresh._HttpsOnly()
+    handler = net.HttpsOnly()
     request = urllib.request.Request("https://example.test/a")
-    with pytest.raises(refresh.FetchError, match="not HTTPS"):
+    with pytest.raises(urllib.error.URLError, match="not HTTPS"):
         handler.redirect_request(request, None, 302, "Found", {}, "http://example.test/b")
     assert handler.redirect_request(request, None, 302, "Found", {}, "https://example.test/b") is not None
 

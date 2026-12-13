@@ -359,8 +359,9 @@ def test_a_token_echoed_url_encoded_is_redacted_too(siem, ca, env):
 
 def test_the_server_certificate_is_verified(siem, ca, env):
     """Without the CA that signed it, the self-hosted certificate is refused and nothing is sent."""
-    with pytest.raises(urllib.error.URLError, match="CERTIFICATE_VERIFY_FAILED"):
+    with pytest.raises(urllib.error.URLError) as refused:  # the OS trust store words it its own way (#128)
         SplunkSearchCollector().collect(siem.target, {"query": "index=web"})
+    assert isinstance(refused.value.reason, ssl.SSLCertVerificationError), refused.value
     assert siem.requests == []
 
 

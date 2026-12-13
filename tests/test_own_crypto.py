@@ -387,8 +387,8 @@ def _tls_receiver(cert, key, maximum):
 
 def test_ship_refuses_a_server_without_tls_1_3(tmp_path, monkeypatch):
     cert, key = ecdsa_cert(tmp_path)
-    trusting = ssl.create_default_context
-    monkeypatch.setattr(bundle.ssl, "create_default_context", lambda: trusting(cafile=cert))
+    trusting = bundle.net.client_context  # the test CA in place of the OS store; bundle still sets its minimum
+    monkeypatch.setattr(bundle.net, "client_context", lambda minimum=None: trusting(cafile=str(cert), minimum=minimum))
     (tmp_path / "b").write_bytes(b"evidence")
     old = _tls_receiver(cert, key, ssl.TLSVersion.TLSv1_2)
     with pytest.raises(urllib.error.URLError, match="(?i)version"):
@@ -404,8 +404,8 @@ def test_ship_verifies_the_servers_certificate_and_name(tmp_path, monkeypatch, p
     """TLS 1.3 with hybrid key exchange is worthless against whoever can answer in the intake's place."""
     cert, key = ecdsa_cert(tmp_path)  # issued for localhost only
     trusted = cert if problem == "address not in the certificate" else ecdsa_cert(tmp_path / "other")[0]
-    trusting = ssl.create_default_context
-    monkeypatch.setattr(bundle.ssl, "create_default_context", lambda: trusting(cafile=trusted))
+    trusting = bundle.net.client_context  # the test CA in place of the OS store; bundle still sets its minimum
+    monkeypatch.setattr(bundle.net, "client_context", lambda minimum=None: trusting(cafile=str(trusted), minimum=minimum))
     (tmp_path / "b").write_bytes(b"evidence")
     receiver = _tls_receiver(cert, key, ssl.TLSVersion.TLSv1_3)
     host = "127.0.0.1" if problem == "address not in the certificate" else "localhost"

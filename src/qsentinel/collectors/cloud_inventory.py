@@ -32,6 +32,7 @@ from typing import Any
 
 from cryptography import x509
 
+from .. import net
 from ..models import Confidence, FixRoute, LocationKind, Observation, Usage
 from . import Collector, register
 from .cloudtrail_kms import _key_spec
@@ -265,7 +266,7 @@ def _azure_session(target: str) -> AzureGet:
             raise ValueError(f"refusing to send a token over {url!r}")
         token = credential.get_token(_SCOPES[audience]).token
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30, context=net.tls_context()) as response:
             return json.load(response)
     return get
 
