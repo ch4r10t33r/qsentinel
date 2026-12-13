@@ -1,0 +1,31 @@
+buildscript {
+  apply from: "$rootDir/gradle/dependencies.gradle"
+}
+
+ext {
+  conscryptVersion = '2.8.0'
+}
+
+project(':clients') {
+  dependencies {
+    implementation libs.jose4j
+    implementation(libs.jettyServer) {
+      exclude group: 'org.slf4j'
+    }
+    implementation libs.scalaLogging
+    testImplementation libs.mockitoCore
+    testRuntimeOnly "org.conscrypt:conscrypt-openjdk-uber:$conscryptVersion"
+    implementation libs.swaggerAnnotations
+    implementation libs.doesNotExist
+    // implementation libs.bcpkix
+    implementation 'org.example:literal:$conscryptVersion'
+  }
+}
+
+// As in kafka's api-checker build: a map defined once, re-exported under the same name.
+ext.toolVersions = [
+  asm: '9.6',
+]
+allprojects {
+  ext.toolVersions = rootProject.toolVersions
+}

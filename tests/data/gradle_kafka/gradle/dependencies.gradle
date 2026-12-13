@@ -1,0 +1,38 @@
+// Modelled on apache/kafka's gradle/dependencies.gradle.
+ext {
+  versions = [:]
+  libs = [:]
+}
+
+def defaultScala213Version = '2.13.18'
+if (hasProperty('scalaVersion')) {
+  versions["scala"] = scalaVersion
+} else {
+  versions["scala"] = defaultScala213Version
+}
+// computed when the build runs: one branch is not knowable from the text
+if ( !versions.scala.contains('-') ) {
+  versions["baseScala"] = versions.scala.substring(0, versions.scala.lastIndexOf("."))
+} else {
+  versions["baseScala"] = versions.scala
+}
+
+versions += [
+  bcpkix: "1.86",
+  checkstyle: project.hasProperty('checkstyleVersion') ? checkstyleVersion : "12.3.1",
+  jetty: "12.0.39",
+  jose4j: "0.9.6", // trailing comment
+  // jackson: "9.9.9",
+  mockito: "5.24.0",
+  netty: "4.1.118.Final"
+]
+
+libs += [
+  bcpkix: "org.bouncycastle:bcpkix-jdk18on:$versions.bcpkix",
+  jettyServer: "org.eclipse.jetty:jetty-server:$versions.jetty",
+  jose4j: "org.bitbucket.b_c:jose4j:${versions.jose4j}",
+  mockitoCore: "org.mockito:mockito-core:$versions.mockito",
+  scalaLogging: "com.typesafe.scala-logging:scala-logging_$versions.baseScala:3.9.6",
+  swaggerAnnotations: "io.swagger.core.v3:swagger-annotations:$swaggerVersion",
+  nettyHandler: "io.netty:netty-handler:$versions.netty",
+]

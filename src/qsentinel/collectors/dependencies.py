@@ -36,6 +36,7 @@ class DependenciesCollector(Collector):
         read: Counter[str] = Counter()
         failed: list[str] = []
         notes: list[str] = []
+        unresolved: set[str] = set()  # Gradle coordinates whose version or name the build's scripts do not settle
 
         def excluded(relative: Path) -> bool:
             return any(relative.is_relative_to(e) for e in exclude)
@@ -82,7 +83,12 @@ class DependenciesCollector(Collector):
             reader = reader_for(path)
             assert reader is not None
             try:
-                packages = reader(path, path.read_text(encoding="utf-8", errors="ignore"))
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                if reader is lockfiles.gradle:
+                    packages, gradle_notes = lockfiles.gradle_read(path, text)
+                    notes += [f"Gradle: {n}" for n in gradle_notes if f"Gradle: {n}" not in notes]
+                else:
+                    packages = reader(path, text)
             except lockfiles.Unreadable as exc:
                 failed.append(f"{relative} ({exc})")
                 continue
@@ -90,6 +96,9 @@ class DependenciesCollector(Collector):
                 failed.append(f"{relative} ({type(exc).__name__})")
                 continue
             read[path.name] += 1
+            if reader is lockfiles.gradle:
+                unresolved |= {p.name for p in packages
+                               if p.ecosystem == "maven" and (not p.version or "$" in p.name or p.name.startswith("libs."))}
             if path.name == "package.json" and path.parent.resolve() in covered:
                 packages = [p for p in packages if p.ecosystem != "npm"]  # the lockfile has the exact versions
             record(packages, relative.parent.as_posix(), is_non_production(relative))
@@ -104,6 +113,11 @@ class DependenciesCollector(Collector):
         elif not LOCKFILES & set(read):
             limitations.append("No lockfile was found, so transitive dependencies are not listed.")
         limitations += notes
+        if unresolved:
+            limitations.append(
+                f"Gradle declares {len(unresolved)} librar{'y' if len(unresolved) == 1 else 'ies'} whose version or name its "
+                f"own scripts do not settle (set by a plugin, a platform or BOM, a dynamic version or range, or a value computed when the build runs); "
+                f"listed with what is known: {', '.join(sorted(unresolved))}.")
         if failed:
             limitations.append(f"Could not read: {', '.join(failed)}.")
         return out, limitations
