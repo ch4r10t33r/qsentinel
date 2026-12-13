@@ -309,7 +309,6 @@ def test_development_dependencies_are_not_production(tmp_path):
     assert all(a["non_production"] for a in assets(out) if a["package"])
 
 
-
 def test_dependencies_of_a_target_scoped_as_a_tests_folder_are_test_dependencies(tmp_path):
     """Issue #113, for manifests: read from a target that is itself repo/tests, a requirements.txt belongs to
     the tests as one at tests/requirements.txt does, the same as source files there."""

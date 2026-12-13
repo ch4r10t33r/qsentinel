@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from ..models import Confidence, FixRoute, Observation
 from . import Collector, lockfiles, register
 from .lockfiles import reader_for
-from .source_code import SKIP_DIRS, is_non_production
+from .source_code import SKIP_DIRS, is_non_production, is_tests_target, tests_target_limitation
 
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "uv.lock", "poetry.lock",
              "Pipfile.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "packages.lock.json", "go.mod"}
@@ -92,7 +92,7 @@ class DependenciesCollector(Collector):
             read[path.name] += 1
             if path.name == "package.json" and path.parent.resolve() in covered:
                 packages = [p for p in packages if p.ecosystem != "npm"]  # the lockfile has the exact versions
-            record(packages, relative.parent.as_posix(), is_non_production(relative, root))
+            record(packages, relative.parent.as_posix(), is_non_production(relative, is_tests_target(root, options)))
         limitations = [
             "Reads what lockfiles, manifests, images and SBOMs declare; nothing is resolved over the network.",
             "A library being present does not show its quantum-vulnerable algorithms are used.",
@@ -106,6 +106,8 @@ class DependenciesCollector(Collector):
         limitations += notes
         if failed:
             limitations.append(f"Could not read: {', '.join(failed)}.")
+        if is_tests_target(root, options):
+            limitations.append(tests_target_limitation(root))
         return out, limitations
 
 

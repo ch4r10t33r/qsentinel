@@ -13,7 +13,7 @@ from helpers import TODAY, FakeLLM, inventory, run, system, write_manifest
 from qsentinel import history, intel, knowledge, pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.triage import triage
-from qsentinel.collectors.source_code import SourceCodeCollector, is_non_production
+from qsentinel.collectors.source_code import SourceCodeCollector, is_non_production, is_tests_target
 from qsentinel.knowledge import Algorithm, Break, KnowledgeBase, load_kb
 from qsentinel.models import Confidence, Coverage, CryptoAsset, Exposure, Usage
 from qsentinel.report import markdown
@@ -290,7 +290,8 @@ def test_test_code_is_listed_apart_and_never_moves_the_readiness_score(tmp_path)
 def test_a_target_scoped_as_a_tests_folder_is_test_code_whatever_the_file_type(tmp_path):
     """Issue #113: a manifest that scopes repo/tests as a path of its own reads tests/docker/Dockerfile as
     docker/Dockerfile. The ssh-keygen in that system-test image protects nothing that ships; ranked high it
-    buried real findings. The target's own folder name counts, as a tests/ folder below the target does."""
+    buried real findings. The target's own folder name counts, as a tests/ folder below the target does, and
+    the report says so, since a whole target leaves the score on its name alone."""
     source = tmp_path / "source"
     (source / "tests" / "docker").mkdir(parents=True)
     (source / "tests" / "docker" / "Dockerfile").write_text("RUN ssh-keygen -m PEM -t rsa -b 2048 -f /root/.ssh/id_rsa\n")
@@ -305,21 +306,57 @@ def test_a_target_scoped_as_a_tests_folder_is_test_code_whatever_the_file_type(t
     report = (out / "report.md").read_text()
     section = report[report.index("## Tests, examples and scripts"):report.index("## Remediation routes")]
     assert "docker/Dockerfile:1" in section and "RSA-3072" not in section
+    note = "The target folder is named 'tests'"
+    assert note in report and note in (out / "coverage.json").read_text()
+    assert report.count(note) == 1  # the app target says nothing of the kind
 
 
-@pytest.mark.parametrize(("relative", "target", "expected"), [
-    ("docker/Dockerfile", "tests", True),           # #113: the target is the tests folder
-    ("tests/docker/Dockerfile", "source", True),    # the same file, scanned from the repository root
-    ("core/src/test/resources/Dockerfile", "source", True),
-    ("docker/Dockerfile", "system-tests", True),
-    ("Dockerfile", "testing", True),
-    ("docker/Dockerfile", "docker", False),
-    ("src/main/Dockerfile", "source", False),
-    ("docker/Dockerfile", "latest", False),         # a folder name, not a word inside one
+@pytest.mark.parametrize("name", ["scripts", "docs", "demo", "spec", "examples", "samples"])
+def test_a_production_target_named_like_a_non_production_folder_still_ships(tmp_path, name):
+    """A service scoped as .../scripts or .../docs may well ship: below a target those folders mark tooling and
+    documentation, but as the target's own name they would hide every finding of a production system."""
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(tmp_path / name)}])],
+                    scope_paths=[_rsa_target(tmp_path, name)])
+    assert not by_name(out)[("RSA", 2048)]["non_production"]
+
+
+def test_a_target_that_ships_can_say_so_whatever_its_name(tmp_path):
+    """The escape hatch: a production service that happens to be called testing is marked `production: true`."""
+    target = [{"collector": "source_code", "target": str(tmp_path / "testing"), "options": {"production": True}}]
+    _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[_rsa_target(tmp_path, "testing")])
+    assert not by_name(out)[("RSA", 2048)]["non_production"]
+    assert "The target folder is named" not in (out / "report.md").read_text()
+
+
+def _rsa_target(tmp_path, name):
+    root = tmp_path / name
+    root.mkdir()
+    (root / "app.py").write_text("rsa.generate_private_key(public_exponent=65537, key_size=2048)\n")
+    return root
+
+
+@pytest.mark.parametrize(("name", "options", "expected"), [
+    ("tests", {}, True), ("Testing", {}, True), ("system-tests", {}, True), ("e2e", {}, True),
+    ("integration-tests", {}, True), ("test", {}, True),
+    ("tests", {"production": True}, False),
+    ("scripts", {}, False), ("docs", {}, False), ("examples", {}, False), ("demo", {}, False),
+    ("spec", {}, False), ("docker", {}, False), ("latest", {}, False),  # a folder name, not a word inside one
 ])
-def test_test_folders_are_recognised_at_any_depth_and_as_the_target(tmp_path, relative, target, expected):
-    (tmp_path / target).mkdir()
-    assert is_non_production(PurePosixPath(relative), tmp_path / target) is expected
+def test_only_clear_test_names_mark_a_whole_target(tmp_path, name, options, expected):
+    (tmp_path / name).mkdir()
+    assert is_tests_target(tmp_path / name, options) is expected
+
+
+@pytest.mark.parametrize(("relative", "expected"), [
+    ("tests/docker/Dockerfile", True),    # #113's file, scanned from the repository root
+    ("core/src/test/resources/Dockerfile", True),
+    ("system-tests/Dockerfile", True),
+    ("testing/run.sh", True),
+    ("src/main/Dockerfile", False),
+    ("latest/Dockerfile", False),
+])
+def test_test_folders_are_recognised_at_any_depth_whatever_the_file_type(relative, expected):
+    assert is_non_production(PurePosixPath(relative)) is expected
 
 
 # --- Files that list class names are not cryptographic use (#112) ---
@@ -330,7 +367,8 @@ REFLECT_CONFIG = """[
   "name":"java.security.interfaces.RSAPrivateKey"
 },
 {
-  "name":"java.security.interfaces.RSAPublicKey"
+  "name":"java.security.interfaces.RSAPublicKey",
+  "allPublicMethods":true
 },
 {
   "name":"java.security.interfaces.ECPublicKey"
@@ -341,47 +379,97 @@ REFLECT_CONFIG = """[
 }
 ]
 """
+KEEP = """# keep the key classes for reflection
+-keep class java.security.interfaces.RSAPublicKey { *; }
+-keepclassmembers class sun.security.rsa.RSASignature$SHA256withRSA {
+    public <init>();
+}
+-dontwarn java.security.interfaces.**
+"""
 
 
-def _collect(root):
+def _collect(root, files):
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
     return SourceCodeCollector().collect(str(root), {})
 
 
 def test_native_image_and_keep_rule_files_list_classes_and_are_never_findings(tmp_path):
     """Two false highs on Kafka came from class names kept for GraalVM reflection. Naming RSAPublicKey so the
     native image can load it reflectively is not a use of RSA; neither is a ProGuard rule that keeps it."""
-    root = tmp_path / "repo"
-    (root / "native-image-configs").mkdir(parents=True)
-    (root / "native-image-configs" / "reflect-config.json").write_text(REFLECT_CONFIG)
-    (root / "native-image-configs" / "jni-config.json").write_text(REFLECT_CONFIG)
-    (root / "native-image-configs" / "resource-config.json").write_text(
-        '{"resources":{"includes":[{"pattern":"RSAPublicKey"}]},"bundles":[]}')
-    meta = root / "src" / "main" / "resources" / "META-INF" / "native-image" / "org.example" / "app"
-    meta.mkdir(parents=True)
-    (meta / "native-image.properties").write_text(
-        "Args = --initialize-at-build-time=java.security.interfaces.RSAPublicKey\n")
-    (meta / "proxy-config.json").write_text('[{"interfaces":["java.security.interfaces.RSAKey"]}]')
-    (root / "proguard.cfg").write_text("-keep class java.security.interfaces.RSAPublicKey { *; }\n")
-    (root / "native-image-configs" / "reachability-metadata.json").write_text(  # as Kafka's: foreign calls only
-        '{"foreign": {"downcalls": [{"returnType": "void", "parameterTypes": ["java.security.interfaces.RSAKey"]}]}}')
-    found, limitations = _collect(root)
+    meta = "src/main/resources/META-INF/native-image/org.example/app/"
+    found, limitations = _collect(tmp_path, {
+        "native-image-configs/reflect-config.json": REFLECT_CONFIG,
+        "native-image-configs/jni-config.json": REFLECT_CONFIG,
+        "native-image-configs/resource-config.json": '{"resources":{"includes":[{"pattern":"RSAPublicKey"}]},"bundles":[]}',
+        # As Kafka's: foreign calls only.
+        "native-image-configs/reachability-metadata.json":
+            '{"foreign": {"downcalls": [{"returnType": "void", "parameterTypes": ["java.security.interfaces.RSAKey"]}]}}',
+        meta + "native-image.properties": "Args = --initialize-at-build-time=java.security.interfaces.RSAPublicKey\n",
+        meta + "proxy-config.json": '[{"interfaces":["java.security.interfaces.RSAKey"]}]',
+        "proguard.cfg": KEEP,
+        "app/r8-rules.cfg": KEEP,
+    })
     assert found == []
-    assert any(lim.startswith("7 file(s) listing class names") for lim in limitations)
+    [listed] = [lim for lim in limitations if "listing class names" in lim]
+    assert listed.startswith("8 file(s)") and "app/r8-rules.cfg" in listed and meta + "proxy-config.json" in listed
 
 
-def test_the_same_class_names_elsewhere_are_still_read(tmp_path):
-    """The control for the test above: the excerpt does produce findings when it is not a class list, so it is
-    the file's kind, not the rules, that keeps it out. A file merely named reflect-config.json, without the
-    native-image shape, is read like any other configuration."""
-    root = tmp_path / "repo"
-    root.mkdir()
-    (root / "classes.json").write_text(REFLECT_CONFIG)
-    (root / "sub").mkdir()
-    (root / "sub" / "reflect-config.json").write_text('{"signer": "SHA256withRSA"}\n')
-    found, limitations = _collect(root)
-    where = {o.location.split(":")[0] for o in found if o.algorithm_raw == "RSA"}
-    assert where == {"classes.json", "sub/reflect-config.json"}
+@pytest.mark.parametrize(("name", "text"), [
+    ("sub/reflect-config.json", '{"signer": "SHA256withRSA"}'),                     # the name, not the shape
+    ("reflect-config.json", '[{"name": "x", "signer": "SHA256withRSA"}]'),          # a key native-image lacks
+    ("reflect-config.json", '[{"signer": "SHA256withRSA"}]'),                       # names no class
+    ("reflect-config.json", '[{"condition": {"typeReachable": "SHA256withRSA"}}]'),  # native-image keys, no class
+    ("reflect-config.json", '["SHA256withRSA"]'),                                   # entries not objects
+    ("reflect-config.json", '{"reflection": [], "signer": "SHA256withRSA"}'),       # one section, one other key
+    ("reflect-config.json", '[{"name": "a"}, {"signer": "SHA256withRSA"}]'),        # every entry, not the first
+    ("META-INF/native-image/Crypto.java", 'KeyPairGenerator.getInstance("RSA");'),  # code is code anywhere
+    ("r8-router.conf", "ssl_ciphers AES128-SHA;\nsigner SHA256withRSA;\n"),         # the name, not the rules
+    ("proguard-ssl.cfg", "-dontwarn x\nsigner SHA256withRSA;\n"),                   # one line is not an option
+    ("proguard-ssl.cfg", "-verbose\n-signer SHA256withRSA\n"),                      # options, but no keep rule
+    ("r800.cfg", "-keep class SHA256withRSA\n"),                                    # not a ProGuard or R8 name
+])
+def test_files_that_only_look_like_class_lists_are_still_read(tmp_path, name, text):
+    """Each file shares a name, a folder or a format with a class list but is not one: skipping it would hide
+    the cryptography it names, so every one must still give its finding."""
+    found, limitations = _collect(tmp_path, {name: text})
+    assert {o.algorithm_raw for o in found} == {"RSA"}
     assert not any("listing class names" in lim for lim in limitations)
+
+
+def test_the_kafka_excerpt_gives_findings_when_it_is_not_a_class_list(tmp_path):
+    """The control for the positive test: the same text under another name is read and found, so it is the
+    file's kind, not the rules, that keeps a reflect-config.json out."""
+    found, _ = _collect(tmp_path, {"classes.json": REFLECT_CONFIG, "rules.txt.cfg": KEEP})
+    assert {o.location.split(":")[0] for o in found if o.algorithm_raw == "RSA"} == {"classes.json", "rules.txt.cfg"}
+
+
+def test_an_empty_or_hostile_config_neither_counts_as_a_class_list_nor_stops_the_scan(tmp_path):
+    """An empty list names nothing, so it is read like any file rather than counted as skipped. JSON nested
+    deeply enough to exhaust Python's recursion must not abort the target: every other file is still read."""
+    found, limitations = _collect(tmp_path, {
+        "a/reflect-config.json": "[]",
+        "b/reflect-config.json": "[" * 200_000,
+        "app.py": "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n",
+    })
+    assert [o.location for o in found if o.algorithm_raw == "RSA"] == ["app.py:1"]
+    assert not any("listing class names" in lim for lim in limitations)
+
+
+def test_skipped_class_lists_are_named_in_the_coverage_and_the_report(tmp_path):
+    """A reader must be able to check what was left out: the files, not only how many, up to a limit."""
+    files = {f"m{n:02}/reflect-config.json": REFLECT_CONFIG for n in range(12)}
+    root = repo(tmp_path, {"app.py": "x = 1\n"})
+    for name, text in files.items():
+        (root / name).parent.mkdir()
+        (root / name).write_text(text)
+    _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])],
+                    scope_paths=[root])
+    for where in ((out / "coverage.json").read_text(), (out / "report.md").read_text()):
+        assert "12 file(s) listing class names" in where
+        assert "m00/reflect-config.json" in where and "m09/reflect-config.json" in where
+        assert "m10/reflect-config.json" not in where and "and 2 more" in where
 
 
 def _readiness(report: str) -> str:
