@@ -92,8 +92,8 @@ pipx install ./qsentinel-*.whl
 
 Use `pipx install './qsentinel-*.whl[llm]'` for the optional LLM features ([LLM use](#llm-use)).
 
-**Container image** (public; no login needed). From 0.5.2 it is built for x86_64 and arm64, and Docker pulls
-the one that matches the host. Versions up to 0.5.1 are x86_64 only: on Apple silicon or other arm64 hosts,
+**Container image** (public; no login needed). From 0.6.0 it is built for x86_64 and arm64, and Docker pulls
+the one that matches the host. Earlier versions are x86_64 only: on Apple silicon or other arm64 hosts,
 run them with `--platform linux/amd64`.
 
 ```bash
