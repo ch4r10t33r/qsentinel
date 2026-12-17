@@ -84,3 +84,20 @@ def enrol_reviewer(out, tmp_path, reviewer_id, roles, name=None, key=None, publi
 def revoke_reviewer(out, tmp_path, reviewer_id):
     from qsentinel import reviewers
     return reviewers.revoke(out, reviewer_id, lead(out, tmp_path))
+
+
+def full_report(out) -> str:
+    """The report and its details file together: a test about a section need not know which file holds it."""
+    out = Path(out)
+    details = out / "report-details.md"
+    return (out / "report.md").read_text(encoding="utf-8") + "\n\n" + (
+        details.read_text(encoding="utf-8") if details.exists() else "")
+
+
+FINDINGS = "Findings in the systems' own code"  # the report's table of findings in shipped code
+
+
+def section(report: str, heading: str) -> str:
+    """A report section's text, or "" when the report has none (sections without content are left out)."""
+    parts = report.split(f"## {heading}\n")
+    return parts[1].split("\n## ")[0] if len(parts) > 1 else ""

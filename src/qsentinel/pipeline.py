@@ -37,7 +37,7 @@ from .knowledge import load_coverage_areas, load_kb, load_libraries, load_profil
 from .manifest import LLMConfig, Manifest, Target, load_manifest
 from .models import Coverage, CryptoAsset, Exposure, FindingKind, FixRoute, Observation, Origin, Review
 from .report.cbom import engagement_id, previous_cbom, to_cbom
-from .report.markdown import in_own_exposure, render
+from .report.markdown import DETAILS, in_own_exposure, render
 
 
 def make_llm(manifest: Manifest) -> LLM | None:
@@ -355,7 +355,7 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
         changes = {"since": before_run["generated"], "snapshot": previous.name,
                    "readiness_note": history.incomparable_note(before_run, run),
                    **history.changes(before, assets, coverage, before_coverage)}
-    text = render(
+    text, details = render(
         run=run, summary=summary, ai_drafted=ai_drafted, readiness=readiness,
         assets=assets, coverage=coverage, profile=profile, intel=items,
         proposals=review.pending(out)[0], rubric=rubric, rubric_rows=rubric_rows, areas=areas, kb=kb,
@@ -376,6 +376,7 @@ def _assess(out: Path, intel_dir: Path | None, llm: LLM | None, today: date, all
     cbom = to_cbom(assets, manifest.client_id, coverage, kb=kb, generated=str(run["generated"]), previous=last_cbom,
                    engagement=engagement_id(manifest.client_id, out))
     (out / "cbom.json").write_text(json.dumps(cbom, indent=2), encoding="utf-8")
+    (out / DETAILS).write_bytes(details.encode("utf-8"))  # as hashed: no newline translation on Windows
     (out / "report.md").write_text(text, encoding="utf-8")
     run["report_sha256"] = review.report_digest(text)  # signoff signs only the report this assessment wrote
     (out / "run.json").write_text(json.dumps(run, indent=2), encoding="utf-8")

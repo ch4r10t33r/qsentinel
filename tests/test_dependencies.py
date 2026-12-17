@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import REPO, TODAY, run, system
+from helpers import REPO, TODAY, full_report, run, section, system
 from qsentinel import pipeline
 from qsentinel.collectors import lockfiles
 from qsentinel.engine.scoring import credits
@@ -58,7 +58,7 @@ def test_a_crypto_library_is_reported_with_the_line_that_declares_it(tmp_path):
     assert '"node_modules/jsonwebtoken"' in lock[line - 1]
     assert jwt["package"]["direct"] and set(jwt["brings"]) == {"RSA", "ECDSA"}
     assert "left-pad" not in deps(out)  # only cryptographic packages are findings
-    section = (out / "report.md").read_text().split("## Cryptographic dependencies")[1].split("\n## ")[0]
+    section = full_report(out).split("## Cryptographic dependencies")[1].split("\n## ")[0]
     assert f"package-lock.json:{line}" in section
 
 
@@ -169,7 +169,7 @@ def test_only_code_in_the_packages_own_language_shows_it_is_used(tmp_path):
         == {"Ed25519"}, "the sample's JavaScript still uses Ed25519, so this test still means something"
     assert not crypto["Ed25519"]["used_in_code"] and crypto["Ed25519"]["priority"] == "medium"
     assert crypto["RSA"]["used_in_code"] and crypto["RSA"]["priority"] == "high"  # payments.py does use RSA
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "in a language none of them can be called from: payments Ed25519 at webhooks.js:5." in report
 
 
@@ -181,7 +181,7 @@ def test_python_code_still_shows_a_python_package_is_used(tmp_path):
                   collectors=("dependencies", "source_code"))
     ed = next(a for a in assets(out) if a["package"] and a["algorithm"] == "Ed25519")
     assert ed["used_in_code"] and ed["priority"] == "high"
-    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+    assert "Not attributed to any dependency" not in full_report(out)
 
 
 def test_code_in_a_language_no_dependency_is_called_from_is_listed_not_attributed(tmp_path):
@@ -191,7 +191,7 @@ def test_code_in_a_language_no_dependency_is_called_from_is_listed_not_attribute
                   collectors=("dependencies", "source_code"))
     rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
     assert not rsa["used_in_code"] and rsa["priority"] == "medium"
-    assert "payments RSA at native/keys.c:2" in (out / "report.md").read_text()
+    assert "payments RSA at native/keys.c:2" in full_report(out)
 
 
 JJWT_POM = ("<project><dependencies>\n<dependency>\n<groupId>io.jsonwebtoken</groupId>\n"
@@ -206,7 +206,7 @@ def test_configuration_choosing_the_algorithm_still_shows_the_library_is_used(tm
     rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
     assert any(a["locations"] == ["src/main/resources/application.yml:2"] for a in assets(out) if not a["package"])
     assert rsa["used_in_code"] and rsa["priority"] == "high"
-    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+    assert "Not attributed to any dependency" not in full_report(out)
 
 
 GRADLE_JJWT = "dependencies {\n    implementation 'io.jsonwebtoken:jjwt-api:0.12.6'\n}\n"
@@ -248,7 +248,7 @@ def test_use_in_each_newly_read_format_is_credited_to_its_own_languages_dependen
                       and a["algorithm"] == algorithm)
     assert dependency["used_in_code"] and dependency["priority"] == "high"
     assert any(a["locations"] == [location] for a in assets(out) if not a["package"] and a["algorithm"] == algorithm)
-    assert "Not attributed to any dependency" not in (out / "report.md").read_text()
+    assert "Not attributed to any dependency" not in full_report(out)
 
 
 def test_a_component_using_an_algorithm_beside_a_python_package_is_listed_not_attributed(tmp_path):
@@ -259,7 +259,7 @@ def test_a_component_using_an_algorithm_beside_a_python_package_is_listed_not_at
                   collectors=("dependencies", "source_code"))
     rsa = next(a for a in assets(out) if a["package"] and a["algorithm"] == "RSA")
     assert not rsa["used_in_code"] and rsa["priority"] == "medium"
-    assert "payments RSA at Sign.vue:2" in (out / "report.md").read_text()
+    assert "payments RSA at Sign.vue:2" in full_report(out)
 
 
 def test_test_code_never_shows_a_shipped_dependency_is_used(tmp_path):
@@ -356,7 +356,7 @@ def cbom_places(out) -> set[tuple[str, int]]:
 def test_socket_alerts_are_highlighted_with_ids_and_the_declaring_line(tmp_path):
     """A known-vulnerable package is a fix today; the report must name the advisory and where to change it."""
     out = socket_run(tmp_path)
-    section = (out / "report.md").read_text().split("## Supply-chain alerts")[1].split("\n## ")[0]
+    section = full_report(out).split("## Supply-chain alerts")[1].split("\n## ")[0]
     rows = [line for line in section.splitlines() if line.startswith("| critical") or line.startswith("| high")]
     assert "jsonwebtoken (crypto)" in rows[0] and "CVE-2022-23529, GHSA-27h2-hvpr-p74q" in rows[0]
     assert "package-lock.json:12" in rows[0] and "Upgrade to 9.0.0" in rows[0]
@@ -573,7 +573,7 @@ def test_without_bun_the_binary_lockfile_is_reported_with_what_to_do(tmp_path, m
 def test_a_malformed_file_is_reported_and_does_not_hide_the_others(tmp_path):
     out = dep_run(tmp_path, {"package-lock.json": "{not json", "requirements.txt": "pyjwt==2.10.0\n"})
     assert "pyjwt" in deps(out)
-    assert "Could not read: package-lock.json" in (out / "report.md").read_text()
+    assert "Could not read: package-lock.json" in full_report(out)
 
 
 def test_a_dependency_finding_names_the_library_not_the_lockfile_as_signer(tmp_path):
@@ -589,8 +589,8 @@ def test_a_dependency_finding_names_the_library_not_the_lockfile_as_signer(tmp_p
     assert gain.startswith("The cryptography library declared at requirements.txt:1 provides Ed25519 signing.")
     assert "signed at requirements.txt" not in gain and "requirements.txt:1 accepts" not in gain
     assert "10 years" in gain  # still says why it is urgent
-    report = (out / "report.md").read_text()
-    risks = report.split("## Principal risks")[1].split("\n## ")[0]
+    report = full_report(out)
+    risks = section(report, "Appendix: where each finding was seen")  # what an attacker gains, by finding
     assert "The cryptography library declared at requirements.txt:1 provides Ed25519 signing" in risks
     # The code that does sign is still described where it signs.
     own = next(a for a in assets(out) if not a["package"] and a["algorithm"] == "Ed25519")
@@ -628,7 +628,7 @@ def test_the_summary_counts_dependency_findings_apart_from_the_at_risk_now_colum
     dep_hndl = [a for a in found if a["hndl_exposed"] and a["package"]]
     dep_evidence = [a for a in found if a["evidence_exposed"] and a["package"]]
     assert len(own_hndl) == len(own_evidence) == 1 and dep_hndl and dep_evidence  # every kind is present
-    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    summary = full_report(out).split("## Executive summary\n\n")[1].split("\n\n")[0]
     assert "In the systems' own code, 1 of those protects data" in summary and "1 finding signs records" in summary
     assert (f"{len(dep_hndl) + len(dep_evidence)} more findings from dependencies (libraries, runtimes and images) "
             f"are at risk where the code uses them ({len(dep_hndl)} for long-lived confidential data and "
@@ -783,6 +783,6 @@ def test_the_report_and_dashboard_name_the_library_advice_version(tmp_path):
 
     out = dep_run(tmp_path, {"build.gradle": KAFKA_GRADLE})
     version = load_libraries().version
-    header = next(line for line in (out / "report.md").read_text(encoding="utf-8").splitlines() if line.startswith("Generated "))
+    header = next(line for line in full_report(out).splitlines() if line.startswith("Generated "))
     assert f" · library advice {version} · " in header and version.startswith("lib-")
     assert f"library advice {version}." in dashboard.render(out)

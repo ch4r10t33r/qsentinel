@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from helpers import REPO, TODAY, system, write_manifest
+from helpers import REPO, TODAY, full_report, system, write_manifest
 from qsentinel import bundle, cli, intel, net, pipeline
 from qsentinel.collectors import cloud_inventory, siem
 from qsentinel.intel import refresh
@@ -236,14 +236,16 @@ def test_a_report_names_each_fetch_failure_once_and_run_json_keeps_it_whole(tmp_
     pipeline.collect(write_manifest(tmp_path, [system()], (REPO,)), out)
     pipeline.assess(out, today=TODAY, guidance=refresh.refresh(refresh.Settings(), cache=tmp_path / "c"))
 
-    report = (out / "report.md").read_text(encoding="utf-8")
+    report = full_report(out)
     assert "CERTIFICATE_VERIFY_FAILED" not in report and "\\_ssl" not in report, "no raw exception in the report"
     assert ("Guidance was NOT refreshed (the release source could not be reached: TLS certificate could not be "
             "verified; the full error is in run.json).") in report
     assert (f"Feeds not read: TLS certificate could not be verified (7 sources: {', '.join(FEEDS)}); "
             "HTTP error 404 (1 source: Gone); the full errors are in run.json.") in report, \
         "one entry per cause, however many sources failed the same way"
-    assert report.count("TLS certificate could not be verified") == 2, "once for the release, once for the feeds"
+    details = (out / "report-details.md").read_text(encoding="utf-8")
+    assert details.count("TLS certificate could not be verified") == 2, "once for the release, once for the feeds"
+    assert "Guidance was NOT refreshed" in (out / "report.md").read_text(), "a failed refresh is in the report too"
 
     guidance = json.loads((out / "run.json").read_text(encoding="utf-8"))["guidance"]
     assert CERT_ERROR in guidance["reason"] and "api.github.com" in guidance["reason"]
@@ -276,7 +278,7 @@ def test_server_text_on_stderr_cannot_drive_the_terminal(tmp_path, monkeypatch, 
     err = capsys.readouterr().err
     assert "\x1b" not in err and "\r" not in err and "\x07" not in err
     assert "bad [2J cleared" in err
-    report = (out / "report.md").read_text(encoding="utf-8")
+    report = full_report(out)
     assert "\x1b" not in report and "\x07" not in report, "nor into the report, which is printed and viewed"
 
 

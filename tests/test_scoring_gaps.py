@@ -6,7 +6,7 @@ import json
 import pytest
 import yaml
 
-from helpers import TODAY, run, system
+from helpers import TODAY, full_report, run, system
 from qsentinel import pipeline, review
 from qsentinel.engine.areas import area_statuses
 from qsentinel.engine.scoring import PREVALENCE_MAX, readiness_score, score
@@ -71,7 +71,7 @@ def test_a_profile_can_set_stricter_thresholds_and_the_default_keeps_the_rubric(
     assert discovery(default)["level"] == 2 and discovery(strict)["level"] == 0  # half the systems scanned
     assert "Reach 60%" in discovery(strict)["next"]
     assert "Profile `strict` sets its own thresholds or level wording for: discovery." in \
-        (strict / "report.md").read_text()
+        full_report(strict)
 
 
 @pytest.mark.parametrize("override", [
@@ -109,7 +109,7 @@ def test_report_cannot_be_issued_while_any_activity_is_unrated(tmp_path):
         review.signoff(out, "Asha Rao")
     pipeline.assess(out, today=TODAY)
     review.signoff(out, "Asha Rao")
-    assert (out / "report.md").read_text().startswith("> **ISSUED**")
+    assert full_report(out).startswith("> **ISSUED**")
 
 
 def asset(system_name, risk=0.0, count=1, confidence=Confidence.HIGH, **extra):

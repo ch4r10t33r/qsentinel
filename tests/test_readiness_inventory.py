@@ -16,7 +16,7 @@ import yaml
 from test_reviewers import engagement  # noqa: F401 - a fixture ready uses
 from test_signoff_integrity import ready, refused  # noqa: F401 - ready is a fixture
 
-from helpers import TODAY, run, system
+from helpers import TODAY, full_report, run, system
 from qsentinel import history, pipeline
 from qsentinel.cli import main
 from qsentinel.engine import scoring
@@ -164,8 +164,8 @@ def test_the_example_engagement_reads_2_with_its_inventory_counted_apart(tmp_pat
     assert recorded["readiness_score"] == 2
     assert recorded["scoring_version"] == SCORING_VERSION == 3
     assert recorded["inventory_no_quantum_risk"] == {"post_quantum": 1, "reduced_margin": 1}
-    report = (out / "report.md").read_text()
-    assert "**Readiness score: 2/100** (100 minus half the risk of the worst" in report
+    report = full_report(out)
+    assert "**Readiness score: 2/100**" in report and "100 minus half the risk of the worst" in report
     assert "2 finding(s) carrying no quantum risk under this profile (1 post-quantum, 1 reduced-margin)" in report
     tile = dashboard.render(out).split("Inventory, no quantum risk</span><b>")[1]
     assert tile.startswith("2</b>")
@@ -199,7 +199,7 @@ def test_a_readiness_of_100_with_coverage_gaps_says_it_is_not_proof(tmp_path):
                                                    {"collector": "source_code", "target": str(tmp_path / "gone")}])],
                         scope_paths=(repo, tmp_path / "gone"))
     assert [a["exposure"] for a in found.values()] == ["resistant"]
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     line = next(x for x in report.splitlines() if "Readiness score:" in x)
     assert "100/100" in line and "1 target(s) could not be scanned" in line and "not that nothing does" in line
     tile = dashboard.render(out).split("<span class=\"muted\">Readiness</span>")[1].split("</div>")[0]
@@ -247,7 +247,7 @@ def test_history_flags_readiness_scored_under_another_version_as_not_comparable(
     pipeline.assess(out, today=TODAY)  # differs from the old snapshot only in how readiness was scored
     assert len(history.runs(out)) == 2
 
-    report = (out / "report.md").read_text().split("## Changes since")[1].split("\n## ")[0]
+    report = full_report(out).split("## Changes since")[1].split("\n## ")[0]
     assert "Readiness scores are not comparable" in report and "scoring version 1" in report
     assert "no longer raise readiness" in report
     assert "not comparable" in history.readiness_note(out)

@@ -228,7 +228,8 @@ The example scans a small sample repository and its dependencies, and makes one 
 
 | File | Contents |
 |---|---|
-| `report.md` | The readiness report |
+| `report.md` | The readiness report: summary, what to fix first, the findings, libraries, milestones and coverage |
+| `report-details.md` | The supporting detail: every place each finding was seen and what an attacker gains, remediation recipes, each system's libraries, test code, full coverage and the scoring method. `report.md` records its SHA-256 |
 | `inventory.json` | Every finding, with score, priority, recommendation and every place it was seen |
 | `cbom.json` | The inventory as a CycloneDX 1.6 CBOM. Each occurrence is a file and line, a network endpoint as host and port with its protocol (`tls://api.example.com:443`, never a line), or a name such as a cloud key, as each collector records it |
 | `dependencies.json` | Cryptographic dependencies with their post-quantum status, and every supply-chain alert |
@@ -317,23 +318,26 @@ report through review to the exports.
    ```
 
 3. Open `runs/acme/report.md`. It starts with `> **DRAFT** Not signed off.` The key sections:
-   - **Defects** are wrong today whatever happens with quantum computers, such as MD5, SHA-1, short RSA
-     keys or TLS 1.0. Fix them on the normal security timetable.
-   - **Quantum exposure** is correct use of an algorithm a quantum computer breaks, such as RSA, ECDSA
-     or ECDH. *HNDL* marks data recorded today that must stay secret past the migration.
+   - **What to fix first** lists changes, not findings: each row is one fix (for example "Move key
+     exchange to hybrid ML-KEM (Python)") with the findings it closes and the systems they are in.
+     *HNDL* marks data recorded today that must stay secret past the migration.
+   - **Findings in the systems' own code** has one row per finding. *Weak today* findings (MD5, SHA-1,
+     short RSA keys, TLS 1.0) are wrong whatever happens with quantum computers; fix them on the normal
+     security timetable. *Quantum* findings are correct use of an algorithm a quantum computer breaks.
+   - **Cryptographic libraries** lists each library once, with the systems that ship it, whether any
+     version adds post-quantum algorithms, and the action. A library finding stays at medium or below
+     unless your own code uses the same algorithm.
    - **TLS set up in code: confirm at run time** lists where the code sets up TLS, as server or client.
      These items are not scored, because the TLS library and the deployed certificate decide what is
      negotiated. Confirm a server with a [`tls_endpoint` scan](#check-tls-and-ssh-endpoints), then record
      the result with `decide ... approve`.
-   - **Cryptographic dependencies** lists what each library brings, whether any version adds
-     post-quantum algorithms, and the action. A library finding stays at medium or below unless your
-     own code uses the same algorithm.
-   - **Tests, examples and scripts** holds findings in non-production paths and development
-     dependencies. They are ranked low and kept out of the readiness score.
-   - **Coverage and blind spots** shows what was and was not examined. It also lists matches that are
-     not findings, each with its reason: comment-only mentions, code marked with
-     [`describes-crypto`](#code-that-describes-cryptography), and MD5 or SHA-1 called with
-     `usedforsecurity=False`.
+   - **Coverage** says which areas were and were not examined.
+
+   `report-details.md` holds the rest: every place each finding was seen (under its reference, F1, F2,
+   ...), the remediation recipes, each system's libraries, findings in tests, examples and scripts (ranked
+   low and kept out of the readiness score), every target scanned, matches that are not findings (comment-only
+   mentions, code marked with [`describes-crypto`](#code-that-describes-cryptography), MD5 or SHA-1 called
+   with `usedforsecurity=False`), and the scoring method.
 
    [Reading the report](#reading-the-report) and [How findings are rated](#how-findings-are-rated) cover
    every section.
@@ -382,7 +386,8 @@ report through review to the exports.
    observations, the verified decision log and the intel pack the assessment used, at the time and date it
    was made, with the model's answers reused from `agent_cache/` (nothing is asked again), and compares.
    Replacing `report.md` and the digest `run.json` keeps of it is therefore not enough; changing an input
-   changes the report too. It is also refused, where reviewers are enrolled, if `run.json` names another root
+   changes the report too. `report.md` records the SHA-256 of `report-details.md`, and `signoff` is refused if
+   the details file is missing or differs from it. It is also refused, where reviewers are enrolled, if `run.json` names another root
    of trust than the decision log. The report then starts with `> **ISSUED** Signed off by A. Reviewer`.
 
    A signed sign-off also appends a `Sign-off signature` section: the signed line from `decisions.jsonl`, the
@@ -1148,7 +1153,7 @@ and the collectors (the image has it).
 |---|---|
 | `review <dir> [--intel <pack>]` | Lists proposed targets and findings waiting for a person, unrated rubric activities and unexamined coverage areas; with `--intel`, also the intel pack's open knowledge-base proposals, each marked as applied on acceptance or to apply by hand |
 | `decide <dir> <id> approve\|reject --by <name> [--reason <why>]` | Records a ruling on a proposed target or a finding. A finding rejected as a false positive is rejected for the files it is seen in now: if it later appears in another file, the rejection lapses and the finding waits for a new ruling, so a new real use is never dismissed unseen; `diff` shows it as re-opened. The reason is optional for approve and reject. A rejection recorded before this, a `decisions.jsonl` line with no `files` field, still covers every place, and its note says so; reject again to scope it. Removing `files` from a line by hand has the same effect, so `decisions.jsonl` needs the same protection as before |
-| `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, principal risks, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling; the note names the file and its target. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted. Files are recorded under the target as the manifest names it, so moving or renaming a target lapses every acceptance and rejection on it, and a collector that scans a different temporary checkout path on each run lapses them on every run: give any target with rulings a stable name (a fixed checkout path) |
+| `decide <dir> <id> accept --by <name> --reason <why>` | Accepts a real finding's risk, for the files it is seen in now. The reason is required, and only a person can record it. It is listed under "Accepted risks" (who, when, why, every location) and in the CBOM, and left out of the readiness score, the findings table, what to fix first, the backlog and the dashboard's open counts. If the finding later appears in another file, the acceptance lapses and the finding waits for a new ruling; the note names the file and its target. `diff` shows it as accepted, or re-opened when it lapses. TLS set up in code cannot be accepted. Files are recorded under the target as the manifest names it, so moving or renaming a target lapses every acceptance and rejection on it, and a collector that scans a different temporary checkout path on each run lapses them on every run: give any target with rulings a stable name (a fixed checkout path) |
 | `rate <dir> <activity> <0-4> --by <name> --reason <evidence>` | Records a reviewer's level for a rubric activity the scan cannot measure |
 | `cover <dir> <area> --by <name> --reason <how>` | Records a manual review of a coverage area no collector reaches |
 | `signoff <dir> --by <name>` | Issues the report; refused while anything awaits review or a reviewer-rated rubric activity is unrated, or if `report.md` is not what the inputs re-render to |
@@ -1518,12 +1523,18 @@ what markers cover.
 
 ## Reading the report
 
-In order: a containment section if any algorithm in use has a recorded public break; executive
-summary and readiness score; status against the NCSC milestones (2028, 2031, 2035); principal risks,
-each saying what an attacker gains; defects; quantum exposure in the system's own code; cryptographic
-dependencies; supply-chain alerts; supplier-owned exposure; tests, examples and scripts; remediation
-routes; migration order; findings awaiting review; coverage and blind spots; assumptions and scoring method; new
-guidance; and an appendix listing every location of every finding.
+The report comes in two files. `report.md` is what a reader acts on, and what `signoff` issues. In order:
+a containment section if any algorithm in use has a recorded public break; executive summary, readiness score
+and finding counts; changes since the previous assessment, if any; what to fix first, one row per change;
+findings in the systems' own code; cryptographic libraries, each listed once; supply-chain alerts;
+supplier-owned exposure; TLS set up in code; status against the NCSC milestones (2028, 2031, 2035); findings
+awaiting review and accepted risks, if any; and coverage. Sections with nothing in them are left out. It ends
+with the SHA-256 of `report-details.md`.
+
+`report-details.md` holds the supporting detail: how current the knowledge base was, remediation recipes and
+routes, migration order, every system's library declarations, tests, examples and scripts, coverage and
+blind spots in full, assumptions and scoring method, new guidance, and an appendix listing every location
+of every finding with what an attacker gains through it.
 
 The readiness score is 100 minus half the risk of the worst risk-bearing use of cryptography (a system,
 algorithm and usage), a quarter of the next worst, an eighth of the one after and so on, multiplied by
@@ -1532,8 +1543,8 @@ fixing, dismissing or lowering any finding never lowers it. Inventory with no qu
 accepted risks are left out, and traffic counts by volume, not by share. See [docs/CALIBRATION.md](docs/CALIBRATION.md)
 (scoring version 3) for why it is not an average, and how it scores typical estates.
 
-- **References.** Each finding has a reference (F1, F2, ...) used in the tables and principal risks.
-  The appendix lists, for each, every file and line (or host or key) it was seen at, in line order,
+- **References.** Each finding has a reference (F1, F2, ...) used in the findings table, and each change a
+  reference (A1, A2, ...) in what to fix first. The details' appendix lists, for each, every file and line (or host or key) it was seen at, in line order,
   with the rule and text that matched, and the id `qsentinel decide` takes.
 - **Coverage.** Fourteen areas where cryptography usually lives (TLS, PKI, SSH, application code,
   dependencies, key management, long-lived data, VPN, code signing, identity, DNSSEC, messaging,

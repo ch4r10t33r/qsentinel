@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter, defaultdict
@@ -142,12 +143,31 @@ def _header(run: dict, profile: Profile, waiting: int) -> list[str]:
         f"# Post-Quantum Readiness Assessment: {run['client_id']}",
         f"Generated {run['generated']} by qsentinel {run['tool_version']} · knowledge base "
         f"{run['kb_version']}{_libraries(run)} · profile `{profile.name}` · authorised by {run['authorized_by']}",
-        f"_{freshness}_",
-        *details,
+        # How current the guidance is belongs in the details, unless it was not refreshed or raised a warning.
+        *([f"_{freshness}_", *(d for d in details if d.startswith("**"))]
+          if _guidance_problem(run) else []),
         *([f"_Reviewer decisions are signed under root of trust `{root['fingerprint']}` (engagement "
            f"{root['engagement']}): check it against the fingerprint agreed with the assessor._"]
           if (root := run.get("reviewers_root")) else []),
     ]
+
+
+def _guidance_problem(run: dict) -> bool:
+    """Whether the main report must say how current the guidance is: it was not refreshed, or it warned."""
+    info = run.get("guidance")
+    return bool(info and (info.get("status") not in ("refreshed", "up_to_date") or info.get("warnings")))
+
+
+def _guidance_details(run: dict) -> list[str]:
+    """The details file's account of which knowledge base the assessment used and how current it was."""
+    if run.get("guidance"):
+        lines = refresh.describe(run["guidance"], run, date.fromisoformat(run["assessed_on"]))
+    elif run.get("intel_synced"):
+        lines = [f"Guidance checked {run['intel_synced'][:10]} from the intel pack."]
+    else:
+        lines = [f"Guidance was not refreshed for this run: the assessment rests on knowledge base "
+                 f"{run['kb_version']}, last checked {run.get('kb_as_of') or 'on an unknown date'}."]
+    return ["## Knowledge base and guidance", *lines]
 
 
 def _confirmed_break(scored: list[CryptoAsset], risks: list[CryptoAsset], kb: KnowledgeBase) -> list[str]:
@@ -209,7 +229,8 @@ def _where(scored: list[CryptoAsset], test_code: list[CryptoAsset], risks: list[
         parts.append(f"### {refs[a.id]}: {a.priority.value}, {a.system}, {_name(a)} ({a.usage.value})\n\n"
                      f"Finding id `{a.id}`. Seen in {len(a.occurrences)} place(s), {a.observation_count:,} time(s)."
                      + ("" if not a.non_production else " Non-production code.")
-                     + (" Risk accepted." if accepted(a) else ""))
+                     + (" Risk accepted." if accepted(a) else "")
+                     + (f"\n\n{a.attacker_gain}" if a.attacker_gain and not a.non_production else ""))
         parts.append(_table(["Location", "Matched", "Times"], rows) if rows else
                      "Locations: " + ", ".join(a.locations))
     return parts
@@ -329,7 +350,7 @@ def _non_production(found: list[CryptoAsset], refs: dict[str, str]) -> list[str]
     return [
         "## Tests, examples and scripts",
         "Found in code that does not ship. Listed so the pattern is not copied into production; ranked low and left "
-        "out of the readiness score and principal risks.",
+        "out of the readiness score and what to fix first.",
         _table(["Ref", "System", "Algorithm", "Usage", "Kind", "Observed", "Seen at"],
                [[refs[a.id], a.system, _name(a), a.usage.value, a.kind.value, f"{a.observation_count:,}x", _seen(a)]
                 for a in _ranked(found)]),
@@ -489,7 +510,7 @@ def _accepted(risks: list[CryptoAsset], refs: dict[str, str]) -> list[str]:
     return [
         "## Accepted risks",
         "Real findings a named person accepted, with when and why, and every place each was seen. They keep their "
-        "score here but are left out of the readiness score, principal risks, the findings tables, the executive "
+        "score here but are left out of the readiness score, what to fix first, the findings table, the executive "
         "summary's figures and the backlog. The algorithm is still in use, so they still count in the exposure "
         "overview, in the confirmed-break list if it has a public break, and in the rubric's public-key migration "
         "and priority-system protection measures. An acceptance covers only the files listed, in the target "
@@ -729,13 +750,178 @@ def _guidance(intel: list[IntelItem]) -> list[str]:
     ]
 
 
+DETAILS = "report-details.md"
+_DETAILS_LINE = re.compile(r"^Details: `report-details\.md`, SHA-256 `([0-9a-f]{64})`", re.MULTILINE)
+
+
+def details_digest(report: str) -> str | None:
+    """The SHA-256 of the details file a report names, so a check can tell the details were not changed."""
+    m = _DETAILS_LINE.search(report)
+    return m.group(1) if m else None
+
+
+def _counts(scored: list[CryptoAsset], test_code: list[CryptoAsset], exposure: Counter) -> list[str]:
+    by = Counter(a.priority for a in scored)
+    line = " · ".join(f"**{by[p]} {p.value}**" if p in (Priority.CRITICAL, Priority.HIGH) else f"{by[p]} {p.value}"
+                      for p in _SEVERITY)
+    held = ", ".join(f"{n} {k.replace('_', '-')}" for k, n in exposure.most_common())
+    return [f"Findings in shipped code: {line}."
+            + (f" Cryptographic assets by quantum exposure: {held}." if held else "")
+            + (f" A further {len(test_code)} in tests, examples and scripts do not count (see the details)."
+               if test_code else "")]
+
+
+def _action_of(a: CryptoAsset, rrefs: dict[str, str]) -> tuple[str, str]:
+    """The fix a finding needs, as a key and the words for it: findings that one change fixes share a key."""
+    if a.id in rrefs and a.remedy is not None:
+        return rrefs[a.id], recipes.heading(a.remedy)
+    text = a.recommendation or f"{a.fix_route.value.replace('_', ' ')} ({a.fix_owner})"
+    return text, text
+
+
+def _actions(scored: list[CryptoAsset], rrefs: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """Fixes, not findings: each row is one change and the findings it closes, most urgent first."""
+    groups: dict[str, list[CryptoAsset]] = defaultdict(list)
+    words: dict[str, str] = {}
+    for a in scored:
+        key, text = _action_of(a, rrefs)
+        groups[key].append(a)
+        words[key] = text
+    order = sorted(groups, key=lambda k: (_SEVERITY.index(_ranked(groups[k])[0].priority), -len(groups[k])))
+    numbers = {k: f"A{n}" for n, k in enumerate(order, 1)}
+    by_finding = {a.id: numbers[k] for k, found in groups.items() for a in found}
+    rows = []
+    for k in order:
+        found = _ranked(groups[k])
+        systems = sorted({a.system for a in found})
+        rows.append([numbers[k], found[0].priority.value, _md(words[k]),
+                     f"{len(found)} in {len(systems)} system(s): {', '.join(systems[:3])}"
+                     + (f" and {len(systems) - 3} more" if len(systems) > 3 else ""),
+                     ", ".join(sorted({a.fix_route.value.replace('_', ' ') for a in found})),
+                     ", ".join(sorted({_at_risk_now(a) for a in found} - {""})),
+                     f"recipe {k}" if k in rrefs.values() else ""])
+    section = ["## What to fix first",
+               "Each row is one change and the findings it closes, most urgent first. *At risk now*: HNDL means data "
+               "sent today could be recorded and read once the algorithm is broken; evidence means signed records "
+               "must stay verifiable beyond the migration. Either cannot wait for it. Recipes, with the steps for "
+               "each stack, are in the details.",
+               _table(["Fix", "Priority", "Change", "Findings", "Route", "At risk now", "How"], rows)
+               if rows else "Nothing to fix: no risk-bearing finding in shipped code."]
+    return section, by_finding
+
+
+def _findings(scored: list[CryptoAsset], refs: dict[str, str], fixes: dict[str, str]) -> list[str]:
+    own = [a for a in _ranked(scored) if a.kind is FindingKind.DEFECT or in_own_exposure(a)]
+    if not own:
+        return []
+    return [
+        "## Findings in the systems' own code",
+        "*Weak today* findings are wrong whether or not a quantum computer is built; fix them on the normal "
+        "security timetable. Every place each one was seen, and what an attacker gains, is in the details under "
+        "its reference.",
+        _table(["Ref", "Priority", "Type", "System", "Algorithm", "Use", "At risk now", "Seen at", "Fix"],
+               [[refs[a.id], a.priority.value, "weak today" if a.kind is FindingKind.DEFECT else "quantum",
+                 a.system, _name(a), a.usage.value.replace("_", " "), _at_risk_now(a),
+                 a.locations[0] + (f" (+{len(a.locations) - 1})" if len(a.locations) > 1 else ""),
+                 fixes.get(a.id, "")] for a in own]),
+    ]
+
+
+def _library_rows(deps: list[DependencyStatus]) -> list[str]:
+    """Each library once, with the systems that ship it: one upgrade fixes it everywhere."""
+    shipped = [d for d in deps if not d.non_production]
+    if not shipped:
+        return []
+    order = ["no_support", "upgrade", "unknown", "supported", "post_quantum"]
+    groups: dict[tuple, list[DependencyStatus]] = defaultdict(list)
+    for d in shipped:
+        groups[(d.package.ecosystem, d.package.name, d.package.version, d.status, d.action)].append(d)
+    rows = []
+    for (eco, name, version, status, action), found in sorted(
+            groups.items(), key=lambda g: (order.index(g[0][3]), -len(g[1]), g[0][1])):
+        systems = sorted({d.system for d in found})
+        brings = sorted({b for d in found for b in d.brings})
+        rows.append([f"{name} ({eco})", version or "unpinned", ", ".join(brings) or "-", _STATUS[status],
+                     "yes" if any(d.used_in_code for d in found) else "",
+                     f"{len(systems)}: {', '.join(systems[:3])}" + (" and more" if len(systems) > 3 else ""),
+                     action])
+    dev = len({(d.package.name, d.package.version) for d in deps if d.non_production})
+    return [
+        "## Cryptographic libraries",
+        "Each library once, with the systems that ship it. *Used in code*: the systems' own code was seen using an "
+        "algorithm it provides; otherwise its findings rank no higher than medium. Every declaration, per system, "
+        "is in the details." + (f" {dev} more are used only in development or tests." if dev else ""),
+        _table(["Library", "Version", "Brings", "Post-quantum support", "Used in code", "Systems", "Action"], rows),
+    ]
+
+
+def _changed(changes: dict | None) -> bool:
+    """Whether the change section has anything to say: a change, or a note on comparing the scores."""
+    if not changes:
+        return False
+    return bool(changes.get("readiness_note")) or any(
+        changes.get(k) for k in ("new", "resolved", "changed", "unexamined", "marked", "accepted", "reopened"))
+
+
+def _review_short(waiting: list[CryptoAsset], cleared: list[CryptoAsset]) -> list[str]:
+    """The review sections that have something in them: "None." is left to the details' coverage of the run."""
+    parts = _review(waiting, cleared)
+    split = parts.index("## Dismissed by a reviewer")
+    return (parts[:split] if waiting else []) + (parts[split:] if cleared else [])
+
+
+def _milestones_short(profile: Profile, rubric: Rubric, rows: list[dict]) -> list[str]:
+    unrated = [r for r in rows if r["scored_by"] == "reviewer" and r["level"] is None]
+    shown = [r for r in rows if r not in unrated]
+    return [
+        "## Readiness against the NCSC milestones",
+        _table(["Year", "Target", "Status"],
+               [[m["year"], m["target"], milestone_status(rows, m["year"])] for m in profile.milestones]),
+        _table(["Activity", "Level", "Evidence", "To reach the next level"],
+               [[r["name"], "not scored" if r["level"] is None else f"{r['level']}/{MAX_LEVEL}", r["evidence"],
+                 r["next"]] for r in shown]),
+        *([f"Still to be rated by a reviewer: {', '.join(r['name'] for r in unrated)}. Rate each with "
+           "`qsentinel rate <dir> <activity> <0-4> --by <name> --reason <evidence>`."] if unrated else []),
+        f"Scored 0-{MAX_LEVEL} against rubric {rubric.version}, based on [{rubric.source}]({rubric.url})."
+        + (f" Profile `{profile.name}` sets its own thresholds or level wording for: {', '.join(sorted(profile.rubric))}."
+           if profile.rubric else ""),
+    ]
+
+
+def _coverage_short(areas: list[AreaStatus], coverage: list[Coverage], proposals: list[dict],
+                    unexamined: tuple[dict[str, int], dict[str, int]], transcripts: str | None) -> list[str]:
+    servers, unknown = unexamined
+    done = [a.name for a in areas if a.settled]
+    missing = [a.name for a in areas if not a.settled]
+    failed = [c for c in coverage if not c.ok]
+    return [
+        "## Coverage",
+        "A finding missing from this report is not evidence that it is absent: only what was examined is covered. "
+        + f"Examined or not applicable: {len(done)} of {len(areas)} areas ({', '.join(done) or 'none'}). "
+        + (f"NOT EXAMINED: {', '.join(missing)}. " if missing else "")
+        + f"{len(coverage) - len(failed)} of {len(coverage)} target(s) scanned."
+        + (" Record a manual review with `qsentinel cover <dir> <area> --by <name> --reason <how>`." if missing else ""),
+        *([TRANSCRIPTS[transcripts]] if transcripts in TRANSCRIPTS else []),
+        *(["NOT SCANNED: " + "; ".join(f"{c.system} / {c.collector} / {c.target}: {c.error}" for c in failed)]
+          if failed else []),
+        *(["NOT EXAMINED: TLS servers found in code that no scan is confirmed to have reached: "
+           + ", ".join(f"{s} ({n} place(s))" for s, n in sorted(servers.items())) + "."] if servers else []),
+        *(["NOT EXAMINED: TLS contexts whose role the code does not show: "
+           + ", ".join(f"{s} ({n} place(s))" for s, n in sorted(unknown.items())) + "."] if unknown else []),
+        *([f"{len(proposals)} target(s) proposed by the planning agent await approval and were not scanned."]
+          if proposals else []),
+    ]
+
+
 def render(
     *, run: dict, summary: str, ai_drafted: bool, readiness: int | None, assets: list[CryptoAsset],
     coverage: list[Coverage], profile: Profile, intel: list[IntelItem], proposals: list[dict],
     rubric: Rubric, rubric_rows: list[dict], areas: list[AreaStatus], kb: KnowledgeBase,
     dependencies: list[DependencyStatus] | None = None, alerted: list | None = None,
     changes: dict | None = None, migration: dict | None = None,
-) -> str:
+) -> tuple[str, str]:
+    """The report and its details file: the report is what a reader acts on and what is signed off; it records
+    the details file's SHA-256, so the details are covered too."""
     waiting = [a for a in assets if a.awaiting_review]
     cleared = [a for a in assets if dismissed(a)]
     # Accepted risks are listed in their own section, whatever their score, and in no other findings table
@@ -748,37 +934,47 @@ def render(
                        if not dismissed(a) and not a.non_production and a.kind is not FindingKind.RUNTIME)
     refs = _refs(scored, test_code, risks)
     rrefs = _recipe_refs(scored, assets)
+    fix_first, fixes = _actions(scored, rrefs)
+    unexamined = _unexamined(assets)
+    details = [
+        f"# Details: Post-Quantum Readiness Assessment: {run['client_id']}",
+        f"The supporting detail for `report.md` of {run['generated']}, which records this file's SHA-256: every "
+        "place each finding was seen, the remediation recipes, each system's libraries, full coverage and the "
+        "scoring method.",
+        *_guidance_details(run),
+        *_recipes(scored, assets, refs, rrefs),
+        *_routes(scored),
+        *_migration(migration),
+        *_dependencies(dependencies or [], refs, unattributed(assets)),
+        *_non_production(test_code, refs),
+        *_coverage(areas, coverage, proposals, unexamined, run.get("agent_transcripts")),
+        *_method(profile),
+        *_guidance(intel),
+        *_where(scored, test_code, risks, refs),
+    ]
+    details_text = "\n\n".join(details) + "\n"
     parts = [
         *_header(run, profile, len(waiting)),
         *_confirmed_break(scored, risks, kb),
         "## Executive summary",
         summary + ("\n\n_AI-drafted from the figures in this report; review before issuing._" if ai_drafted else ""),
-        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**"
-        + ("" if readiness is None else f" ({READINESS_FORMULA})")
-        + ", valid only for the coverage listed below."
+        f"**Readiness score: {'n/a' if readiness is None else f'{readiness}/100'}**, valid only for what was "
+        "examined (see Coverage). 100 means no quantum risk was found; the method is in the details."
         + (f" It excludes {excluded} accepted risk(s), listed under Accepted risks." if excluded else "")
         + _inventory_note(run.get("inventory_no_quantum_risk") or {})
         + _full_marks_caveat(readiness, sum(not c.ok for c in coverage), sum(not a.settled for a in areas)),
-        *_milestones(profile, rubric, rubric_rows),
-        *_principal_risks(scored, refs),
-        *_changes(changes),
-        "## Exposure overview",
-        _table(["Quantum exposure", "Assets"], [[k, v] for k, v in exposure.most_common()]),
-        *_defects(scored, refs, rrefs),
-        *_exposure(scored, kb, refs, rrefs),
-        *_runtime(assets, coverage, rrefs),
-        *_dependencies(dependencies or [], refs, unattributed(assets)),
+        *_counts(scored, test_code, exposure),
+        *(_changes(changes) if _changed(changes) else []),
+        *fix_first,
+        *_findings(scored, refs, fixes),
+        *_library_rows(dependencies or []),
         *_supply_chain(alerted or [], dependencies or []),
         *_suppliers(scored, refs),
-        *_non_production(test_code, refs),
-        *_routes(scored),
-        *_recipes(scored, assets, refs, rrefs),
-        *_migration(migration),
-        *_review(waiting, cleared),
-        *_accepted(risks, refs),
-        *_coverage(areas, coverage, proposals, _unexamined(assets), run.get("agent_transcripts")),
-        *_method(profile),
-        *_guidance(intel),
-        *_where(scored, test_code, risks, refs),
+        *_runtime(assets, coverage, rrefs),
+        *_milestones_short(profile, rubric, rubric_rows),
+        *_review_short(waiting, cleared),
+        *(_accepted(risks, refs) if risks else []),
+        *_coverage_short(areas, coverage, proposals, unexamined, run.get("agent_transcripts")),
+        f"Details: `{DETAILS}`, SHA-256 `{hashlib.sha256(details_text.encode()).hexdigest()}`.",
     ]
-    return "\n\n".join(parts) + "\n"
+    return "\n\n".join(parts) + "\n", details_text
