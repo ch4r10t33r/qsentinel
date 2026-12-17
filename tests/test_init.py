@@ -58,6 +58,23 @@ def test_a_root_with_nothing_of_its_own_is_not_a_system(tmp_path):
     assert [s["name"] for s in found] == ["a", "b"]
 
 
+def test_go_modules_are_named_without_their_major_version(tmp_path):
+    """A Go module at major version 2 or later ends its path in /v2: naming every system "v2" says nothing."""
+    found = init.detect_systems(tree(tmp_path, {
+        "go.mod": "module github.com/openbao/openbao/v2\n", "main.go": "package main\n",
+        "sdk/go.mod": "module github.com/openbao/openbao/sdk/v2\n", "api/go.mod": "module github.com/openbao/openbao/api\n"}))
+    assert [s["name"] for s in found] == ["openbao", "api", "sdk"]
+
+
+def test_test_helpers_benchmarks_and_seeders_are_not_systems(tmp_path):
+    """Each becomes a row in the report that the reader has to dismiss, and its findings rank beside production."""
+    found = init.detect_systems(tree(tmp_path, {
+        "src/Api/Api.csproj": "<Project/>", "util/Seeder/Seeder.csproj": "<Project/>",
+        "perf/MicroBenchmarks/MicroBenchmarks.csproj": "<Project/>",
+        "libs/core-test-utils/package.json": '{"name": "@x/core-test-utils"}', "libs/storybook/package.json": "{}"}))
+    assert [s["name"] for s in found] == ["Api"]
+
+
 def test_two_projects_with_one_name_are_told_apart(tmp_path):
     found = init.detect_systems(tree(tmp_path, {"package.json": '{"name": "x"}', "py/pyproject.toml":
                                                 '[project]\nname = "x"\n'}))

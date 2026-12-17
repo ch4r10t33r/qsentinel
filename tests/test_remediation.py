@@ -9,7 +9,7 @@ import yaml
 from test_cbom_locations import SSL, zeek_run
 from test_tls_scan import chain_files, tls_server  # noqa: F401  (chain_files is a fixture)
 
-from helpers import REPO, run, system
+from helpers import REPO, full_report, run, system
 from qsentinel.engine.inventory import build_inventory, classify
 from qsentinel.knowledge import kb_text, load_kb, protocol_family
 from qsentinel.models import (
@@ -129,14 +129,14 @@ def assessed(tmp_path_factory):
 
 
 def test_the_report_links_each_finding_to_its_recipe_and_spells_the_recipe_out(assessed):
-    report = (assessed / "report.md").read_text(encoding="utf-8")
+    report = full_report(assessed)
     assets = [CryptoAsset(**a) for a in json.loads((assessed / "inventory.json").read_text(encoding="utf-8"))]
     titles = {recipes.heading(a.remedy) for a in assets if a.risk_score > 0 and not a.non_production and a.remedy}
     assert titles, "the sample repository should produce findings with recipes"
     section = report.split("## Remediation recipes")[1]
     for title in titles:
         assert f". {title}" in section
-    assert "(how: recipe R1)" in report.split("## Remediation recipes")[0]
+    assert "| recipe R1 |" in (assessed / "report.md").read_text()  # the fix table points to the recipe
     assert "### R1. Move signatures to ML-DSA, verifiers first (Python)" in section
     assert "Python: needs" in section and "Node.js: needs" in section and "Applies to: F" in section
 

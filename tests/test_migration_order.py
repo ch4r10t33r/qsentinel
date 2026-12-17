@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from helpers import TODAY, run, system, write_manifest
+from helpers import TODAY, full_report, run, system, write_manifest
 from qsentinel import pipeline
 from qsentinel.engine.migration import BLOCKED, UNKNOWN, UPGRADE, plan
 from qsentinel.manifest import Manifest
@@ -151,7 +151,7 @@ def test_the_report_and_run_record_carry_the_order(tmp_path):
                     components=[{"id": "hsm:Luna 7", "ready": False, "note": "no ML-DSA firmware"}])
     migration = json.loads((out / "run.json").read_text(encoding="utf-8"))["migration"]
     assert [s["system"] for s in migration["systems"]] == ["payments", "web"]
-    report = (out / "report.md").read_text(encoding="utf-8")
+    report = full_report(out)
     section = report.split("## Migration order", 1)[1].split("\n## ", 1)[0]
     assert "hsm:Luna 7" in section and "no ML-DSA firmware" in section
     assert section.index("payments") < section.index("| 2 | web")

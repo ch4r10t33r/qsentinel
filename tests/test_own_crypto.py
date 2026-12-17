@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from helpers import TODAY, FakeLLM, run, system
+from helpers import TODAY, FakeLLM, full_report, run, system
 from qsentinel import bundle, cli, history, intake, pipeline
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
@@ -579,7 +579,7 @@ def test_a_self_scan_does_not_report_qsentinels_own_sha1_ids_as_findings(tmp_pat
     listed = {o["location"].split(":")[0] for c in json.loads((out / "coverage.json").read_text())
               for o in c["suppressed"] if o["suppressed"].startswith("usedforsecurity=False")}
     assert listed == ID_SITES
-    assert "declared not used for security" in (out / "report.md").read_text()
+    assert "declared not used for security" in full_report(out)
     # certificate_key names the operator's certificate algorithm for the startup log; it uses no RSA
     body, first = inspect.getsourcelines(intake.certificate_key)
     naming = {f"intake.py:{n}" for n in range(first, first + len(body))}
@@ -602,7 +602,7 @@ def test_a_hash_declared_not_for_security_is_not_counted_as_marked_as_describing
     _, _, changed = history.compare(out)
     assert changed["resolved"] == []
     assert [c["reason"] for c in changed["marked"]] == ["declared not used for security (usedforsecurity=False)"]
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "0 marked as describing cryptography, 1 declared not used for security (not resolved)" in report
     assert "0 observation(s), 0 marked as describing cryptography, 1 declared not used for security" in report
     monkeypatch.setattr(sys, "argv", ["qsentinel", "diff", str(out)])

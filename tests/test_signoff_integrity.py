@@ -91,6 +91,18 @@ def test_a_report_replaced_with_its_digest_is_refused_because_signoff_re_renders
     refused(out, me, "is not the report the engagement's inputs produce")
 
 
+def test_a_changed_or_missing_details_file_is_refused(ready):
+    """The details hold every location and the scoring method a reader checks the report against: sign-off covers
+    them through the SHA-256 the report records, so an edited details file cannot ride on a signed report."""
+    out, me = ready
+    details = out / "report-details.md"
+    original = details.read_bytes()
+    details.write_bytes(original.replace(b"## Scoring method", b"## Scoring method (edited)"))
+    refused(out, me, "report-details.md is not the details file the last assessment wrote")
+    details.unlink()
+    refused(out, me, "report-details.md is not the details file the last assessment wrote")
+
+
 def test_the_issued_report_carries_its_signed_sign_off(ready):
     out, me = ready
     review.signoff(out, "", signer=me)

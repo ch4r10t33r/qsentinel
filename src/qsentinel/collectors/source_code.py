@@ -72,7 +72,18 @@ TEST_TARGET_NAMES = {"test", "tests", "__tests__", "testing", "e2e", "e2e-tests"
                      "integration-tests", "integration_tests", "functional-tests", "acceptance-tests",
                      "test-common", "test-utils", "testutils"}
 PRODUCTION = "production"
-NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+NON_PRODUCTION_FILE = re.compile(r"(?:^test_.*\.py$|_tests?\.\w+$|^tests\.rs$|\.(?:test|spec)\.\w+$|^conftest\.py$)")
+# Folder names that mark test and tooling code by their shape, not one exact name: test helpers and runners
+# (core-test-utils, native-messaging-test-runner), test projects (SSO.Test, Sso.IntegrationTest), benchmarks and
+# load tests (MicroBenchmarks, perf), data seeders (Seeder, SeederApi, seeds), stories and test data (spec-data).
+# A test word counts only after a separator, so latest, contest and Testimonials stay production.
+NON_PRODUCTION_DIR_NAME = re.compile(
+    r"(?i)^(?:.+[-_.])?(?:integration)?tests?(?:[-_.]?(?:utils?|helpers?|support|runner|common|data))?$"
+    r"|^\w*benchmarks?$|^(?:perf|bench|storybook|seeds?)$|^seeders?\w*$|^spec[-_]?data$")
+# A certificate or key file named for development or testing: dev-server.pem, localhost.crt, snakeoil.key.
+NON_PRODUCTION_CERTIFICATE = re.compile(
+    r"(?i)(?:^|[-_.])(?:dev|devel|development|test|testing|example|sample|dummy|fake|localhost|self-?signed|snakeoil)"
+    r"(?=[-_.])")
 # Files that list class names for a build tool rather than use them (issue #112): GraalVM native-image
 # configuration, and ProGuard or R8 keep rules. A class such as java.security.interfaces.RSAPublicKey kept
 # for reflection is not a use of RSA. These files are not scanned; the limitations name them.
@@ -338,7 +349,12 @@ RULES: list[Rule | ListRule] = [
        r"['\"]EdDSA['\"]|\bEdDSA\s*:(?!:)|\balg\w*\s*[:=]\s*\[?\s*EdDSA\b", CFG),
     _r("curve-nist", "ECC", Usage.UNKNOWN,
        r"['\"](?:P-|secp|prime|nistp)(?P<bits>256|384|521)(?:r1|v1)?['\"]"),
-    _r("rsa-size", "RSA", Usage.UNKNOWN, r"(?i)\brsa[:_-]?(?P<bits>1024|2048|3072|4096)\b", KEY),
+    # An RSA-OAEP scheme named in an identifier or setting (Rsa2048_OaepSha1_B64, RSA_OAEP_4096_SHA256): code that
+    # hands encryption to a library or SDK often shows it only as such a name. Before rsa-size, which skips these.
+    _r("rsa-oaep-name", "RSA", Usage.ENCRYPTION,
+       r"(?i)\brsa[_-]?(?P<bits>1024|2048|3072|4096)[_-]?oaep|\brsa[_-]?oaep[_-]?(?P<bits2>1024|2048|3072|4096)(?!\d)"),
+    # The size may be glued to a name by an underscore (RSA_4096_SIGN, Rsa2048_B64), where \b would not end it.
+    _r("rsa-size", "RSA", Usage.UNKNOWN, r"(?i)\brsa[:_-]?(?P<bits>1024|2048|3072|4096)(?!\d)(?![_-]?oaep)", KEY),
     _r("kms-ecc", "ECC", Usage.UNKNOWN, r"\bECC_NIST_P(?P<bits>256|384|521)\b", KEY),
     _r("secp256k1", "ECDSA", Usage.SIGNATURE, r"\bECC_SECG_P256K1\b|\bsecp256k1\b", KEY),
     _r("ssh-keygen", None, Usage.SIGNATURE, r"ssh-keygen\b[^\n]*?-t\s+(?P<alg>rsa|ecdsa|ed25519|dsa)\b", KEY),
@@ -435,8 +451,14 @@ def is_non_production(relative: PurePath, tests_target: bool = False) -> bool:
     target; or every file, when the target itself is a tests folder (``is_tests_target``). Findings marked here
     are listed apart and leave the score: a production file wrongly marked is a risk hidden, so folders above
     the target are not looked at (a checkout may sit anywhere, under a folder that happens to be called test)."""
-    return tests_target or bool(NON_PRODUCTION_DIRS & {p.lower() for p in relative.parts[:-1]}) or \
-        bool(NON_PRODUCTION_FILE.search(relative.name))
+    return tests_target or any(non_production_dir(p) for p in relative.parts[:-1]) or \
+        bool(NON_PRODUCTION_FILE.search(relative.name)) or \
+        (relative.suffix.lower() in CERTIFICATES and bool(NON_PRODUCTION_CERTIFICATE.search(relative.name)))
+
+
+def non_production_dir(name: str) -> bool:
+    """Whether a folder of this name holds tests, examples, benchmarks, seeders or other code that is not shipped."""
+    return name.lower() in NON_PRODUCTION_DIRS or bool(NON_PRODUCTION_DIR_NAME.match(name))
 
 
 def is_tests_target(root: Path, options: dict) -> bool:

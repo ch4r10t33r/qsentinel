@@ -12,7 +12,7 @@ import pytest
 from test_findings import file_line, notebook
 from test_semgrep import BINARY, needs_semgrep
 
-from helpers import TODAY, run, system
+from helpers import TODAY, full_report, run, system
 from qsentinel import history, pipeline
 from qsentinel.collectors.markers import split_lines, syntax_for
 from qsentinel.collectors.semgrep import SemgrepCode
@@ -449,7 +449,7 @@ def test_marked_and_commented_matches_are_listed_in_the_report_and_never_scored(
     assets, coverage, out = run(tmp_path, _system(root), scope_paths=[root])
     assert ("ECC", "unknown") not in assets and ("MD5", "hash") not in assets and ("RSA", "unknown") in assets
     assert len(coverage[0].suppressed) == 1 and len(coverage[0].in_comments) == 1 and coverage[0].observations == 1
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "1 observation(s), 1 marked as describing cryptography, 1 mentioned in comments" in report
     assert "| payments | kv.py | 1 | ECC | source_code | curve names the logs use |" in report
     assert "Mentioned in a comment or docstring, not used" in report
@@ -500,7 +500,7 @@ def test_deleting_the_real_call_beside_an_example_already_marked_is_resolved(tmp
     pipeline.assess(out, today=TODAY)
     _, _, changed = history.compare(out)
     assert changed["marked"] == [] and [c["reason"] for c in changed["resolved"]] == ["no longer observed"]
-    assert "1 resolved, 0 marked as describing cryptography (not resolved)" in (out / "report.md").read_text()
+    assert "1 resolved, 0 marked as describing cryptography (not resolved)" in full_report(out)
     assert "1 resolved," in dashboard.render(out)
 
 
@@ -603,7 +603,7 @@ def test_marking_a_finding_is_not_resolving_it_and_the_reason_is_shown_inert(tmp
     assert changed["resolved"] == [] and len(changed["marked"]) == 1
     assert changed["marked"][0]["reason"].startswith("marked as describing cryptography (table")
 
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "0 resolved, 1 marked as describing cryptography (not resolved)" in report
     for raw in ("<!--", "<script>", "](https://evil"):
         assert raw not in report

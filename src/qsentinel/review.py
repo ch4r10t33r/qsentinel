@@ -172,6 +172,12 @@ def _signoff(out: Path, by: str, signer: Signer | None) -> None:
                          f"qsentinel scores under version {SCORING_VERSION} (see docs/CALIBRATION.md): re-run "
                          "`assess` with this qsentinel and sign off the report it writes")
     from .pipeline import rerender  # the pipeline imports this module
+    from .report.markdown import DETAILS, details_digest
+    details = out / DETAILS
+    if (digest := details_digest(text)) is not None and (
+            not details.exists() or hashlib.sha256(details.read_bytes()).hexdigest() != digest):
+        raise ValueError(f"{details} is not the details file the last assessment wrote (it is missing or was changed "
+                         "since): re-run assess and sign off the report it writes")
     if rerender(out) != text:
         raise ValueError(f"{report} is not the report the engagement's inputs produce: re-rendered from the manifest, "
                          "observations, decision log and intel pack as they are now, it differs (they or the report "

@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from helpers import REPO, TODAY, FakeLLM, inventory, run, system, write_manifest  # noqa: E402
+from helpers import REPO, TODAY, FakeLLM, full_report, inventory, run, system, write_manifest  # noqa: E402
 from qsentinel import bundle, pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.intel_analyst import propose_updates
@@ -64,7 +64,7 @@ def test_out_of_scope_target_is_never_scanned_and_is_reported(tmp_path):
     )
     assert assets == {}
     assert coverage[0].ok is False and "scope" in coverage[0].error
-    assert "NOT SCANNED" in (out / "report.md").read_text()
+    assert "NOT SCANNED" in full_report(out)
 
 
 def test_weak_evidence_is_kept_and_routed_to_a_human_not_dropped(tmp_path):
@@ -133,7 +133,7 @@ def test_llm_finds_what_patterns_miss_and_it_is_held_for_a_person(tmp_path):
     rsa = assets[("RSA", "signature")]
     assert rsa["llm_derived"] and rsa["awaiting_review"]
     assert rsa["exposure"] == "vulnerable"
-    assert "DRAFT" in (out / "report.md").read_text().splitlines()[0]
+    assert "DRAFT" in full_report(out).splitlines()[0]
 
 
 def test_llm_claim_that_misquotes_the_code_is_dropped(tmp_path):
@@ -170,10 +170,10 @@ def test_report_cannot_be_issued_while_findings_await_review(tmp_path):
         review.rate(out, dimension, 1, "Asha Rao", "rated for this test")
     pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)
     review.signoff(out, "Asha Rao")
-    assert (out / "report.md").read_text().startswith("> **ISSUED** Signed off by Asha Rao")
+    assert full_report(out).startswith("> **ISSUED** Signed off by Asha Rao")
 
     pipeline.assess(out, llm=FakeLLM(analyst), today=TODAY)  # anything regenerated is a draft again
-    assert (out / "report.md").read_text().startswith("> **DRAFT**")
+    assert full_report(out).startswith("> **DRAFT**")
 
 
 def test_planner_proposals_are_scanned_only_after_approval_and_never_outside_scope(tmp_path):
@@ -445,7 +445,7 @@ def test_unrated_activity_is_never_credited_towards_a_milestone(tmp_path):
     # A client must not read progress into work that nobody has evidenced.
     _, _, out = run(tmp_path, [system()])
     assert rubric(out)["plan"]["level"] is None
-    assert "Complete discovery and build a migration plan | Not evidenced" in (out / "report.md").read_text()
+    assert "Complete discovery and build a migration plan | Not evidenced" in full_report(out)
 
 
 def test_milestone_is_held_back_by_its_weakest_activity(tmp_path):
@@ -456,7 +456,7 @@ def test_milestone_is_held_back_by_its_weakest_activity(tmp_path):
     review.rate(out, "suppliers", 1, "alice", "Supplier list only")
     pipeline.assess(out, today=TODAY)
     assert rubric(out)["discovery"]["level"] == 4
-    assert "Level 1 of 4, held back by Supplier and infrastructure dependencies" in (out / "report.md").read_text()
+    assert "Level 1 of 4, held back by Supplier and infrastructure dependencies" in full_report(out)
 
 
 def test_reviewer_rating_is_attributed_and_survives_reassessment(tmp_path):
@@ -496,6 +496,6 @@ def test_priority_migration_is_judged_by_harvest_exposure(tmp_path):
 def test_report_states_the_method_behind_its_scores(tmp_path):
     # A score a reader cannot reproduce is not an assessment.
     _, _, out = run(tmp_path, [system()])
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "(0.4 + 0.3 x system criticality / 5 + 0.3 x urgency)" in report
     assert "critical from 80" in report

@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from helpers import run, system
+from helpers import full_report, run, system
 from qsentinel.collectors import semgrep
 from qsentinel.collectors.semgrep import SemgrepCode
 from qsentinel.collectors.source_code import MAX_BYTES
@@ -621,7 +621,7 @@ def test_tls_set_up_in_code_is_told_to_check_the_tls_stack_that_runs_it(tmp_path
     assets, _, out = run(tmp_path, [system(targets=[
         {"collector": "semgrep", "target": str(code), "options": {"semgrep": BINARY}}])], scope_paths=(code,))
     ctx = assets[(CTX, "key_exchange")]
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     row = next(line for line in report.split("## TLS set up in code")[1].splitlines() if ctx["id"][:12] in line)
     recipe = report.split("Move key exchange to hybrid ML-KEM")[1].split("\n### ")[0]
     if stack == "java":

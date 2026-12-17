@@ -102,7 +102,8 @@ def test_an_old_run_still_renders_endpoints_without_a_line_and_files_with_one(tm
         forget_kinds(run_dir)
         pipeline.assess(run_dir, today=TODAY)
         assert [a["id"] for a in json.loads((run_dir / "inventory.json").read_text())] == ids
-        assert "0 new, 0 resolved" in (run_dir / "report.md").read_text()
+        assert json.loads((run_dir / "run.json").read_text())["baseline"]  # compared with the earlier run ...
+        assert "## Changes since" not in (run_dir / "report.md").read_text()  # ... and nothing new or resolved
     assert [o["location"] for o in occurrences(out, "ECDH")] == ["tls://api.example.com:443"]
     assert "line" not in occurrences(out, "ECDH")[0]
     [o] = occurrences(code, "ECDSA")

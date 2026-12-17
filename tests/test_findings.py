@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 import yaml
 
-from helpers import TODAY, FakeLLM, inventory, run, system, write_manifest
+from helpers import FINDINGS, TODAY, FakeLLM, full_report, inventory, run, section, system, write_manifest
 from qsentinel import history, intel, knowledge, pipeline, review
 from qsentinel.agents import AgentLog
 from qsentinel.agents.triage import triage
@@ -53,8 +53,8 @@ def test_weak_today_is_a_defect_and_can_be_critical_while_quantum_exposure_stops
     weak, exposed = assets[("RSA", 1024)], assets[("RSA", 2048)]
     assert weak["kind"] == "defect" and weak["priority"] == "critical"
     assert exposed["kind"] == "exposure" and exposed["priority"] == "high"
-    report = (out / "report.md").read_text()
-    defects = report[report.index("## Defects"):report.index("## Quantum exposure")]
+    report = full_report(out)
+    defects = "\n".join(r for r in section(report, FINDINGS).splitlines() if "| weak today |" in r)
     assert "RSA-1024" in defects and "RSA-2048" not in defects
 
 
@@ -95,6 +95,26 @@ def test_nsa_status_follows_the_curve_or_key_size(tmp_path, line, key, status):
     assert by_name(out)[key]["nsa_status"] == status
 
 
+@pytest.mark.parametrize("line,bits", [
+    ("  Rsa2048_OaepSha1_B64 = 4,", 2048),             # Bitwarden's EncString types
+    ("case EncryptionType.RSA_OAEP_4096_SHA256:", 4096),
+    ('scheme: "rsa-3072-oaep"', 3072),
+])
+def test_an_rsa_oaep_scheme_named_in_an_identifier_is_found_as_encryption(tmp_path, line, bits):
+    """Applications that hand cryptography to a library (or a WebAssembly SDK) often show it only as the name
+    of a scheme in an enum or a switch. RSA-OAEP encrypts keys, so whatever it wraps can be recorded today and
+    read once RSA falls: missing it hides the harvest-now-decrypt-later risk that matters most."""
+    _, _, out = code_run(tmp_path, {"enc.ts": line + "\n"})
+    rsa = by_name(out)[("RSA", bits)]
+    assert rsa["hndl_exposed"] is not False and rsa["usage"] == "encryption"
+
+
+def test_a_key_size_glued_to_a_name_is_still_read(tmp_path):
+    """RSA_4096_SIGN and Rsa2048_B64 carry the size as plainly as rsa:2048 does."""
+    _, _, out = code_run(tmp_path, {"k.cs": "var t = KeyType.RSA_4096_SIGN;\nconst x = Rsa2048_B64;\n"})
+    assert {("RSA", 4096), ("RSA", 2048)} <= set(by_name(out))
+
+
 # --- A recorded public break changes the report ---
 
 def test_a_public_break_lifts_the_cap_and_puts_containment_first(tmp_path, monkeypatch):
@@ -105,13 +125,13 @@ def test_a_public_break_lifts_the_cap_and_puts_containment_first(tmp_path, monke
     assets = by_name(out)
     assert assets[("ECDSA", 256)]["publicly_broken"] and assets[("ECDSA", 256)]["priority"] == "critical"
     assert not assets[("ECDSA", 384)]["publicly_broken"]
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert report.index("## Confirmed break: contain first") < report.index("## Executive summary")
 
 
 def test_no_break_means_no_containment_section(tmp_path):
     _, _, out = code_run(tmp_path, {"t.py": 'a = "ES256"\n'})
-    assert "Confirmed break" not in (out / "report.md").read_text()
+    assert "Confirmed break" not in full_report(out)
 
 
 # --- Who owns the fix, and by which route ---
@@ -120,11 +140,9 @@ def test_supplier_owned_exposure_is_attributed_to_the_supplier_and_reported_once
     assets, _, out = run(tmp_path, [system(vendor_managed=True, vendor="Acme Payments Ltd")])
     rsa = assets[("RSA", "unknown")]
     assert rsa["origin"] == "inherited" and rsa["fix_route"] == "vendor" and rsa["fix_owner"] == "Acme Payments Ltd"
-    report = (out / "report.md").read_text()
-    suppliers = report[report.index("## Exposure owned by suppliers"):report.index("## Remediation routes")]
-    assert suppliers.count("Acme Payments Ltd") == 1
-    exposure = report[report.index("## Quantum exposure"):report.index("## Exposure owned by suppliers")]
-    assert "Acme Payments Ltd" not in exposure
+    report = full_report(out)
+    assert section(report, "Exposure owned by suppliers").count("Acme Payments Ltd") == 1
+    assert "Acme Payments Ltd" not in section(report, FINDINGS)
 
 
 def test_own_findings_name_the_owning_team(tmp_path):
@@ -138,7 +156,7 @@ def test_each_finding_says_what_an_attacker_gains(tmp_path):
     rsa = assets[("RSA", "unknown")]["attacker_gain"]
     assert "not known" in rsa and "anyone recording it now" in rsa  # unknown use is scored as the worse case
     assert "Data recorded today is not at risk" in assets[("ECDSA", "signature")]["attacker_gain"]
-    assert "## Principal risks" in (out / "report.md").read_text()
+    assert assets[("ECDSA", "signature")]["attacker_gain"] in full_report(out)  # under the finding, in the details
 
 
 def test_certificate_files_are_parsed_and_routed_to_reissue(tmp_path):
@@ -178,7 +196,7 @@ def test_unexamined_areas_are_reported_and_hold_back_discovery(tmp_path):
     assets, _, out = run(tmp_path, [system()])
     areas = {a["id"]: a["status"] for a in json.loads((out / "run.json").read_text())["areas"]}
     assert areas["application_code"] == "covered" and areas["vpn"] == "not_covered"
-    assert "| VPN and remote access | NOT EXAMINED |" in (out / "report.md").read_text()
+    assert "| VPN and remote access | NOT EXAMINED |" in full_report(out)
     assert "vpn" in review.uncovered(out)
 
 
@@ -215,7 +233,7 @@ def test_publishers_without_a_feed_are_read_from_their_page():
 
 def test_report_says_when_guidance_was_not_refreshed(tmp_path):
     _, _, out = run(tmp_path, [system()])
-    assert "Guidance was not refreshed for this run" in (out / "report.md").read_text()
+    assert "Guidance was not refreshed for this run" in full_report(out)
     assert inventory(out)  # the assessment still runs without an intel pack
 
 
@@ -278,13 +296,13 @@ def test_test_code_is_listed_apart_and_never_moves_the_readiness_score(tmp_path)
     assert assets[("RSA", 1024)]["non_production"] and assets[("RSA", 1024)]["priority"] == "low"
     assert assets[("MD5", None)]["non_production"]
 
-    report = (out / "report.md").read_text()
-    section = report[report.index("## Tests, examples and scripts"):report.index("## Remediation routes")]
-    assert "RSA-1024" in section and "RSA-2048" not in section
-    assert "RSA-1024" not in report[report.index("## Principal risks"):report.index("## Tests, examples")]
+    report = full_report(out)
+    listed = section(report, "Tests, examples and scripts")
+    assert "RSA-1024" in listed and "RSA-2048" not in listed
+    assert "RSA-1024" not in section(report, FINDINGS) + section(report, "What to fix first")
 
     _, _, alone = code_run(tmp_path / "alone", {"app.py": "rsa.generate_private_key(public_exponent=65537, key_size=2048)\n"})
-    assert _readiness(report) == _readiness((alone / "report.md").read_text())
+    assert _readiness(report) == _readiness(full_report(alone))
 
 
 def test_a_target_scoped_as_a_tests_folder_is_test_code_whatever_the_file_type(tmp_path):
@@ -303,9 +321,9 @@ def test_a_target_scoped_as_a_tests_folder_is_test_code_whatever_the_file_type(t
     assets = by_name(out)
     assert assets[("RSA", 2048)]["non_production"] and assets[("RSA", 2048)]["priority"] == "low"
     assert not assets[("RSA", 3072)]["non_production"]  # a target with another name still ships
-    report = (out / "report.md").read_text()
-    section = report[report.index("## Tests, examples and scripts"):report.index("## Remediation routes")]
-    assert "docker/Dockerfile:1" in section and "RSA-3072" not in section
+    report = full_report(out)
+    listed = section(report, "Tests, examples and scripts")
+    assert "docker/Dockerfile:1" in listed and "RSA-3072" not in listed
     note = "The target folder is named 'tests'"
     assert note in report and note in (out / "coverage.json").read_text()
     assert report.count(note) == 1  # the app target says nothing of the kind
@@ -325,7 +343,7 @@ def test_a_target_that_ships_can_say_so_whatever_its_name(tmp_path):
     target = [{"collector": "source_code", "target": str(tmp_path / "testing"), "options": {"production": True}}]
     _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[_rsa_target(tmp_path, "testing")])
     assert not by_name(out)[("RSA", 2048)]["non_production"]
-    assert "The target folder is named" not in (out / "report.md").read_text()
+    assert "The target folder is named" not in full_report(out)
 
 
 def _rsa_target(tmp_path, name):
@@ -356,6 +374,36 @@ def test_only_clear_test_names_mark_a_whole_target(tmp_path, name, options, expe
     ("latest/Dockerfile", False),
 ])
 def test_test_folders_are_recognised_at_any_depth_whatever_the_file_type(relative, expected):
+    assert is_non_production(PurePosixPath(relative)) is expected
+
+
+@pytest.mark.parametrize(("relative", "expected"), [
+    # Seen in Bitwarden's repositories: test helpers, test projects, load tests, data seeders and stories
+    ("libs/core-test-utils/src/keys.ts", True),
+    ("apps/desktop/native-messaging-test-runner/src/main.ts", True),
+    ("bitwarden_license/test/SSO.Test/Util.cs", True),
+    ("src/Sso.IntegrationTest/Keys.cs", True),
+    ("perf/MicroBenchmarks/Rsa.cs", True),
+    ("util/SeederApi/Keys.cs", True),
+    ("db/seeds/keys.rb", True),
+    ("libs/importer/src/importers/spec-data/export.json.ts", True),
+    ("libs/components/.storybook/main.ts", False),  # dot-folders are skipped before this is asked
+    ("libs/storybook/src/main.ts", True),
+    ("certs/dev-server.shared.pem", True),          # a certificate named for development or testing
+    ("tls/localhost.crt", True),
+    ("crates/fido/src/authenticator/flow_tests.rs", True),  # Rust test modules
+    ("crates/fido/src/tests.rs", True),
+    # Production names that only look alike
+    ("src/latest/Keys.cs", False),
+    ("src/contest/rsa.ts", False),
+    ("src/Testimonials/rsa.ts", False),
+    ("certs/server.pem", False),
+    ("src/devices/rsa.ts", False),
+    ("src/dev-tools/rsa.ts", False),                # a folder: only certificate files are judged by name
+])
+def test_test_helpers_load_tests_seeders_and_dev_certificates_are_not_production(relative, expected):
+    """Ranked among production findings, a test fixture or a development certificate is the first thing an
+    expert reader spots, and it makes them doubt the rest of the report."""
     assert is_non_production(PurePosixPath(relative)) is expected
 
 
@@ -468,7 +516,7 @@ def test_skipped_class_lists_are_named_in_the_coverage_and_the_report(tmp_path):
         (root / name).write_text(text)
     _, _, out = run(tmp_path, [system(targets=[{"collector": "source_code", "target": str(root)}])],
                     scope_paths=[root])
-    for where in ((out / "coverage.json").read_text(), (out / "report.md").read_text()):
+    for where in ((out / "coverage.json").read_text(), full_report(out)):
         assert "12 file(s) listing class names" in where
         assert "m00/reflect-config.json" in where and "m09/reflect-config.json" in where
         assert "m10/reflect-config.json" not in where and "and 2 more" in where
@@ -485,7 +533,7 @@ def test_excluded_directories_are_not_read_and_the_report_says_so(tmp_path):
     target = [{"collector": "source_code", "target": str(root), "options": {"exclude": ["third_party"]}}]
     _, _, out = run(tmp_path, [system(targets=target)], scope_paths=[root])
     assert ("MD5", None) not in by_name(out)
-    assert "third_party" in (out / "report.md").read_text()
+    assert "third_party" in full_report(out)
 
 
 # --- Signatures kept as evidence ---
@@ -499,7 +547,7 @@ def test_signed_records_kept_as_evidence_are_urgent_and_say_why(tmp_path):
     assert not before["evidence_exposed"] and after["evidence_exposed"]
     assert after["risk_score"] > before["risk_score"]
     assert "backdate" not in before["attacker_gain"] and "10 years" in after["attacker_gain"]
-    assert "| evidence |" in (kept / "report.md").read_text()
+    assert "| evidence |" in full_report(kept)
 
 
 # --- The report says where: every location, with what matched ---
@@ -511,14 +559,13 @@ def test_report_lists_every_location_of_every_finding_in_line_order(tmp_path):
         lines[n - 1] = 'alg = "ES256"\n'
     _, _, out = code_run(tmp_path, {"jwt.py": "".join(lines), "b.py": 'alg = "ES256"\n'})
     finding = by_name(out)[("ECDSA", 256)]
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     appendix = report[report.index("## Appendix: where each finding was seen"):]
     entry = appendix[appendix.index(f"Finding id `{finding['id']}`"):]
     order = [entry.index(f"| jwt.py:{n} |") for n in (2, 9, 10)]
     assert order == sorted(order)  # 9 before 10, not string order
     assert "| b.py:1 | rule:jwt-ecdsa match:\"ES256\" | 1 |" in entry
-    exposure = report[report.index("## Quantum exposure"):report.index("## Appendix")]
-    assert "| F1 |" in exposure and "### F1: high" in appendix
+    assert "| F1 |" in section(report, FINDINGS) and "### F1: high" in appendix
 
 
 def test_cbom_occurrences_carry_file_and_line(tmp_path):
@@ -607,7 +654,7 @@ def test_placeholders_and_pem_patterns_are_not_keys_or_errors(tmp_path):
                          "-----END PUBLIC KEY-----\n\"\"\"\n",
         "w.ts": "text.matchAll(/-----BEGIN PUBLIC KEY-----[\\s\\S]+?-----END PUBLIC KEY-----/g)\n",
     })
-    assert "could not be parsed" not in (out / "report.md").read_text()
+    assert "could not be parsed" not in full_report(out)
 
 
 def test_test_vectors_are_not_production(tmp_path):
@@ -634,14 +681,14 @@ def test_source_in_languages_not_read_is_reported_not_silently_skipped(tmp_path)
         "keys.clj": "(def k 1)\n", "Main.HS": "main = pure ()\n",
         "app.py": "x = 1\n", "logo.png": "", "README.md": "RSA\n",
     })
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "NOT READ: 3 source file(s)" in report and ".clj (2), .hs (1)" in report
     assert ".png" not in report and ".md (" not in report  # only source code counts as unread
 
 
 def test_a_fully_read_repository_reports_nothing_unread(tmp_path):
     _, _, out = code_run(tmp_path, {"app.py": "x = 1\n"})
-    assert "NOT READ" not in (out / "report.md").read_text()
+    assert "NOT READ" not in full_report(out)
 
 
 # --- Components, notebooks, Cython, Groovy and upper-case suffixes (issue #59) ---
@@ -780,7 +827,7 @@ def test_a_notebook_that_cannot_be_read_as_python_is_reported_not_skipped(tmp_pa
                                                             language="R"),
                                     "broken.ipynb": '{"cells": [',
                                     "fine.ipynb": notebook(("code", ["x = 1\n"]))})
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "NOT READ: 2 notebook(s) whose code cells could not be read as Python" in report
     assert "model.ipynb (its language is R)" in report and "broken.ipynb (not valid JSON)" in report
     assert "fine.ipynb" not in report
@@ -790,7 +837,7 @@ def test_components_notebooks_cython_and_groovy_are_no_longer_counted_as_not_rea
     _, _, out = code_run(tmp_path, {"A.vue": "<script>const a = 1</script>\n", "B.svelte": "<p>hi</p>\n",
                                     "c.pyx": "x = 1\n", "D.groovy": "def d = 1\n", "e.ipynb": notebook(),
                                     "F.GVY": "def f = 1\n", "page.astro": "---\n---\n"})
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "NOT READ: 1 source file(s)" in report and ".astro (1)" in report  # the one language still not read
 
 
@@ -843,16 +890,15 @@ def test_tls_in_code_neither_raises_nor_lowers_readiness(tmp_path):
     _, _, rsa_only = code_run(tmp_path / "a", {"k.py": RSA})
     _, _, with_tls = code_run(tmp_path / "b", {"k.py": RSA, "srv.py": SERVER, "cli.py": CLIENT})
     assert readiness(with_tls) == readiness(rsa_only) is not None
-    report = (with_tls / "report.md").read_text()
-    risks = report[report.index("## Principal risks"):report.index("## Exposure overview")]
-    overview = report[report.index("## Exposure overview"):report.index("## Defects")]
-    rated = report[report.index("## Defects"):report.index("## TLS set up in code")]
-    assert "TLS key exchange" not in risks + rated and "| unknown |" not in overview
+    report = full_report(with_tls)
+    counts = next(line for line in report.splitlines() if line.startswith("Findings in shipped code"))
+    rated = section(report, FINDINGS) + section(report, "What to fix first")
+    assert "TLS key exchange" not in rated and "unknown" not in counts
 
 
 def test_the_report_lists_each_tls_context_with_an_action_for_its_role_and_the_scan_gap(tmp_path):
     _, _, out = code_run(tmp_path, {"srv.py": SERVER, "cli.py": CLIENT})
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     section = report[report.index("## TLS set up in code: confirm at run time"):report.index("## Remediation")]
     server = next(line for line in section.splitlines() if "| server |" in line)
     client = next(line for line in section.splitlines() if "| client |" in line)
@@ -867,7 +913,7 @@ def test_the_report_lists_each_tls_context_with_an_action_for_its_role_and_the_s
 
 def test_a_client_only_system_has_no_tls_scan_gap(tmp_path):
     _, _, out = code_run(tmp_path, {"cli.py": CLIENT})
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "TLS servers found in code" not in report and "TLS contexts whose role" not in report
 
 
@@ -885,7 +931,7 @@ def test_a_server_that_also_calls_out_is_not_taken_for_a_client(tmp_path):
     items = tls_items(out)
     assert items["client"]["locations"] == ["srv.py:5"]
     assert items[None]["locations"] == ["srv.py:2", "srv.py:3", "srv.py:4"]
-    coverage = (out / "report.md").read_text().split("## Coverage and blind spots")[1]
+    coverage = full_report(out).split("## Coverage and blind spots")[1]
     assert "NOT EXAMINED: TLS contexts whose role (server or client) the code does not show: payments " \
            "(3 place(s))" in coverage
 
@@ -893,7 +939,7 @@ def test_a_server_that_also_calls_out_is_not_taken_for_a_client(tmp_path):
 def test_a_context_of_unknown_role_is_a_gap_but_not_called_a_server(tmp_path):
     """The code may not show whether a context serves or connects: it is a gap, said as such."""
     _, _, out = code_run(tmp_path, {"srv.py": "import ssl\nctx = ssl.SSLContext(ssl.PROTOCOL_TLS)\n"})
-    coverage = (out / "report.md").read_text().split("## Coverage and blind spots")[1]
+    coverage = full_report(out).split("## Coverage and blind spots")[1]
     assert "TLS servers found in code" not in coverage
     assert "TLS contexts whose role (server or client) the code does not show: payments (1 place(s))" in coverage
 
@@ -937,7 +983,7 @@ def test_a_reviewer_ruling_on_a_tls_server_is_shown_and_closes_its_gap(tmp_path)
     server = tls_items(out)["server"]
     review.decide(out, server["id"], True, "alice", "scan showed X25519MLKEM768")
     pipeline.assess(out, today=TODAY)
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     section = report[report.index("## TLS set up in code"):report.index("## Remediation")]
     row = next(line for line in section.splitlines() if server["id"] in line)
     assert "alice" in row and "scan showed X25519MLKEM768" in row
@@ -968,7 +1014,7 @@ def test_the_summary_agent_is_given_rated_findings_only(tmp_path):
 def test_tls_in_code_is_kept_out_of_asset_counts_and_the_summary_facts(tmp_path):
     """The summary and its counts are about rated findings; TLS to confirm is counted on its own."""
     _, _, out = code_run(tmp_path, {"k.py": RSA, "srv.py": SERVER, "cli.py": CLIENT})
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     assert "1 cryptographic assets were identified" in report
     assert "2 TLS setup(s) found in code are listed to confirm at run time" in report
     cbom = json.loads((out / "cbom.json").read_text())
@@ -1026,7 +1072,7 @@ def test_a_tls_context_in_a_docstring_is_a_mention_not_an_item(tmp_path):
     _, _, out = code_run(tmp_path, {"doc.py": 'def serve():\n    """Wrap with ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)."""\n'
                                               "    return None\n"})
     assert not tls_items(out)
-    assert "TLS servers found in code" not in (out / "report.md").read_text()
+    assert "TLS servers found in code" not in full_report(out)
 
 
 def test_a_modern_tls_floor_is_not_a_defect(tmp_path):
@@ -1111,7 +1157,7 @@ def test_a_mutual_tls_client_is_not_reported_as_an_unexamined_server(tmp_path):
                                               "ctx.load_cert_chain(certfile)\n"
                                               'conn = ctx.wrap_socket(sock, server_hostname="api")\n'})
     assert "server" not in tls_items(out)
-    assert "TLS servers found in code" not in (out / "report.md").read_text()
+    assert "TLS servers found in code" not in full_report(out)
 
 
 def test_a_purpose_on_the_next_line_does_not_make_a_server_a_client(tmp_path):
@@ -1215,7 +1261,7 @@ def _every_at_risk_finding_is_counted(out) -> None:
     """Each finding at risk is in exactly one of the summary's counts, whichever table lists it: the figures the
     summary states add up to the inventory's."""
     import re
-    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    summary = full_report(out).split("## Executive summary\n\n")[1].split("\n\n")[0]
     own_hndl = re.search(r"(\d+) of those protects? data", summary)
     own_evidence = re.search(r"(\d+) findings? signs? records", summary)
     stated = {"hndl": (int(own_hndl[1]) if own_hndl else 0)
@@ -1228,8 +1274,8 @@ def _every_at_risk_finding_is_counted(out) -> None:
 
 
 def _column_counts(report: str) -> tuple[int, int]:
-    table = report.split("## Quantum exposure")[1].split("\n## ")[0]
-    rows = [line.split(" | ") for line in table.splitlines() if line.startswith("| F")]
+    table = section(report, FINDINGS)  # the quantum rows: the summary's figures count those
+    rows = [line.split(" | ") for line in table.splitlines() if line.startswith("| F") and "| quantum |" in line]
     header = next(line for line in table.splitlines() if line.startswith("| Ref")).split(" | ")
     col = [r[header.index("At risk now")] for r in rows]
     return col.count("HNDL"), col.count("evidence")
@@ -1241,7 +1287,7 @@ def test_the_summary_counts_are_the_at_risk_now_column(tmp_path, evidence_years)
     files = {"r.py": "k = Ed25519PrivateKey.generate()\n",
              "kx.py": "from cryptography.hazmat.primitives.asymmetric import x25519\nx25519.X25519PrivateKey.generate()\n"}
     _, _, out = code_run(tmp_path, files, evidence_years=evidence_years, confidentiality_years=20)
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     hndl, evidence = _column_counts(report)
     summary = report.split("## Executive summary\n\n")[1].split("\n\n")[0]
     assert hndl == 1 and evidence == (1 if evidence_years else 0)  # the fixture exercises both columns
@@ -1255,7 +1301,7 @@ def test_supplier_owned_exposure_at_risk_is_in_the_summary(tmp_path):
     assets, _, out = run(tmp_path, [system(vendor_managed=True, vendor="Acme Payments Ltd")])
     inherited = [a for a in assets.values() if a["origin"] == "inherited" and a["hndl_exposed"]]
     assert inherited  # the fixture has supplier-owned findings at risk
-    report = (out / "report.md").read_text()
+    report = full_report(out)
     summary = report.split("## Executive summary\n\n")[1].split("\n\n")[0]
     n = len(inherited)
     assert f"{n} more finding{'' if n == 1 else 's'} owned by suppliers {'is' if n == 1 else 'are'} at risk" in summary
@@ -1269,7 +1315,7 @@ def test_a_defect_at_risk_is_in_the_summary(tmp_path):
                          confidentiality_years=20)
     weak = by_name(out)[("RSA", 1024)]
     assert weak["kind"] == "defect" and weak["hndl_exposed"]
-    summary = (out / "report.md").read_text().split("## Executive summary\n\n")[1].split("\n\n")[0]
+    summary = full_report(out).split("## Executive summary\n\n")[1].split("\n\n")[0]
     assert "No finding in the systems' own code protects data" in summary
     assert "1 more finding among the defects is at risk too (1 for long-lived confidential data)" in summary
     _every_at_risk_finding_is_counted(out)

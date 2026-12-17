@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from .collectors.source_code import NON_PRODUCTION_DIRS, SKIP_DIRS
+from .collectors.source_code import SKIP_DIRS, non_production_dir
 from .knowledge import load_profile
 from .manifest import Manifest
 
@@ -62,7 +62,8 @@ def _project_name(folder: Path) -> str | None:
         if (folder / "Cargo.toml").is_file():
             return tomllib.loads(read("Cargo.toml")).get("package", {}).get("name")
         if (folder / "go.mod").is_file() and (m := re.search(r"^module\s+(\S+)", read("go.mod"), re.MULTILINE)):
-            return m[1].rstrip("/").rsplit("/", 1)[-1]
+            # A major-version suffix (example.com/app/v2) is not the module's name.
+            return re.sub(r"/v\d+$", "", m[1].rstrip("/")).rsplit("/", 1)[-1]
         if (folder / "pom.xml").is_file() and (m := re.search(r"<artifactId>([^<]+)</artifactId>", read("pom.xml"))):
             return m[1]
     except (ValueError, OSError):  # a malformed project file still marks a project; it just gives no name
@@ -82,7 +83,7 @@ def detect_systems(root: Path) -> list[dict]:
     projects: list[Path] = []
     for here, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")
-                         and d.lower() not in NON_PRODUCTION_DIRS)
+                         and not non_production_dir(d))
         if Path(here) != root and _is_project(files):
             projects.append(Path(here))
     systems: list[dict] = []
@@ -104,9 +105,10 @@ def detect_systems(root: Path) -> list[dict]:
 
 
 def _has_own_files(root: Path, excluded: list[Path]) -> bool:
-    """Whether the root holds files other than those of the excluded projects, besides dotfiles."""
+    """Whether the root holds files other than those of the excluded projects, besides dotfiles and tests."""
     for here, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and Path(here, d) not in excluded]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and Path(here, d) not in excluded
+                   and not non_production_dir(d)]
         if any(not f.startswith(".") for f in files):
             return True
     return False

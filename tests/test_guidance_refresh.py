@@ -15,7 +15,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from helpers import REPO, TODAY, inventory, system, write_manifest
+from helpers import REPO, TODAY, full_report, inventory, system, write_manifest
 from qsentinel import net, pipeline, reviewers
 from qsentinel.intel import refresh
 from qsentinel.knowledge import kb_text, load_kb
@@ -216,7 +216,7 @@ def test_new_feed_items_are_listed_but_change_no_score(tmp_path, monkeypatch):
     after = inventory(out)
     assert {k: (a["risk_score"], a["priority"], a["recommendation"]) for k, a in after.items()} == \
            {k: (a["risk_score"], a["priority"], a["recommendation"]) for k, a in before.items()}
-    report = (out / "report.md").read_text(encoding="utf-8")
+    report = full_report(out)
     assert "New guidance, not yet applied: 1 item(s)" in report
     assert "[NIST finalises post-quantum migration guidance for ML-KEM](<https://nist.example/new>)" in report
     assert "Feeds not read: connection failed (1 source: Dead)" in report
@@ -234,12 +234,12 @@ def test_the_release_used_is_recorded_scored_with_and_re_rendered(tmp_path, key,
     assert MARKER in inventory(out)[("RSA", "unknown")]["recommendation"], "the release's advice is applied"
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["kb_version"] == NEWER and run["guidance"]["status"] == "refreshed"
-    report = (out / "report.md").read_text(encoding="utf-8")
-    assert "_Guidance refreshed " in report and "Guidance was not refreshed for this run" not in report
+    report = full_report(out)
+    assert "Guidance refreshed " in report and "Guidance was not refreshed for this run" not in report
     assert "Guidance refreshed" in dashboard.render(out)
     # Re-rendering (what signoff compares) reads the release kept in the engagement, not the network or the cache.
     _serve(monkeypatch, {})
-    assert pipeline.rerender(out) == report
+    assert pipeline.rerender(out) == (out / "report.md").read_text(encoding="utf-8")
     (out / refresh.RELEASE_DIR / "algorithms.yaml").write_text(_text(NEWER).replace(MARKER, "Keep RSA", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="changed since it was signed"):
         pipeline.rerender(out)
@@ -283,7 +283,7 @@ def test_require_fresh_guidance_fails_the_run_before_assessing(tmp_path):
     result = _cli("assess", out)  # without it, the same offline run goes on and says so
     assert result.returncode == 0, result.stderr
     assert "Guidance was NOT refreshed (offline" in result.stderr
-    assert "Guidance was NOT refreshed (offline" in (out / "report.md").read_text(encoding="utf-8")
+    assert "Guidance was NOT refreshed (offline" in full_report(out)
 
 
 def test_publish_signs_the_bundled_knowledge_base_so_assessments_accept_it(tmp_path, key):
